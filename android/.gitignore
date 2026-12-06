@@ -1,0 +1,11 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.apk
+*.iml
+
+# Chave de serviço do Firebase embutida no APK (nunca commitar)
+app/src/main/assets/firebase-service-account.json
+app/src/main/assets/shopee.json
+app/src/main/assets/aliexpress.json

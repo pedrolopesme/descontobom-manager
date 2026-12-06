@@ -1,0 +1,189 @@
+package com.descontobom.manager
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.Json
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+
+/**
+ * Lê nome, preço, imagem e nota de qualquer página de produto usando JSON-LD (schema.org/Product),
+ * com OpenGraph como alternativa. Substitui os 15 crawlers de loja do products-retriever.
+ */
+object ProductExtractor {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    suspend fun extract(promo: Promotion, settings: Map<String, String>): Product? {
+        if (ShopeeApi.handles(UrlUtils.host(promo.url))) return ShopeeApi.fetch(promo)
+        if (AliExpressApi.handles(UrlUtils.host(promo.url))) return AliExpressApi.fetch(promo)
+        val page = Http.getOk(promo.url)
+        return parse(page.body, page.finalUrl, promo.url, settings)
+    }
+
+    fun parse(html: String, pageUrl: String, originalUrl: String, settings: Map<String, String>): Product? {
+        val doc = Jsoup.parse(html, pageUrl)
+        val ld = findProduct(doc)
+        val domain = UrlUtils.host(pageUrl)
+        // A Amazon não publica JSON-LD: lê os elementos próprios da página.
+        val amz = if (domain.endsWith("amazon.com.br")) AmazonPage.read(doc) else null
+
+        val name = amz?.name ?: ld?.str("name") ?: meta(doc, "og:title") ?: doc.title()
+        val picture = amz?.image ?: imageOf(ld?.get("image")) ?: meta(doc, "og:image")
+        val offers = ld?.get("offers")
+        val price = amz?.price ?: offerPrice(offers, "price", "lowPrice")
+            ?: UrlUtils.parsePrice(meta(doc, "product:price:amount") ?: meta(doc, "og:price:amount"))
+        val high = amz?.fullPrice ?: offerPrice(offers, "highPrice")
+        if (name.isNullOrBlank() || picture.isNullOrBlank() || price == null || price <= 0.0) {
+            PipelineState.log(
+                "Descartado ${pageUrl.take(80)}: JSON-LD=${ld != null}, amazon=${amz != null}, nome=${!name.isNullOrBlank()}, " +
+                    "imagem=${!picture.isNullOrBlank()}, preço=$price",
+            )
+            return null
+        }
+
+        val rating = ld?.get("aggregateRating") as? JsonObject
+        val canonical = UrlUtils.sanitize(pageUrl) ?: pageUrl
+
+        return Product(
+            id = "",                                   // definido na publicação, quando a loja do site é conhecida
+            name = name.trim().take(250),
+            fullPrice = if (high != null && high > price) high else price,
+            discountedPrice = price,
+            picture = picture,
+            url = Affiliate.apply(canonical, domain, settings),
+            originalUrl = originalUrl,
+            description = (amz?.description ?: ld?.str("description") ?: meta(doc, "og:description")).orEmpty().trim().take(600),
+            rating = amz?.rating ?: UrlUtils.parsePrice(rating.str("ratingValue")) ?: 0.0,
+            ratingCount = amz?.ratingCount ?: rating.str("ratingCount")?.toIntOrNull() ?: rating.str("reviewCount")?.toIntOrNull() ?: 0,
+            storeDomain = domain,
+        )
+    }
+
+    private fun meta(doc: Document, prop: String): String? =
+        doc.selectFirst("meta[property=$prop], meta[name=$prop]")?.attr("content")?.takeIf { it.isNotBlank() }
+
+    private fun JsonElement?.str(key: String): String? =
+        (this as? JsonObject)?.get(key)?.let { (it as? JsonPrimitive)?.content }
+
+    private fun findProduct(doc: Document): JsonObject? {
+        for (script in doc.select("script[type=application/ld+json]")) {
+            val root = runCatching { json.parseToJsonElement(script.data()) }.getOrNull() ?: continue
+            findProductIn(root)?.let { return it }
+        }
+        return null
+    }
+
+    private fun findProductIn(el: JsonElement): JsonObject? = when (el) {
+        is JsonArray -> el.firstNotNullOfOrNull { findProductIn(it) }
+        is JsonObject -> {
+            val type = el["@type"]
+            val isProduct = (type as? JsonPrimitive)?.content == "Product" ||
+                (type as? JsonArray)?.any { (it as? JsonPrimitive)?.content == "Product" } == true
+            if (isProduct) el else (el["@graph"]?.let { findProductIn(it) })
+        }
+        else -> null
+    }
+
+    private fun imageOf(el: JsonElement?): String? = when (el) {
+        null -> null
+        is JsonPrimitive -> el.content.takeIf { it.startsWith("http") }
+        is JsonArray -> el.firstNotNullOfOrNull { imageOf(it) }
+        is JsonObject -> (el["url"] as? JsonPrimitive)?.content
+        else -> null
+    }
+
+    private fun offerPrice(offers: JsonElement?, vararg keys: String): Double? = when (offers) {
+        null -> null
+        is JsonArray -> offers.firstNotNullOfOrNull { offerPrice(it, *keys) }
+        is JsonObject -> keys.firstNotNullOfOrNull { k -> UrlUtils.parsePrice((offers[k] as? JsonPrimitive)?.content) }
+            ?: offers["offers"]?.let { offerPrice(it, *keys) }
+        else -> null
+    }
+}
+
+/** Seletores da página de produto da Amazon Brasil. */
+internal object AmazonPage {
+    class Data(
+        val name: String?, val image: String?, val price: Double?, val fullPrice: Double?,
+        val description: String?, val rating: Double?, val ratingCount: Int?,
+    )
+
+    private fun first(doc: Document, vararg selectors: String): String? =
+        selectors.firstNotNullOfOrNull { sel -> doc.selectFirst(sel)?.text()?.trim()?.takeIf { it.isNotEmpty() } }
+
+    fun read(doc: Document): Data {
+        val name = first(doc, "#productTitle", "#title span")
+        var price = UrlUtils.parsePrice(
+            first(
+                doc,
+                "#corePriceDisplay_desktop_feature_div span.priceToPay span.a-offscreen",
+                "span.priceToPay span.a-offscreen",
+                "#corePrice_feature_div span.a-price:not(.a-text-price) span.a-offscreen",
+                "span.a-price:not(.a-text-price) span.a-offscreen",
+            ),
+        )
+        // Alternativas: qualquer "R$ ..." em a-offscreen, parte inteira + centavos, ou o JSON embutido.
+        if (price == null) {
+            price = doc.select("span.a-offscreen").map { it.text() }.firstOrNull { it.contains("R$") }
+                ?.let { UrlUtils.parsePrice(it) }
+        }
+        if (price == null) {
+            val whole = doc.selectFirst("span.a-price-whole")?.text()?.replace(Regex("[^0-9]"), "")
+            val frac = doc.selectFirst("span.a-price-fraction")?.text()?.replace(Regex("[^0-9]"), "") ?: "00"
+            if (!whole.isNullOrEmpty()) price = "$whole.$frac".toDoubleOrNull()
+        }
+        if (price == null) {
+            price = Regex("\"priceAmount\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)").find(doc.html())
+                ?.groupValues?.get(1)?.toDoubleOrNull()
+        }
+        if (price == null) {
+            val offs = doc.select("span.a-offscreen").map { it.text() }.take(5)
+            PipelineState.log(
+                "  Amazon sem preço: título='${doc.title().take(50)}', a-offscreen=$offs, " +
+                    "disponibilidade='${doc.selectFirst("#availability")?.text()?.take(60)}', " +
+                    "a-price=${doc.select("span.a-price").size}, captcha=${doc.html().contains("captcha", true)}",
+            )
+        }
+        val full = UrlUtils.parsePrice(
+            first(doc, "span.basisPrice span.a-offscreen", "span.a-price.a-text-price span.a-offscreen"),
+        )
+
+        val img = doc.selectFirst("#landingImage, #imgBlkFront, #main-image")
+        val dynamic = img?.attr("data-a-dynamic-image")?.takeIf { it.isNotBlank() }?.let {
+            runCatching { Json.parseToJsonElement(it) as JsonObject }.getOrNull()?.keys?.firstOrNull()
+        }
+        val image = img?.attr("data-old-hires")?.takeIf { it.startsWith("http") }
+            ?: dynamic
+            ?: img?.attr("src")?.takeIf { it.startsWith("http") }
+
+        val bullets = doc.select("#feature-bullets li span.a-list-item").map { it.text().trim() }
+            .filter { it.isNotEmpty() }.joinToString(" ")
+        val ratingText = doc.selectFirst("#acrPopover")?.attr("title")
+            ?: doc.selectFirst("span.a-icon-alt")?.text()
+        val rating = ratingText?.let { Regex("""(\d+[.,]?\d*)""").find(it)?.value }?.replace(",", ".")?.toDoubleOrNull()
+        val count = doc.selectFirst("#acrCustomerReviewText")?.text()?.replace(Regex("[^0-9]"), "")?.toIntOrNull()
+
+        return Data(name, image, price, full, bullets.takeIf { it.isNotEmpty() }, rating, count)
+    }
+}
+
+/** Links de afiliado. As IDs vêm dos settings da API (padrões em Defaults). */
+object Affiliate {
+    private val awinMerchants = mapOf("kabum.com.br" to "17729", "cea.com.br" to "17648")
+
+    fun apply(url: String, domain: String, settings: Map<String, String>): String {
+        if (domain.endsWith("amazon.com.br")) {
+            val tag = settings["amazon_tag"].orEmpty()
+            return if (tag.isBlank()) url else "$url?tag=$tag"
+        }
+        val mid = awinMerchants.entries.firstOrNull { domain.endsWith(it.key) }?.value
+        val aff = settings["awin_publisher_id"].orEmpty()
+        if (mid != null && aff.isNotBlank()) {
+            val encoded = java.net.URLEncoder.encode(url, "UTF-8")
+            return "https://www.awin1.com/cread.php?awinmid=$mid&awinaffid=$aff&ued=$encoded"
+        }
+        return url
+    }
+}

@@ -1,0 +1,44 @@
+package com.descontobom.manager
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/** Configuração vinda da API (manager/api). */
+@Serializable
+data class RemoteConfig(
+    val crawlers: List<CrawlerConfig> = emptyList(),
+    val settings: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class CrawlerConfig(
+    val name: String,
+    val enabled: Boolean = true,
+    val urls: List<String> = emptyList(),
+    @SerialName("call_interval_ms") val callIntervalMs: Long = 1000,
+    @SerialName("max_pages") val maxPages: Int = 10,
+)
+
+/** Link de oferta encontrado num site agregador. */
+data class Promotion(val url: String, val originUrl: String, val crawler: String)
+
+/** Produto lido da página da loja. */
+data class Product(
+    val id: String,
+    val name: String,
+    val fullPrice: Double,
+    val discountedPrice: Double,
+    val picture: String,
+    val url: String,
+    val originalUrl: String,
+    val description: String,
+    val rating: Double,
+    val ratingCount: Int,
+    val storeDomain: String,
+) {
+    val discountPercentage: Double
+        get() = if (fullPrice > discountedPrice && fullPrice > 0) (fullPrice - discountedPrice) / fullPrice else 0.0
+}
+
+/** Loja cadastrada no site (GET /api/stores). */
+data class SiteStore(val id: Int, val name: String, val domain: String, val slug: String)

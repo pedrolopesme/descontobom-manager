@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "descontobom-manager-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "descontobom-manager",
+      // Troque pelo id que `wrangler d1 create descontobom-manager` imprimir.
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ]
+  // O segredo da API não fica aqui: `wrangler secret put API_KEY`
+}

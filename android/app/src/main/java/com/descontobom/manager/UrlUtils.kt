@@ -1,0 +1,74 @@
+package com.descontobom.manager
+
+import java.net.URI
+import java.text.Normalizer
+
+object UrlUtils {
+    private val trackingPrefixes = listOf("utm_", "ref", "tag", "aff", "awc", "gclid", "fbclid", "sid", "src", "pf_rd", "pd_rd", "psc", "th")
+
+    fun host(url: String): String = runCatching { URI(url).host.orEmpty().removePrefix("www.") }.getOrDefault("")
+
+    /**
+     * Remove parâmetros de rastreio e normaliza links de lojas conhecidas.
+     * Devolve null para URL vazia/inválida.
+     */
+    fun sanitize(raw: String): String? {
+        val url = raw.trim()
+        if (url.isEmpty()) return null
+        val uri = runCatching { URI(url) }.getOrNull() ?: return null
+        if (uri.scheme != "http" && uri.scheme != "https") return null
+        val host = uri.host?.lowercase() ?: return null
+
+        if (host.endsWith("amazon.com.br") || host.endsWith("amazon.com")) {
+            val asin = Regex("/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})").find(uri.path.orEmpty())?.groupValues?.get(1)
+            return if (asin != null) "https://www.amazon.com.br/dp/$asin" else null
+        }
+        if (host.endsWith("mercadolivre.com.br") || host.endsWith("mercadolivre.com")) {
+            // O anúncio vem no parâmetro (pdp_filters=item_id:MLB… ou wid=MLB…): mantém só ele.
+            val keep = uri.rawQuery?.split("&")?.filter { it.startsWith("pdp_filters=") || it.startsWith("wid=") }.orEmpty()
+            val q = if (keep.isEmpty()) "" else "?" + keep.joinToString("&")
+            return "${uri.scheme}://${uri.host}${uri.path.orEmpty()}$q"
+        }
+        if (host.endsWith("magazineluiza.com.br") || host.endsWith("kabum.com.br") ||
+            host.endsWith("casasbahia.com.br") || host.endsWith("netshoes.com.br") || host.endsWith("centauro.com.br")
+        ) {
+            return "${uri.scheme}://${uri.host}${uri.path.orEmpty()}"
+        }
+        if (host.endsWith("shopee.com.br") || host.endsWith("aliexpress.com")) {
+            return "${uri.scheme}://${uri.host}${uri.path.orEmpty()}"
+        }
+
+        val query = uri.rawQuery?.split("&")?.filter { p ->
+            val k = p.substringBefore("=").lowercase()
+            trackingPrefixes.none { k.startsWith(it) }
+        }.orEmpty()
+        val q = if (query.isEmpty()) "" else "?" + query.joinToString("&")
+        return "${uri.scheme}://${uri.host}${uri.path.orEmpty()}$q"
+    }
+
+    fun slugify(input: String): String {
+        val n = Normalizer.normalize(input.lowercase(), Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "")
+        return n.replace(" ", "-").replace(Regex("[^a-z0-9-]+"), "")
+    }
+
+    fun truncate(s: String, max: Int) = if (s.length <= max) s else s.substring(0, max) + "..."
+
+    /** FNV-1a de 32 bits em hexadecimal — mesmo algoritmo do ID de produto em Go. */
+    fun fnv1a(text: String): String {
+        var h = 0x811c9dc5.toInt()
+        for (b in text.toByteArray(Charsets.UTF_8)) {
+            h = h xor (b.toInt() and 0xff)
+            h *= 0x01000193
+        }
+        return Integer.toHexString(h)
+    }
+
+    /** Normaliza "R$ 1.299,90" ou "1299.90" para Double. */
+    fun parsePrice(raw: String?): Double? {
+        if (raw.isNullOrBlank()) return null
+        var s = raw.replace(Regex("[^0-9.,]"), "")
+        if (s.isEmpty()) return null
+        s = if (s.contains(",")) s.replace(".", "").replace(",", ".") else s
+        return s.toDoubleOrNull()
+    }
+}

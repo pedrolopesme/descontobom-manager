@@ -1,0 +1,311 @@
+package com.descontobom.manager
+
+import android.content.Context
+import com.descontobom.manager.crawlers.Crawlers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.serialization.json.Json
+import org.json.JSONObject
+import java.io.File
+
+/** Etapas de um produto, na ordem. */
+enum class ItemStatus(val label: String, val progress: Float) {
+    Reading("Lendo a página da loja", 0.15f),
+    Read("Lido", 0.4f),
+    Uploading("Copiando a imagem", 0.6f),
+    Publishing("Publicando no site", 0.85f),
+    Done("Publicado", 1f),
+    Failed("Falhou", 1f),
+}
+
+/** Um produto em andamento, para o cartão de prévia. */
+data class ItemState(
+    val key: String,
+    val store: String,
+    val name: String = "",
+    val price: Double? = null,
+    val fullPrice: Double? = null,
+    val picture: String? = null,
+    val status: ItemStatus = ItemStatus.Reading,
+    val detail: String = "",
+    /** Página da oferta no site, depois de publicada. */
+    val siteUrl: String? = null,
+)
+
+data class RunState(
+    val running: Boolean = false,
+    /** Progresso geral de 0 a 1; null = indeterminado. */
+    val progress: Float? = null,
+    val items: List<ItemState> = emptyList(),
+    val stage: String = "Parado",
+    val promotions: Int = 0,
+    val products: Int = 0,
+    val published: Int = 0,
+    val failed: Int = 0,
+    val log: List<String> = emptyList(),
+)
+
+/** Estado observado pela tela. Vive no processo, não sobrevive a reinício do app. */
+object PipelineState {
+    val state = MutableStateFlow(RunState())
+    const val TAG = "DBManager"
+
+    /** Vai para a tela e para o Logcat (filtre por "DBManager"). */
+    fun log(msg: String) {
+        android.util.Log.i(TAG, msg)
+        val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        state.update { it.copy(log = (it.log + "$time $msg").takeLast(500)) }
+    }
+
+    /** Cria ou atualiza o cartão de um produto (máx. 100 na tela). */
+    fun item(key: String, store: String = "", change: (ItemState) -> ItemState) {
+        state.update { st ->
+            val i = st.items.indexOfFirst { it.key == key }
+            val items = if (i >= 0) st.items.toMutableList().also { it[i] = change(it[i]) }
+            else (st.items + change(ItemState(key, store))).takeLast(100)
+            st.copy(items = items)
+        }
+    }
+
+    fun progress(p: Float?) = state.update { it.copy(progress = p) }
+
+    fun logError(msg: String, e: Throwable) {
+        android.util.Log.e(TAG, msg, e)
+        log("ERRO $msg: ${e.javaClass.simpleName} ${e.message}")
+    }
+}
+
+/** URLs já vistas, com data, para não reprocessar a mesma oferta dentro de `dedupe_days`. */
+class SeenStore(ctx: Context) {
+    private val file = File(ctx.filesDir, "seen.json")
+    private val map: MutableMap<String, Long> = HashMap<String, Long>().also { m ->
+        runCatching { JSONObject(file.readText()).let { o -> o.keys().forEach { k -> m[k] = o.getLong(k) } } }
+    }
+
+    fun isRecent(url: String, days: Int) = map[url]?.let { System.currentTimeMillis() - it < days * 86_400_000L } == true
+    fun mark(url: String) { map[url] = System.currentTimeMillis() }
+
+    fun save() {
+        val cutoff = System.currentTimeMillis() - 60 * 86_400_000L
+        map.entries.removeAll { it.value < cutoff }
+        file.writeText(JSONObject(map as Map<*, *>).toString())
+    }
+}
+
+class Pipeline(private val ctx: Context) {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    private suspend fun loadConfig(s: AppSettings): RemoteConfig {
+        if (s.configApiUrl.isBlank()) {
+            PipelineState.log("API de configuração não definida: usando padrões do app")
+            return RemoteConfig(Defaults.crawlers, Defaults.settings)
+        }
+        return try {
+            val remote = json.decodeFromString<RemoteConfig>(
+                Http.getOk("${s.configApiUrl}/config", mapOf("x-api-key" to s.configApiKey)).body,
+            )
+            PipelineState.log("Configuração carregada da API (${remote.crawlers.size} crawlers)")
+            remote.copy(settings = Defaults.settings + remote.settings)
+        } catch (e: Exception) {
+            PipelineState.log("API de configuração falhou (${e.message}): usando padrões do app")
+            RemoteConfig(Defaults.crawlers, Defaults.settings)
+        }
+    }
+
+    private fun stage(text: String) { PipelineState.state.update { it.copy(stage = text) }; PipelineState.log(text) }
+
+    private suspend fun buildPublisher(app: AppSettings): Publisher {
+        val firebaseJson = app.firebaseKey.ifBlank {
+            try { ctx.assets.open("firebase-service-account.json").bufferedReader().use { it.readText() } } catch (e: Exception) { "" }
+        }
+        val storage = if (firebaseJson.isBlank()) null else try { ImageStorage(firebaseJson, app.firebaseBucket) }
+            catch (e: Exception) { PipelineState.logError("credencial do Firebase inválida", e); null }
+        val publisher = Publisher(app.siteUrl, app.siteApiKey, storage)
+        try {
+            val st = publisher.loadStores()
+            PipelineState.log("Lojas do site: ${st.size} (${st.joinToString { it.domain }})")
+        } catch (e: Exception) { PipelineState.logError("não consegui ler as lojas do site", e) }
+        return publisher
+    }
+
+    /**
+     * @param singleUrl se informado, publica só essa oferta (pula os crawlers e a deduplicação).
+     * @param limit se informado, para assim que tiver essa quantidade de produtos prontos.
+     */
+    suspend fun run(singleUrl: String? = null, limit: Int? = null) {
+        PipelineState.state.value = RunState(running = true, stage = "Iniciando")
+        val app = AppSettings.load(ctx)
+        PipelineState.log("Início: modo=${if (singleUrl != null) "link" else if (limit != null) "1 oferta" else "tudo"}, site=${app.siteUrl}, chave do site=${if (app.siteApiKey.isBlank()) "NÃO definida" else "definida"}, API de config=${if (app.configApiUrl.isBlank()) "não" else app.configApiUrl}")
+        val seen = SeenStore(ctx)
+        ShopeeApi.init(ctx)
+        AliExpressApi.init(ctx)
+        try {
+            val cfg = loadConfig(app)
+            val local = LocalConfig.load(ctx)
+            PipelineState.log("Fontes ativas: ${local.sources.filter { it.enabled }.joinToString { "${it.name} (${it.activeUrls.size})" }}")
+            PipelineState.log("Lojas ativas: ${local.stores.filter { it.enabled }.joinToString { it.name }.ifBlank { "nenhuma" }}")
+            val dedupeDays = cfg.settings["dedupe_days"]?.toIntOrNull() ?: 7
+            val maxProducts = cfg.settings["max_products_per_run"]?.toIntOrNull() ?: 200
+            val publish = cfg.settings["publish_enabled"] != "false"
+            PipelineState.log("Config: dedupe=${dedupeDays}d, máx=$maxProducts, publicar=$publish")
+
+            // Fluxo contínuo: cada etapa começa a trabalhar assim que a anterior entrega o primeiro item.
+            //   crawlers (em paralelo) -> fila de ofertas -> leitura nas lojas (4 em paralelo) -> fila de produtos -> publicação
+            val publisher: Publisher? = when {
+                !publish -> { PipelineState.log("Publicação desativada nas configurações"); null }
+                app.siteApiKey.isBlank() -> { PipelineState.log("Sem chave da API do site: nada será publicado"); null }
+                else -> buildPublisher(app)
+            }
+            stage(if (limit != null) "Procurando $limit oferta nova" else "Buscando ofertas, lendo lojas e publicando")
+            PipelineState.progress(null)
+
+            val queueCap = limit?.times(8) ?: maxProducts
+            val queued = java.util.concurrent.atomic.AtomicInteger(0)
+            val finished = java.util.concurrent.atomic.AtomicInteger(0)
+            val extracted = java.util.concurrent.atomic.AtomicInteger(0)
+            val found = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+            val skippedStores = java.util.concurrent.ConcurrentHashMap<String, Int>()
+            val throttled = java.util.concurrent.ConcurrentHashMap<String, Int>()
+            val throttle = Throttle(ctx)
+            val candidates = Channel<Promotion>(Channel.UNLIMITED)
+            val ready = Channel<Product>(Channel.UNLIMITED)
+
+            fun oneDone() {
+                val total = queued.get().coerceAtLeast(1)
+                PipelineState.progress((finished.incrementAndGet().toFloat() / total).coerceAtMost(0.99f))
+            }
+
+            coroutineScope {
+                var crawlJob: Job? = null
+
+                // Recebe cada link de loja assim que um crawler o descobre.
+                suspend fun accept(p: Promotion) {
+                    if (!found.add(p.url)) return
+                    PipelineState.state.update { it.copy(promotions = it.promotions + 1) }
+                    val host = UrlUtils.host(p.url)
+                    if (!local.storeEnabled(host)) { skippedStores.merge(host, 1, Int::plus); return }
+                    if (synchronized(seen) { seen.isRecent(p.url, dedupeDays) }) return
+                    if (queued.incrementAndGet() > queueCap) {
+                        queued.decrementAndGet()
+                        crawlJob?.cancel()   // já há ofertas de sobra: para de rastrear
+                        return
+                    }
+                    candidates.send(p)
+                }
+
+                crawlJob = launch {
+                    try {
+                        if (singleUrl != null) {
+                            val clean = UrlUtils.sanitize(singleUrl)
+                            if (clean == null) { PipelineState.log("Link inválido"); return@launch }
+                            queued.incrementAndGet()
+                            candidates.send(Promotion(clean, singleUrl, "manual"))
+                        } else coroutineScope {
+                            for (crawler in Crawlers.all) {
+                                val src = local.sources.firstOrNull { it.name == crawler.name }
+                                if (src == null || !src.enabled) { PipelineState.log("${crawler.name}: desativado"); continue }
+                                if (src.activeUrls.isEmpty()) { PipelineState.log("${crawler.name}: nenhum endereço ativo"); continue }
+                                val base = cfg.crawlers.firstOrNull { it.name == crawler.name }
+                                val c = CrawlerConfig(crawler.name, true, src.activeUrls, base?.callIntervalMs ?: 1000, base?.maxPages ?: 10)
+                                launch {
+                                    try {
+                                        crawler.crawl(c, { PipelineState.log(it) }) { accept(it) }
+                                    } catch (e: CancellationException) { throw e }
+                                    catch (e: Exception) { PipelineState.log("${crawler.name}: erro ${e.message}") }
+                                }
+                            }
+                        }
+                    } finally {
+                        candidates.close()
+                    }
+                }
+
+                // Leitura das páginas das lojas, 4 em paralelo.
+                val readers = List(4) {
+                    launch {
+                        for (promo in candidates) {
+                            if (limit != null && extracted.get() >= limit) { oneDone(); continue }
+                            val host = UrlUtils.host(promo.url)
+                            val storeEntry = if (singleUrl == null) local.storeFor(host) else null
+                            // Limite por loja: passou do máximo na janela, descarta (sem marcar como visto, volta numa próxima rodada).
+                            if (storeEntry != null) {
+                                val ok = synchronized(throttle) { throttle.allows(storeEntry).also { if (it) throttle.record(storeEntry) } }
+                                if (!ok) { throttled.merge(storeEntry.name, 1, Int::plus); oneDone(); continue }
+                            }
+                            val storeName = storeEntry?.name ?: local.storeFor(host)?.name ?: host
+                            PipelineState.item(promo.url, storeName) { it.copy(name = host, status = ItemStatus.Reading) }
+                            try {
+                                val p = ProductExtractor.extract(promo, cfg.settings)
+                                if (p == null) {
+                                    PipelineState.log("sem dados de produto: ${promo.url}")
+                                    PipelineState.item(promo.url) { it.copy(status = ItemStatus.Failed, detail = "sem dados de produto na página") }
+                                    if (singleUrl == null) synchronized(seen) { seen.mark(promo.url) }
+                                    oneDone()
+                                } else if (limit != null && extracted.incrementAndGet() > limit) {
+                                    oneDone()
+                                } else {
+                                    if (limit == null) extracted.incrementAndGet()
+                                    PipelineState.item(promo.url) { it.copy(name = p.name, price = p.discountedPrice, fullPrice = p.fullPrice, picture = p.picture.ifBlank { null }, status = ItemStatus.Read) }
+                                    PipelineState.state.update { s -> s.copy(products = s.products + 1) }
+                                    ready.send(p)
+                                    if (limit != null && extracted.get() >= limit) crawlJob?.cancel()
+                                }
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: Exception) {
+                                PipelineState.item(promo.url) { it.copy(status = ItemStatus.Failed, detail = "${e.javaClass.simpleName}: ${e.message}".take(120)) }
+                                PipelineState.logError("falha lendo ${promo.url}", e)
+                                PipelineState.state.update { it.copy(failed = it.failed + 1) }
+                                oneDone()
+                            }
+                            if (singleUrl == null) kotlinx.coroutines.delay(300)
+                        }
+                    }
+                }
+
+                // Publicação: um produto por vez, assim que ele fica pronto.
+                val publishJob = launch {
+                    for (p in ready) {
+                        if (publisher == null) { oneDone(); continue }
+                        PipelineState.log("Publicando: ${p.name.take(60)} | R$ ${p.discountedPrice} | ${p.storeDomain}")
+                        val err = try { publisher.publish(p) { st -> PipelineState.item(p.originalUrl) { it.copy(status = st) } } } catch (e: CancellationException) { throw e } catch (e: Exception) { "${e.javaClass.simpleName}: ${e.message}" }
+                        if (err == null) { PipelineState.log("  publicado"); DailyStats.increment(ctx) }
+                        PipelineState.item(p.originalUrl) { it.copy(status = if (err == null) ItemStatus.Done else ItemStatus.Failed, detail = err.orEmpty().take(140), siteUrl = if (err == null) publisher.lastSlug?.let { s -> "${app.siteUrl}/promocao/$s" } else null) }
+                        if (err == null) {
+                            PipelineState.state.update { it.copy(published = it.published + 1) }
+                            if (singleUrl == null) synchronized(seen) { seen.mark(p.originalUrl) }
+                        } else {
+                            PipelineState.state.update { it.copy(failed = it.failed + 1) }
+                            PipelineState.log("não publicou \"${p.name.take(40)}\": $err")
+                        }
+                        oneDone()
+                    }
+                }
+
+                readers.joinAll()
+                ready.close()
+                publishJob.join()
+            }
+
+            if (skippedStores.isNotEmpty()) PipelineState.log("Ofertas de lojas desativadas ignoradas: ${skippedStores.entries.joinToString { "${it.key} (${it.value})" }}")
+            if (throttled.isNotEmpty()) PipelineState.log("Limite por loja atingido, descartadas: ${throttled.entries.joinToString { "${it.key} (${it.value})" }}")
+            PipelineState.log("${found.size} ofertas únicas, ${queued.get()} novas")
+
+            PipelineState.progress(1f)
+            stage("Concluído")
+        } catch (e: CancellationException) {
+            PipelineState.log("Interrompido")
+            throw e
+        } catch (e: Exception) {
+            PipelineState.logError("pipeline", e)
+        } finally {
+            seen.save()
+            PipelineState.state.update { it.copy(running = false, stage = if (it.stage.startsWith("Concl")) it.stage else "Parado") }
+        }
+    }
+}

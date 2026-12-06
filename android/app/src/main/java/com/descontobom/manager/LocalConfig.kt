@@ -1,0 +1,100 @@
+package com.descontobom.manager
+
+import android.content.Context
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+/** Um endereço de listagem de um site de desconto. [custom] = adicionado à mão (pode ser removido). */
+@Serializable
+data class SourceUrl(val url: String, val enabled: Boolean = true, val custom: Boolean = false)
+
+/** Um site de desconto (crawler) e seus endereços. */
+@Serializable
+data class SourceEntry(val name: String, val enabled: Boolean = true, val urls: List<SourceUrl> = emptyList()) {
+    val activeUrls get() = urls.filter { it.enabled }.map { it.url }
+}
+
+/** Uma loja (e-commerce) de onde aceitamos ofertas. [domain] casa com o host do link da oferta. */
+@Serializable
+data class StoreEntry(
+    val name: String,
+    val domain: String,
+    val enabled: Boolean = true,
+    /** Máximo de produtos lidos nesta loja a cada [windowMinutes]; 0 = sem limite. */
+    val maxProducts: Int = 0,
+    val windowMinutes: Int = 60,
+) {
+    val throttled get() = maxProducts > 0 && windowMinutes > 0
+
+    fun matches(host: String): Boolean {
+        val h = host.lowercase().removePrefix("www.")
+        return h == domain || h.endsWith(".$domain") || h.startsWith("$domain.")
+    }
+}
+
+/**
+ * Ajustes feitos no aparelho: quais endereços e quais lojas estão ligados.
+ * Vale por cima da configuração da API; novos padrões do app entram sem apagar as escolhas já feitas.
+ */
+@Serializable
+data class LocalConfig(val sources: List<SourceEntry> = emptyList(), val stores: List<StoreEntry> = emptyList()) {
+
+    fun storeEnabled(host: String): Boolean = stores.firstOrNull { it.matches(host) }?.enabled ?: true
+    fun storeFor(host: String): StoreEntry? = stores.firstOrNull { it.matches(host) }
+
+    fun withSource(name: String, change: (SourceEntry) -> SourceEntry) =
+        copy(sources = sources.map { if (it.name == name) change(it) else it })
+
+    fun withStore(domain: String, change: (StoreEntry) -> StoreEntry) =
+        copy(stores = stores.map { if (it.domain == domain) change(it) else it })
+
+    companion object {
+        private const val FILE = "manager_local_config"
+        private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+        /** Lojas que o site já conhece (GET /api/stores). */
+        val knownStores = listOf(
+            StoreEntry("Amazon", "amazon.com.br"),
+            StoreEntry("AliExpress", "aliexpress.com"),
+            StoreEntry("Casas Bahia", "casasbahia.com.br"),
+            StoreEntry("Nike", "nike.com.br"),
+            StoreEntry("Magazine Luiza", "magazineluiza.com.br", enabled = false) /* bloqueia o crawler */,
+            StoreEntry("Kabum", "kabum.com.br"),
+            StoreEntry("Shopee", "shopee.com.br"),
+            StoreEntry("Mercado Livre", "mercadolivre.com", enabled = false) /* bloqueia o crawler */,
+            StoreEntry("Netshoes", "netshoes.com.br"),
+            StoreEntry("Centauro", "centauro.com.br"),
+            StoreEntry("CEA", "cea.com.br"),
+            StoreEntry("Renner", "lojasrenner.com.br"),
+            StoreEntry("Natura", "natura.com.br"),
+            StoreEntry("LG", "lg.com"),
+        )
+
+        fun defaults() = LocalConfig(
+            sources = Defaults.sources.map { (name, urls) -> SourceEntry(name, true, urls.map { SourceUrl(it.first, it.second) }) },
+            stores = knownStores,
+        )
+
+        /** Junta o que está salvo com os padrões: mantém as escolhas, acrescenta o que é novo. */
+        fun merge(saved: LocalConfig, base: LocalConfig): LocalConfig {
+            val sources = base.sources.map { b ->
+                val s = saved.sources.firstOrNull { it.name == b.name } ?: return@map b
+                val known = s.urls.map { it.url }.toSet()
+                b.copy(enabled = s.enabled, urls = s.urls + b.urls.filter { it.url !in known })
+            }
+            val stores = base.stores.map { b -> saved.stores.firstOrNull { it.domain == b.domain }?.let { b.copy(enabled = it.enabled, maxProducts = it.maxProducts, windowMinutes = it.windowMinutes) } ?: b }
+            return LocalConfig(sources, stores)
+        }
+
+        fun load(ctx: Context): LocalConfig {
+            val raw = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString("config", null)
+            val saved = raw?.let { runCatching { json.decodeFromString<LocalConfig>(it) }.getOrNull() }
+            return if (saved == null) defaults() else merge(saved, defaults())
+        }
+
+        fun save(ctx: Context, config: LocalConfig) {
+            ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString("config", json.encodeToString(config)).apply()
+        }
+    }
+}
