@@ -1,8 +1,10 @@
 package com.descontobom.manager
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
@@ -53,7 +55,7 @@ private class OffersClient(private val settings: AppSettings) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PublishedOffersScreen(onClose: () -> Unit) {
+fun PublishedOffersScreen() {
     val settings = AppSettings.load(LocalContext.current)
     val client = remember(settings.siteUrl, settings.siteApiKey) { OffersClient(settings) }
     val scope = rememberCoroutineScope()
@@ -82,10 +84,10 @@ fun PublishedOffersScreen(onClose: () -> Unit) {
         }
     }
     LaunchedEffect(activeQuery) { load(true) }
-    Scaffold(topBar = { CenterAlignedTopAppBar(title = { Text("Ofertas publicadas") }, navigationIcon = {
-        IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar") }
-    }) }) { padding ->
+    Scaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0)) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Ofertas publicadas", style = MaterialTheme.typography.headlineSmall)
+            Text("Encontre, edite ou desative uma oferta do site.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Buscar oferta") }, singleLine = true, modifier = Modifier.weight(1f))
                 Button(onClick = { val next = query.trim(); if (activeQuery == next) load(true) else activeQuery = next }, enabled = !loading && !busy) { Text("Buscar") }
@@ -95,7 +97,8 @@ fun PublishedOffersScreen(onClose: () -> Unit) {
             error?.let { Text(it, color = MaterialTheme.colorScheme.error); TextButton(onClick = { load(true) }) { Text("Tentar novamente") } }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (!loading && error == null && offers.isEmpty()) Text("Nenhuma oferta encontrada.", modifier = Modifier.padding(vertical = 16.dp))
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyVerticalGrid(columns = GridCells.Adaptive(320.dp), modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(offers, key = { it.id }) { offer ->
                     Card(Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -109,7 +112,7 @@ fun PublishedOffersScreen(onClose: () -> Unit) {
                         }
                     }
                 }
-                if (more) item { TextButton(onClick = { load(false) }, enabled = !loading && !busy, modifier = Modifier.fillMaxWidth()) { Text("Carregar mais") } }
+                if (more) item(span = { GridItemSpan(maxLineSpan) }) { TextButton(onClick = { load(false) }, enabled = !loading && !busy, modifier = Modifier.fillMaxWidth()) { Text("Carregar mais") } }
             }
         }
     }

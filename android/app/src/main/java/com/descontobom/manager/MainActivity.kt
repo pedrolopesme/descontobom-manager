@@ -108,11 +108,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             ManagerTheme {
                 var showSettings by rememberSaveable { mutableStateOf(false) }
-                var showOffers by rememberSaveable { mutableStateOf(false) }
                 if (showSettings) SettingsScreen(onClose = { showSettings = false })
-                else if (showOffers) PublishedOffersScreen(onClose = { showOffers = false })
                 else HomeScreen(
-                    onOpenOffers = { showOffers = true },
                     onOpenSettings = { showSettings = true },
                     onRunAll = { launch() },
                     onRunOne = { launch(limit = 1) },
@@ -144,13 +141,16 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ManagerTheme(content: @Composable () -> Unit) {
     val dark = isSystemInDarkTheme()
-    val context = LocalContext.current
-    val scheme = when {
-        Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(context)
-        Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(context)
-        dark -> darkColorScheme()
-        else -> lightColorScheme()
-    }
+    val scheme = if (dark) darkColorScheme(
+        primary = Color(0xFFD3BBFF), onPrimary = Color(0xFF38106E),
+        primaryContainer = Color(0xFF512B87), onPrimaryContainer = Color(0xFFEEDFFF),
+        secondary = Color(0xFFFFB3CE), tertiary = Color(0xFFBDE6AA),
+    ) else lightColorScheme(
+        primary = Color(0xFF7133D8), onPrimary = Color.White,
+        primaryContainer = Color(0xFFF0E7FF), onPrimaryContainer = Color(0xFF30115F),
+        secondary = Color(0xFFB71B59), tertiary = Color(0xFF426B32),
+        background = Color(0xFFFAF8FD), surface = Color(0xFFFAF8FD),
+    )
     MaterialTheme(colorScheme = scheme, content = content)
 }
 
@@ -158,7 +158,6 @@ private fun ManagerTheme(content: @Composable () -> Unit) {
 @Composable
 private fun HomeScreen(
     onOpenSettings: () -> Unit,
-    onOpenOffers: () -> Unit,
     onRunAll: () -> Unit,
     onRunOne: () -> Unit,
     onRunUrl: (String) -> Unit,
@@ -167,6 +166,7 @@ private fun HomeScreen(
     val state by PipelineState.state.collectAsStateWithLifecycle()
     var url by rememberSaveable { mutableStateOf("") }
     val context = LocalContext.current
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
     // Limpa o campo quando a execução termina.
     var wasRunning by remember { mutableStateOf(state.running) }
@@ -195,7 +195,7 @@ private fun HomeScreen(
             onDismissRequest = { clipUrl = null },
             title = { Text("Importar este link?") },
             text = { Text("Você copiou um link de produto:\n${link.removePrefix("https://").take(90)}") },
-            confirmButton = { TextButton(onClick = { clipUrl = null; url = link; onRunUrl(link) }) { Text("Importar") } },
+            confirmButton = { TextButton(onClick = { clipUrl = null; url = link; selectedTab = 1; onRunUrl(link) }) { Text("Importar") } },
             dismissButton = { TextButton(onClick = { clipUrl = null }) { Text("Agora não") } },
         )
     }
@@ -203,77 +203,67 @@ private fun HomeScreen(
 
     Scaffold(
         topBar = {
-            CenterAlignedTopAppBar(
-                title = { Text("Descontobom Manager") },
-                actions = {
-                    IconButton(onClick = onOpenSettings, enabled = !state.running) {
-                        Icon(Icons.Filled.Settings, contentDescription = "Configurações")
+            Column {
+                CenterAlignedTopAppBar(
+                    title = { Text("DescontoBom Manager", style = MaterialTheme.typography.titleLarge) },
+                    actions = {
+                        IconButton(onClick = onOpenSettings, enabled = !state.running) {
+                            Icon(Icons.Filled.Settings, contentDescription = "Configurações")
+                        }
+                    },
+                )
+                TabRow(selectedTabIndex = selectedTab, containerColor = MaterialTheme.colorScheme.surface) {
+                    listOf("Crawlers", "Manual", "Publicações").forEachIndexed { index, label ->
+                        Tab(selected = selectedTab == index, onClick = { selectedTab = index }, text = { Text(label, maxLines = 1) })
                     }
-                },
-            )
+                }
+            }
         },
     ) { padding ->
-        val controls: @Composable () -> Unit = {
-            StatusCard(state, daily)
-            OutlinedButton(onClick = onOpenOffers, modifier = Modifier.fillMaxWidth()) { Text("Gerenciar ofertas publicadas") }
-
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Publicar uma oferta", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Cole o link de um produto, ou deixe vazio para pegar a primeira oferta nova que aparecer.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = url,
-                        onValueChange = { url = it },
-                        label = { Text("Link do produto") },
-                        singleLine = true,
-                        enabled = !state.running,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    FilledTonalButton(
-                        onClick = { if (url.isBlank()) onRunOne() else onRunUrl(url.trim()) },
-                        enabled = !state.running,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(if (url.isBlank()) "Publicar 1 oferta automática" else "Publicar este link") }
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(onClick = onRunAll, enabled = !state.running, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(8.dp))
-                    Text("Start (todas as lojas)")
-                }
-                OutlinedButton(onClick = onStop, enabled = state.running) {
-                    Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text("Parar")
-                }
-            }
-        }
-
-        if (isWideScreen()) {
-            // Tablet / dobrável aberto: controles à esquerda, log em tela cheia à direita.
-            Row(
-                Modifier.fillMaxSize().padding(padding).padding(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Column(Modifier.weight(0.42f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    controls()
-                }
-                ActivityCard(state, Modifier.weight(0.58f).fillMaxHeight())
-            }
+        if (selectedTab == 2) {
+            Box(Modifier.fillMaxSize().padding(padding)) { PublishedOffersScreen() }
         } else {
-            Column(
-                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                controls()
-                ActivityCard(state, Modifier.weight(1f))
+            val controls: @Composable () -> Unit = {
+                if (selectedTab == 0) StatusCard(state, daily)
+                if (selectedTab == 0) {
+                    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Crawlers", style = MaterialTheme.typography.titleLarge)
+                            Text("Busque e publique ofertas automaticamente nas fontes e lojas configuradas.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Button(onClick = onRunAll, enabled = !state.running, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.size(8.dp)); Text("Executar todos os crawlers")
+                            }
+                            FilledTonalButton(onClick = onRunOne, enabled = !state.running, modifier = Modifier.fillMaxWidth()) { Text("Publicar uma oferta automática") }
+                            if (state.running) OutlinedButton(onClick = onStop, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.size(6.dp)); Text("Parar execução")
+                            }
+                        }
+                    }
+                } else {
+                    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Publicar por link", style = MaterialTheme.typography.titleLarge)
+                            Text("Cole o endereço de um produto para buscar os dados e publicar a oferta no site.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Link do produto") },
+                                singleLine = true, enabled = !state.running, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
+                            Button(onClick = { onRunUrl(url.trim()) }, enabled = !state.running && url.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Publicar oferta") }
+                            if (state.running) OutlinedButton(onClick = onStop, modifier = Modifier.fillMaxWidth()) { Text("Parar execução") }
+                        }
+                    }
+                }
+            }
+            if (isWideScreen()) {
+                Row(Modifier.fillMaxSize().padding(padding).padding(20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Column(Modifier.weight(0.42f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) { controls() }
+                    ActivityCard(state, Modifier.weight(0.58f).fillMaxHeight())
+                }
+            } else {
+                Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    controls()
+                    ActivityCard(state, Modifier.height(420.dp))
+                }
             }
         }
     }
@@ -283,6 +273,7 @@ private fun HomeScreen(
 private fun StatusCard(state: RunState, daily: List<DayCount>) {
     Card(
         Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -313,7 +304,7 @@ private fun Stat(label: String, value: Int) {
 @Composable
 private fun ActivityCard(state: RunState, modifier: Modifier = Modifier) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    Card(modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+    Card(modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
         Column(Modifier.fillMaxSize()) {
             TabRow(selectedTabIndex = tab, containerColor = androidx.compose.ui.graphics.Color.Transparent) {
                 Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Produtos (${state.items.size})") })
