@@ -24,12 +24,14 @@ data class StoreEntry(
     /** Máximo de produtos lidos nesta loja a cada [windowMinutes]; 0 = sem limite. */
     val maxProducts: Int = 0,
     val windowMinutes: Int = 60,
+    /** Outros domínios da mesma loja (encurtadores de afiliado, ex.: meli.la, amzn.to). */
+    val aliases: List<String> = emptyList(),
 ) {
     val throttled get() = maxProducts > 0 && windowMinutes > 0
 
     fun matches(host: String): Boolean {
         val h = host.lowercase().removePrefix("www.")
-        return h == domain || h.endsWith(".$domain") || h.startsWith("$domain.")
+        return (listOf(domain) + aliases).any { d -> h == d || h.endsWith(".$d") || h.startsWith("$d.") }
     }
 }
 
@@ -55,14 +57,14 @@ data class LocalConfig(val sources: List<SourceEntry> = emptyList(), val stores:
 
         /** Lojas que o site já conhece (GET /api/stores). */
         val knownStores = listOf(
-            StoreEntry("Amazon", "amazon.com.br"),
+            StoreEntry("Amazon", "amazon.com.br", aliases = listOf("amzn.to", "a.co")),
             StoreEntry("AliExpress", "aliexpress.com"),
             StoreEntry("Casas Bahia", "casasbahia.com.br"),
             StoreEntry("Nike", "nike.com.br"),
-            StoreEntry("Magazine Luiza", "magazineluiza.com.br", enabled = false) /* bloqueia o crawler */,
+            StoreEntry("Magazine Luiza", "magazineluiza.com.br", enabled = false, aliases = listOf("magazinevoce.com.br", "influenciadormagalu.com.br", "magalu.com")) /* bloqueia o crawler */,
             StoreEntry("Kabum", "kabum.com.br"),
             StoreEntry("Shopee", "shopee.com.br"),
-            StoreEntry("Mercado Livre", "mercadolivre.com", enabled = false) /* bloqueia o crawler */,
+            StoreEntry("Mercado Livre", "mercadolivre.com", enabled = false, aliases = listOf("meli.la", "mercadolibre.com")) /* bloqueia o crawler */,
             StoreEntry("Netshoes", "netshoes.com.br"),
             StoreEntry("Centauro", "centauro.com.br"),
             StoreEntry("CEA", "cea.com.br"),

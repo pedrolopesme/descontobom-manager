@@ -110,7 +110,7 @@ object ShopeeApi {
         }
         if (id == null) { PipelineState.log("Shopee: não achei o id do produto em $url"); return null }
 
-        val query = "{ productOfferV2(itemId:$id){ nodes { productName itemId priceMin imageUrl shopName productLink offerLink ratingStar priceDiscountRate shopId } } }"
+        val query = "{ productOfferV2(itemId:$id){ nodes { productName itemId price priceMin priceMax imageUrl shopName productLink offerLink ratingStar priceDiscountRate shopId } } }"
         val payload = buildJsonObject { put("query", query) }.toString()
         val ts = System.currentTimeMillis() / 1000
         val auth = "SHA256 Credential=${c.key}, Signature=${sha256("${c.key}$ts$payload${c.secret}")}, Timestamp=$ts"
@@ -127,6 +127,7 @@ object ShopeeApi {
             json.parseToJsonElement(body).jsonObject["data"]!!.jsonObject["productOfferV2"]!!.jsonObject["nodes"]!!.jsonArray.firstOrNull() as? JsonObject
         }.getOrNull() ?: run { PipelineState.log("Shopee: produto $id não encontrado na API (resposta: ${body.take(200)})"); return null }
 
+        PipelineState.log("Shopee nó: ${node.toString().take(500)}")
         fun s(k: String) = node[k]?.jsonPrimitive?.content.orEmpty()
         val price = UrlUtils.parsePrice(s("priceMin")) ?: return null
         val rate = s("priceDiscountRate").toDoubleOrNull() ?: 0.0
