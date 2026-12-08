@@ -70,4 +70,12 @@ object Http {
                 p
             }
         }
+    suspend fun manage(url: String, method: String, payload: String? = null, headers: Map<String, String>): Page =
+        withContext(Dispatchers.IO) {
+            val requestBody = payload?.toRequestBody("application/json; charset=utf-8".toMediaType())
+            client.newCall(build(url, headers).method(method, requestBody).build()).execute().use { r ->
+                Page(r.request.url.toString(), r.body?.string().orEmpty(), r.code)
+            }
+        }
+
 }

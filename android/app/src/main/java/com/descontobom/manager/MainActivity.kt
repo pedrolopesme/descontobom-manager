@@ -108,8 +108,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             ManagerTheme {
                 var showSettings by rememberSaveable { mutableStateOf(false) }
+                var showOffers by rememberSaveable { mutableStateOf(false) }
                 if (showSettings) SettingsScreen(onClose = { showSettings = false })
+                else if (showOffers) PublishedOffersScreen(onClose = { showOffers = false })
                 else HomeScreen(
+                    onOpenOffers = { showOffers = true },
                     onOpenSettings = { showSettings = true },
                     onRunAll = { launch() },
                     onRunOne = { launch(limit = 1) },
@@ -155,6 +158,7 @@ private fun ManagerTheme(content: @Composable () -> Unit) {
 @Composable
 private fun HomeScreen(
     onOpenSettings: () -> Unit,
+    onOpenOffers: () -> Unit,
     onRunAll: () -> Unit,
     onRunOne: () -> Unit,
     onRunUrl: (String) -> Unit,
@@ -211,6 +215,7 @@ private fun HomeScreen(
     ) { padding ->
         val controls: @Composable () -> Unit = {
             StatusCard(state, daily)
+            OutlinedButton(onClick = onOpenOffers, modifier = Modifier.fillMaxWidth()) { Text("Gerenciar ofertas publicadas") }
 
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
