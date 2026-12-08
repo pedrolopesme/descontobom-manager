@@ -125,6 +125,9 @@ private fun ConnectionsPane(onClose: () -> Unit) {
     var siteKey by remember { mutableStateOf(saved.siteApiKey) }
     var fbKey by remember { mutableStateOf(saved.firebaseKey) }
     var fbBucket by remember { mutableStateOf(saved.firebaseBucket) }
+    var visionKey by remember { mutableStateOf(saved.visionApiKey) }
+    var visionModel by remember { mutableStateOf(saved.visionModel) }
+    var visionPx by remember { mutableStateOf(saved.visionImageMaxPx.toString()) }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -144,6 +147,16 @@ private fun ConnectionsPane(onClose: () -> Unit) {
                     visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
                     supportingText = { Text("Opcional: sem ela vale a chave embutida no app.") })
             }
+            SettingsGroup("Vision Crawler Settings", "Lê os prints do Chrome com um modelo de visão do OpenRouter e extrai os dados do produto.") {
+                OutlinedTextField(visionKey, { visionKey = it }, label = { Text("API Key do OpenRouter") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
+                    supportingText = { Text("Crie em openrouter.ai/keys. Fica só no aparelho.") })
+                OutlinedTextField(visionModel, { visionModel = it }, label = { Text("Modelo") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    supportingText = { Text("Qualquer modelo com visão do OpenRouter. Padrão: ${AppSettings.DEFAULT_VISION_MODEL}.") })
+                OutlinedTextField(visionPx, { visionPx = it.filter(Char::isDigit) }, label = { Text("Tamanho máximo do print (px)") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
+                    supportingText = { Text("O lado maior do print é reduzido a este valor antes de enviar: menos tokens, custo menor. Entre 480 e 2400.") })
+            }
             SettingsGroup("API de configuração", "Opcional. Ajusta intervalos e limites. Os endereços e as lojas são escolhidos nas outras abas.") {
                 OutlinedTextField(configUrl, { configUrl = it }, label = { Text("URL da API") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
@@ -152,7 +165,7 @@ private fun ConnectionsPane(onClose: () -> Unit) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
-                    AppSettings.save(context, AppSettings(configUrl, configKey, siteUrl, siteKey, fbKey, fbBucket))
+                    AppSettings.save(context, AppSettings(configUrl, configKey, siteUrl, siteKey, fbKey, fbBucket, visionKey, visionModel, visionPx.toIntOrNull() ?: 1280))
                     onClose()
                 }) { Text("Salvar") }
                 OutlinedButton(onClick = onClose) { Text("Cancelar") }

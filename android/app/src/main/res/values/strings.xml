@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">Permite ao Descontobom Manager abrir links no Chrome e tirar print da página aberta, para importar ofertas de lojas que bloqueiam leitura automática. Só atua no Chrome, quando você pede.</string>
+</resources>
