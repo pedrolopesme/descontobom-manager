@@ -11,6 +11,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -36,9 +37,67 @@ object ShopeeApi {
     fun handles(host: String) = host.endsWith("shopee.com.br")
 
     private val longUrl = Regex("-i\\.\\d+\\.(\\d+)")
-    private val shortUrl = Regex("/product/\\d+/(\\d+)")
+    private val shortUrl = Regex("/(?:product|opaanlp)/\\d+/(\\d+)")
 
     fun itemId(url: String): String? = longUrl.find(url)?.groupValues?.get(1) ?: shortUrl.find(url)?.groupValues?.get(1)
+
+    private val noRedirect by lazy { Http.client.newBuilder().followRedirects(false).followSslRedirects(false).build() }
+
+    /** Procura o itemId num texto, também em versões URL-encoded e com barras escapadas (JSON/JS). */
+    private fun findId(text: String): String? {
+        var t = text.replace("\\/", "/").replace("\\u002F", "/")
+        repeat(4) {                                         // decodifica em camadas (%252F -> %2F -> /)
+            itemId(t)?.let { return it }
+            val d = runCatching { java.net.URLDecoder.decode(t, "UTF-8") }.getOrDefault(t)
+            if (d == t) return null
+            t = d
+        }
+        return itemId(t)
+    }
+
+    private fun decodeUrl(u: String): String {
+        var t = u.replace("&amp;", "&")
+        repeat(3) { if (t.startsWith("http%")) t = runCatching { java.net.URLDecoder.decode(t, "UTF-8") }.getOrDefault(t) }
+        return t
+    }
+
+    /**
+     * Link curto: percorre os redirecionamentos um a um (como o crawler em Go, que para no primeiro),
+     * olhando o Location de cada salto e, se a resposta for 200, o corpo (meta refresh / JS / og:url).
+     * Tenta primeiro sem User-Agent de navegador (o Go usa o padrão) e depois com o de celular.
+     */
+    private suspend fun resolveShort(start: String): String? = withContext(Dispatchers.IO) {
+        for (ua in listOf<String?>(null, Http.USER_AGENT)) {
+            var cur = start
+            for (hop in 1..6) {
+                val b = runCatching { Request.Builder().url(cur) }.getOrNull() ?: run { PipelineState.log("Shopee: URL inválida ${cur.take(120)}"); null } ?: break
+                if (ua != null) b.header("User-Agent", ua).header("Accept-Language", "pt-BR,pt;q=0.9")
+                val result = runCatching {
+                    noRedirect.newCall(b.build()).execute().use { r ->
+                        Triple(r.code, r.header("Location"), if (r.code in 300..399) "" else r.body?.string().orEmpty())
+                    }
+                }.getOrElse { PipelineState.log("Shopee: salto $hop falhou: ${it.javaClass.simpleName} ${it.message}"); null } ?: break
+                val (code, loc, body) = result
+                PipelineState.log("Shopee salto $hop [${if (ua == null) "sem UA" else "UA mobile"}] $code ${loc?.take(140).orEmpty()} ${body.length}B")
+                findId(loc.orEmpty())?.let { return@withContext it }
+                if (body.isNotEmpty()) {
+                    findId(body)?.let { return@withContext it }
+                    val meta = Regex("(?i)url=([^\"'>]+)").find(body)?.groupValues?.get(1)
+                    val js = Regex("location(?:\\.href)?\\s*=\\s*[\"']([^\"']+)").find(body)?.groupValues?.get(1)
+                    val next = (meta ?: js)?.let { decodeUrl(it) }
+                    if (next != null && next.startsWith("http") && next != cur) { PipelineState.log("Shopee: seguindo ${next.take(140)}"); cur = next; continue }
+                    val encoded = Regex("https?(?:%3A|:)(?:%2F|/)[^\"'<>\\s]{0,200}").findAll(body).take(3).joinToString(" | ") { it.value.take(160) }
+                    PipelineState.log("Shopee: sem id no corpo. URLs: $encoded")
+                    break
+                }
+                if (loc.isNullOrBlank()) break
+                cur = runCatching { r2(cur, loc) }.getOrNull() ?: break
+            }
+        }
+        null
+    }
+
+    private fun r2(base: String, loc: String): String = base.toHttpUrl().resolve(loc)!!.toString()
 
     private fun sha256(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
@@ -47,8 +106,7 @@ object ShopeeApi {
         var url = promo.url
         var id = itemId(url)
         if (id == null) {                                   // link curto s.shopee.com.br: resolve o redirecionamento
-            url = Http.get(url).finalUrl
-            id = itemId(url)
+            id = resolveShort(url)
         }
         if (id == null) { PipelineState.log("Shopee: não achei o id do produto em $url"); return null }
 
