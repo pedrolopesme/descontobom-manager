@@ -97,7 +97,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 
 class MainActivity : ComponentActivity() {
-    private companion object { @Volatile var lastAutoTest = 0L }
     private var pendingStart: Intent? = null
     private var accessibilityOk by mutableStateOf(true)
     private var accessibilityAsked by mutableStateOf(false)
@@ -114,23 +113,6 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         accessibilityOk = ChromeControlService.isEnabled(this)
         accessibilityAsked = false
-        // Gatilho de teste (assets/autotest.txt, fora do git): importa o link da primeira linha ao voltar para o app, no máximo a cada 3 min.
-        if (accessibilityOk && System.currentTimeMillis() - lastAutoTest > 180_000) {
-            val line = runCatching { assets.open("autotest.txt").bufferedReader().readLine()?.trim() }.getOrNull().orEmpty()
-            if (line.startsWith("img:")) {
-                // Teste só do download de imagem (sem abrir navegador): resultado no log do app.
-                lastAutoTest = System.currentTimeMillis()
-                val img = line.removePrefix("img:").trim()
-                PipelineState.log("Teste de imagem: $img")
-                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
-                    val r = Http.getImageBytes(img)
-                    PipelineState.log("Teste de imagem: " + (r?.let { "OK ${it.bytes.size / 1024} KB ${it.type}" } ?: "FALHOU em todas as variantes"))
-                }
-            } else {
-                val u = line.takeIf { it.startsWith("http") }
-                if (u != null) { lastAutoTest = System.currentTimeMillis(); window.decorView.postDelayed({ launch(url = u) }, 1500) }
-            }
-        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
