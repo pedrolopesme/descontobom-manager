@@ -3,26 +3,34 @@ package com.descontobom.manager
 import android.content.Context
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import org.jsoup.Jsoup
 
 /**
- * Importação de uma oferta pelo Vision Crawler: abre o link no Chrome, tira prints, lê com o modelo
- * de visão e monta o [Product]. Só uma por vez (o Chrome e a tela são um só).
+ * Importação de uma oferta pelo Vision Crawler: abre o link no navegador, tira prints, lê com o modelo
+ * de visão e monta o [Product]. O navegador e a tela são um só, então só a fase do navegador entra na fila
+ * ([browser]); o robô HTTP, o modelo de visão e o download da imagem rodam em paralelo com as outras ofertas.
  */
 object VisionImport {
-    private val lock = Mutex()
+    private val browser = Mutex()
     private const val SCREENS = 3
+    /** Teto para uma coleta no navegador; passou disso a vez é liberada para a próxima URL. */
+    private const val BROWSER_TIMEOUT_MS = 150_000L
 
-    suspend fun fetch(ctx: Context, promo: Promotion): Product? = lock.withLock {
+    suspend fun fetch(ctx: Context, promo: Promotion): Product? {
         if (!ChromeCapture.enabled()) {
             PipelineState.log("Vision: serviço de acessibilidade desligado (Ajustes do Android > Acessibilidade > Descontobom Manager)")
             return null
         }
-        val bot = botMeta(promo.url)     // robô de pré-visualização: rápido; se a loja barrar, lê o fonte pelo Chrome
-        val cap = ChromeCapture.capture(ctx, promo.url, SCREENS, wantSource = bot == null)
+        val bot = botMeta(promo.url)     // robô de pré-visualização (HTTP, paralelo): se a loja barrar, lê o fonte pelo navegador
+        if (browser.isLocked) PipelineState.log("Vision: aguardando o navegador: ${promo.url.take(70)}")
+        val cap = browser.withLock {
+            withTimeoutOrNull(BROWSER_TIMEOUT_MS) { ChromeCapture.capture(ctx, promo.url, SCREENS, wantSource = bot == null) }
+        }
+        if (cap == null) { PipelineState.log("Vision: o navegador passou de ${BROWSER_TIMEOUT_MS / 1000} s em ${promo.url.take(70)}; desistindo desta"); return null }
         if (cap.error != null || cap.files.isEmpty()) { PipelineState.log("Vision: sem prints (${cap.error})"); return null }
 
         val v = VisionCrawler.extract(ctx, cap.files)
@@ -40,12 +48,32 @@ object VisionImport {
         val finalUrl = meta?.finalUrl ?: cap.pageUrl ?: promo.url
         var host = UrlUtils.host(finalUrl)
         if (host.endsWith("meli.la")) host = "mercadolivre.com.br"       // não conseguiu resolver o endereço final
-        val okImage = meta?.image?.takeIf { Http.getImageBytes(it) != null }
-        if (meta?.image != null && okImage == null) PipelineState.log("Vision: a loja não deixa baixar ${meta.image.take(80)}; usando o recorte do print")
+        // Amazon: o og:image sai pequeno; a foto boa está no HTML da página (#landingImage), lida por HTTP como no extrator comum.
+        val amz = if (isAmazon(host, promo.url)) amazonPage(promo.url) else null
+        val amazonImage = amz?.image
+        val imageUrl = amazonImage ?: meta?.image
+        val okImage = imageUrl?.takeIf { Http.getImageBytes(it) != null }
+        if (imageUrl != null && okImage == null) PipelineState.log("Vision: a loja não deixa baixar ${imageUrl.take(80)}; usando o recorte do print")
         val picture = okImage ?: VisionCrawler.cropMainImage(cap.files, data)?.let { "file://${it.absolutePath}" }.orEmpty()
-        PipelineState.log("Vision: foto ${if (okImage != null) "do og:image (${meta?.bot})" else if (picture.isNotEmpty()) "recortada do print" else "NÃO encontrada"}; endereço final ${finalUrl.take(90)}")
+        PipelineState.log("Vision: foto ${if (okImage != null) (if (amazonImage != null) "da página da Amazon" else "do og:image (${meta?.bot})") else if (picture.isNotEmpty()) "recortada do print" else "NÃO encontrada"}; endereço final ${finalUrl.take(90)}")
 
-        product.copy(picture = picture, url = promo.url, originalUrl = promo.url, storeDomain = host)
+        // Amazon: a descrição também vem da página (itens de #feature-bullets), como no extrator comum.
+        val description = amz?.description?.trim()?.take(600)?.takeIf { it.isNotEmpty() } ?: product.description
+        return product.copy(picture = picture, description = description, url = promo.url, originalUrl = promo.url, storeDomain = host)
+    }
+
+    private fun isAmazon(host: String, originalUrl: String): Boolean {
+        val h = UrlUtils.host(originalUrl)
+        return host.endsWith("amazon.com.br") || h.endsWith("amazon.com.br") || h == "amzn.to" || h == "a.co"
+    }
+
+    /** Dados da página da Amazon (foto, descrição) pelo HTML, com o mesmo leitor do extrator comum. Null se a página não vier. */
+    private suspend fun amazonPage(url: String): AmazonPage.Data? {
+        val p = runCatching { Http.get(url) }.getOrNull() ?: return null
+        if (p.code !in 200..299) { PipelineState.log("Vision: página da Amazon veio com HTTP ${p.code}; usando og:image/recorte e a descrição do modelo"); return null }
+        val d = AmazonPage.read(Jsoup.parse(p.body, p.finalUrl))
+        if (d.image == null) PipelineState.log("Vision: Amazon sem foto no HTML; usando og:image/recorte")
+        return d
     }
 
     class BotMeta(val finalUrl: String, val image: String?, val title: String?, val bot: String)

@@ -226,17 +226,17 @@ class Pipeline(private val ctx: Context) {
                     }
                 }
 
-                // Leitura das páginas das lojas, 4 em paralelo.
-                val readers = List(4) {
-                    launch {
-                        for (promo in candidates) {
-                            if (limit != null && extracted.get() >= limit) { oneDone(); continue }
+                // Leitura das páginas. Lojas comuns: 4 leitores em paralelo. Lojas do Vision Crawler vão para uma fila própria
+                // (3 em andamento; só a fase do navegador é uma por vez, ver VisionImport), para não prender os leitores
+                // comuns enquanto esperam o navegador.
+                suspend fun handle(promo: Promotion) {
+                            if (limit != null && extracted.get() >= limit) { oneDone(); return }
                             val host = UrlUtils.host(promo.url)
                             val storeEntry = if (singleUrl == null) local.storeFor(host) else null
                             // Limite por loja: passou do máximo na janela, descarta (sem marcar como visto, volta numa próxima rodada).
                             if (storeEntry != null) {
                                 val ok = synchronized(throttle) { throttle.allows(storeEntry).also { if (it) throttle.record(storeEntry) } }
-                                if (!ok) { throttled.merge(storeEntry.name, 1, Int::plus); oneDone(); continue }
+                                if (!ok) { throttled.merge(storeEntry.name, 1, Int::plus); oneDone(); return }
                             }
                             val storeName = storeEntry?.name ?: local.storeFor(host)?.name ?: host
                             PipelineState.item(promo.url, storeName) { it.copy(name = host, status = ItemStatus.Reading) }
@@ -266,9 +266,16 @@ class Pipeline(private val ctx: Context) {
                                 oneDone()
                             }
                             if (singleUrl == null) kotlinx.coroutines.delay(300)
+                }
+                val visionQueue = kotlinx.coroutines.channels.Channel<Promotion>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+                val readers = List(4) {
+                    launch {
+                        for (promo in candidates) {
+                            if (local.storeFor(UrlUtils.host(promo.url))?.useVision == true) visionQueue.send(promo) else handle(promo)
                         }
                     }
                 }
+                val visionWorkers = List(3) { launch { for (promo in visionQueue) handle(promo) } }
 
                 // Publicação: um produto por vez, assim que ele fica pronto.
                 val publishJob = launch {
@@ -293,6 +300,8 @@ class Pipeline(private val ctx: Context) {
                 }
 
                 readers.joinAll()
+                visionQueue.close()
+                visionWorkers.joinAll()
                 ready.close()
                 publishJob.join()
             }
