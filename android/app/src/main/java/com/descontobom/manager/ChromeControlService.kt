@@ -2,6 +2,9 @@ package com.descontobom.manager
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ComponentName
+import android.content.Context
+import android.provider.Settings
 import android.graphics.Path
 import android.os.Bundle
 import android.content.Intent
@@ -11,6 +14,8 @@ import android.os.SystemClock
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import android.graphics.Rect
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -23,9 +28,19 @@ import kotlin.coroutines.resumeWithException
 class ChromeControlService : AccessibilityService() {
     companion object {
         const val CHROME = "com.android.chrome"
+        const val FIREFOX = "org.mozilla.firefox"
+        /** Navegador que o Vision Crawler está controlando (definido por [ChromeCapture.capture] a partir das configurações). */
+        @Volatile var browserPkg = CHROME
         @Volatile var instance: ChromeControlService? = null
         /** Último evento de janela do Chrome (SystemClock.elapsedRealtime), para saber quando a página parou de mudar. */
         @Volatile var lastChromeEvent = 0L
+
+        /** Se o serviço está ligado nos Ajustes de acessibilidade (vale mesmo antes de o Android conectá-lo ao processo). */
+        fun isEnabled(ctx: Context): Boolean {
+            val flat = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+            val me = ComponentName(ctx, ChromeControlService::class.java)
+            return flat.split(':').any { ComponentName.unflattenFromString(it) == me }
+        }
     }
 
     override fun onServiceConnected() {
@@ -34,7 +49,7 @@ class ChromeControlService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.packageName == CHROME) lastChromeEvent = SystemClock.elapsedRealtime()
+        if (event?.packageName == CHROME || event?.packageName == FIREFOX) lastChromeEvent = SystemClock.elapsedRealtime()
     }
 
     override fun onInterrupt() {}
@@ -97,8 +112,76 @@ class ChromeControlService : AccessibilityService() {
         if (!sent && cont.isActive) cont.resume(false)
     }
 
-    private fun urlBar(): AccessibilityNodeInfo? =
-        rootInActiveWindow?.findAccessibilityNodeInfosByViewId("$CHROME:id/url_bar")?.firstOrNull()
+    private suspend fun tap(x: Float, y: Float): Boolean = suspendCancellableCoroutine { cont ->
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 60)).build()
+        val sent = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(g: GestureDescription?) { if (cont.isActive) cont.resume(true) }
+            override fun onCancelled(g: GestureDescription?) { if (cont.isActive) cont.resume(false) }
+        }, null)
+        if (!sent && cont.isActive) cont.resume(false)
+    }
+
+    /**
+     * Toca na tecla Enter do teclado na tela (canto inferior direito da janela do teclado). Só age se o teclado estiver
+     * visível: sem ele o toque cairia no conteúdo da página.
+     */
+    suspend fun tapImeEnter(): Boolean {
+        val ime = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        if (ime == null) { PipelineState.log("Navegador: teclado não está visível; sem toque no Enter"); return false }
+        val b = Rect().also { ime.getBoundsInScreen(it) }
+        val x = b.right - b.width() * 0.09f
+        val y = b.bottom - b.height() * 0.125f
+        PipelineState.log("Navegador: teclado em ${b.toShortString()}; tocando no Enter em (${x.toInt()}, ${y.toInt()})")
+        return tap(x, y)
+    }
+
+    private fun urlBar(): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        if (browserPkg != FIREFOX) return root.findAccessibilityNodeInfosByViewId("$CHROME:id/url_bar")?.firstOrNull()
+        // Firefox: campo de edição (depois do toque) ou o texto da barra; senão, o primeiro campo editável da tela.
+        for (id in listOf("$FIREFOX:id/mozac_browser_toolbar_edit_url_view", "$FIREFOX:id/mozac_browser_toolbar_url_view", "$FIREFOX:id/url_bar_title")) {
+            root.findAccessibilityNodeInfosByViewId(id)?.firstOrNull()?.let { return it }
+        }
+        // A barra do Firefox não tem id (é Compose). Ela fica FORA da WebView da página: procura o campo editável ali
+        // (modo de edição) ou o texto clicável com cara de endereço (modo normal). Nunca desce na WebView.
+        var editable: AccessibilityNodeInfo? = null
+        var urlLike: AccessibilityNodeInfo? = null
+        val domain = Regex("""[a-z0-9-]+\.[a-z]{2,}""", RegexOption.IGNORE_CASE)
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || editable != null || depth > 60) return
+            if (n.className?.toString() == "android.webkit.WebView") return
+            if (n.isEditable) { editable = n; return }
+            val label = (n.text ?: n.contentDescription)?.toString().orEmpty()
+            if (urlLike == null && label.length < 200 && domain.containsMatchIn(label)) {
+                var c: AccessibilityNodeInfo? = n
+                var hops = 0
+                while (c != null && !c.isClickable && hops < 5) { c = c.parent; hops++ }
+                urlLike = if (c != null && c.isClickable) c else n
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        val found = editable ?: urlLike
+        if (found == null) dumpTop(root)
+        return found
+    }
+
+    /** Diagnóstico: loga os primeiros nós com id da janela, para descobrir onde está a barra de endereço. */
+    private fun dumpTop(root: AccessibilityNodeInfo) {
+        var count = 0
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || count >= 40 || depth > 40) return
+            if (n.className?.toString() == "android.webkit.WebView") return
+            if (n.viewIdResourceName != null || n.text != null || n.contentDescription != null || n.isEditable) {
+                count++
+                val r = Rect().also { n.getBoundsInScreen(it) }
+                PipelineState.log("Navegador nó: id=${n.viewIdResourceName} classe=${n.className} texto='${(n.text ?: n.contentDescription)?.toString()?.take(40)}' editável=${n.isEditable} clicável=${n.isClickable} em ${r.toShortString()}")
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+    }
 
     /**
      * Endereço final da aba atual. Com a barra fora de foco o Chrome mostra só o domínio; ao tocar nela
@@ -120,19 +203,81 @@ class ChromeControlService : AccessibilityService() {
         return if (text.startsWith("http")) text else "https://$text"
     }
 
-    /** Digita [text] na barra de endereço do Chrome e confirma com Enter. */
-    suspend fun navigateOmnibox(text: String, waitMs: Long): Boolean {
+    /** Primeira linha de sugestão da barra cujo texto começa com [prefix] (ou o ancestral clicável dela). */
+    private fun findSuggestion(prefix: String): AccessibilityNodeInfo? {
+        var found: AccessibilityNodeInfo? = null
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || found != null || depth > 60) return
+            val label = (n.text ?: n.contentDescription)?.toString().orEmpty()
+            if (!n.isEditable && label.startsWith(prefix, ignoreCase = true)) {
+                var c: AccessibilityNodeInfo? = n
+                var hops = 0
+                while (c != null && !c.isClickable && hops < 5) { c = c.parent; hops++ }
+                PipelineState.log("Chrome: sugestão '${label.take(50)}' id=${n.viewIdResourceName} clicável=${c != null && c.isClickable}")
+                found = if (c != null && c.isClickable) c else n
+                return
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(rootInActiveWindow, 0)
+        return found
+    }
+
+    /**
+     * Digita [text] na barra e TOCA na sugestão correspondente (o Enter faria o Chrome buscar no Google
+     * quando o texto começa com view-source:). Devolve se tocou.
+     */
+    /** Ativa a barra: clique de acessibilidade quando o nó aceita; senão (Firefox/Compose, nó não clicável) um toque no centro dele. */
+    private suspend fun activate(bar: AccessibilityNodeInfo) {
+        if (bar.isEditable || bar.isClickable) { if (bar.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return }
+        val r = Rect().also { bar.getBoundsInScreen(it) }
+        if (!r.isEmpty) {
+            val ok = tap(r.exactCenterX(), r.exactCenterY())
+            PipelineState.log("Navegador: toque na barra em (${r.centerX()}, ${r.centerY()}) = $ok")
+        }
+    }
+
+    suspend fun openViaSuggestion(text: String, waitMs: Long, enter: Boolean = false): Boolean {
         val bar = urlBar() ?: run { PipelineState.log("Chrome: barra de endereço não encontrada"); return false }
-        bar.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        activate(bar)
         delay(waitMs)
-        val node = urlBar() ?: return false
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
-        val set = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        delay(400)
-        val enter = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-            (urlBar() ?: node).performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-        PipelineState.log("Chrome: barra <- '${text.take(60)}…' (digitou=$set, enter=$enter)")
-        return set && enter
+        var node: AccessibilityNodeInfo = urlBar() ?: return false
+        // Digita e CONFERE o que ficou na barra: no Firefox o campo às vezes volta ao endereço da página (ou ainda não existe) e o texto se perde.
+        for (attempt in 1..3) {
+            node = urlBar() ?: return false
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            val set = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            delay(350)
+            val shown = (urlBar()?.text ?: "").toString()
+            PipelineState.log("Navegador: barra (tentativa $attempt) digitou=$set, mostra='${shown.take(70)}'")
+            if (shown.startsWith(text.take(25), ignoreCase = true)) break
+            urlBar()?.let { activate(it) }
+            delay(waitMs)
+        }
+        if (browserPkg == FIREFOX && !(urlBar()?.text ?: "").toString().startsWith(text.take(25), ignoreCase = true)) {
+            rootInActiveWindow?.let { dumpTop(it) }
+        }
+        if (enter && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            delay(400)
+            val target = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: urlBar() ?: node
+            val ok = target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            PipelineState.log("Navegador: Enter = $ok")
+            if (ok) return true
+            delay(300)
+            if (tapImeEnter()) return true
+        }
+        PipelineState.log("Chrome: procurando a sugestão")
+        var row: AccessibilityNodeInfo? = null
+        for (attempt in 1..4) {
+            delay(waitMs)
+            row = findSuggestion(text.substringBefore(':') + ":")
+            if (row != null) break
+        }
+        if (row == null) { PipelineState.log("Chrome: a sugestão não apareceu"); return false }
+        val clicked = row.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        PipelineState.log("Chrome: toque na sugestão = $clicked")
+        return clicked
     }
 
     /** Texto de todas as folhas da janela do Chrome, na ordem do documento e sem separador (trechos de uma mesma linha se juntam). */

@@ -31,6 +31,7 @@ data class AppSettings(
     val visionModel: String = DEFAULT_VISION_MODEL,
     val visionImageMaxPx: Int = 1280,   // lado maior do print enviado; menor = menos tokens = mais barato
     val visionTimings: VisionTimings = VisionTimings(),
+    val visionBrowser: String = "chrome",   // "chrome" ou "firefox": navegador que o Vision Crawler controla
 ) {
     companion object {
         private const val FILE = "manager_settings"
@@ -60,6 +61,7 @@ data class AppSettings(
                         p.getInt("vt_settleMax", d.settleMaxMs), p.getInt("vt_scroll", d.scrollMs), p.getInt("vt_urlBar", d.urlBarMs), p.getInt("vt_ai", d.aiTimeoutMs),
                     ).coerced()
                 },
+                p.getString("visionBrowser", "chrome") ?: "chrome",
             )
         }
 
@@ -74,6 +76,7 @@ data class AppSettings(
                 .putString("visionApiKey", s.visionApiKey.trim())
                 .putString("visionModel", s.visionModel.trim().ifBlank { DEFAULT_VISION_MODEL })
                 .putInt("visionImageMaxPx", s.visionImageMaxPx.coerceIn(480, 2400))
+                .putString("visionBrowser", if (s.visionBrowser == "firefox") "firefox" else "chrome")
                 .putInt("vt_openChrome", s.visionTimings.coerced().openChromeMs).putInt("vt_settleMin", s.visionTimings.coerced().settleMinMs)
                 .putInt("vt_settleQuiet", s.visionTimings.coerced().settleQuietMs).putInt("vt_settleMax", s.visionTimings.coerced().settleMaxMs)
                 .putInt("vt_scroll", s.visionTimings.coerced().scrollMs).putInt("vt_urlBar", s.visionTimings.coerced().urlBarMs)

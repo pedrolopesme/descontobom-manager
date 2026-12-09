@@ -9,6 +9,7 @@
 
     <queries>
         <package android:name="com.android.chrome" />
+        <package android:name="org.mozilla.firefox" />
     </queries>
 
     <application

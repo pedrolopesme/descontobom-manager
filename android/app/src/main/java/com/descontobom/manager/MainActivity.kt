@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -96,7 +97,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 
 class MainActivity : ComponentActivity() {
+    private companion object { @Volatile var lastAutoTest = 0L }
     private var pendingStart: Intent? = null
+    private var accessibilityOk by mutableStateOf(true)
+    private var accessibilityAsked by mutableStateOf(false)
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -105,11 +109,55 @@ class MainActivity : ComponentActivity() {
             pendingStart = null
         }
 
+    /** A cada vez que o app abre ou volta para a frente (inclusive vindo dos Ajustes), confere a acessibilidade. */
+    override fun onResume() {
+        super.onResume()
+        accessibilityOk = ChromeControlService.isEnabled(this)
+        accessibilityAsked = false
+        // Gatilho de teste (assets/autotest.txt, fora do git): importa o link da primeira linha ao voltar para o app, no máximo a cada 3 min.
+        if (accessibilityOk && System.currentTimeMillis() - lastAutoTest > 180_000) {
+            val line = runCatching { assets.open("autotest.txt").bufferedReader().readLine()?.trim() }.getOrNull().orEmpty()
+            if (line.startsWith("img:")) {
+                // Teste só do download de imagem (sem abrir navegador): resultado no log do app.
+                lastAutoTest = System.currentTimeMillis()
+                val img = line.removePrefix("img:").trim()
+                PipelineState.log("Teste de imagem: $img")
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                    val r = Http.getImageBytes(img)
+                    PipelineState.log("Teste de imagem: " + (r?.let { "OK ${it.bytes.size / 1024} KB ${it.type}" } ?: "FALHOU em todas as variantes"))
+                }
+            } else {
+                val u = line.takeIf { it.startsWith("http") }
+                if (u != null) { lastAutoTest = System.currentTimeMillis(); window.decorView.postDelayed({ launch(url = u) }, 1500) }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             ManagerTheme {
+                if (!accessibilityOk && !accessibilityAsked) AlertDialog(
+                    onDismissRequest = { accessibilityAsked = true },
+                    title = { Text("Ativar a acessibilidade") },
+                    text = {
+                        Text(
+                            "O Vision Crawler usa o serviço de acessibilidade do Descontobom Manager para abrir o Chrome, " +
+                                "tirar os prints e ler o código-fonte das lojas que bloqueiam a leitura automática.\n\n" +
+                                "Em Ajustes > Acessibilidade > Apps instalados, ligue o \"Descontobom Manager\". " +
+                                "Se o Android disser \"Configuração restrita\", abra Ajustes > Apps > Descontobom Manager, " +
+                                "toque nos três pontos e escolha \"Permitir configurações restritas\"."
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            accessibilityAsked = true
+                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        }) { Text("Abrir ajustes") }
+                    },
+                    dismissButton = { TextButton(onClick = { accessibilityAsked = true }) { Text("Agora não") } },
+                )
                 var showSettings by rememberSaveable { mutableStateOf(false) }
                 if (showSettings) SettingsScreen(onClose = { showSettings = false })
                 else HomeScreen(

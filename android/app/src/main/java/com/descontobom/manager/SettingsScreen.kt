@@ -128,6 +128,7 @@ private fun ConnectionsPane(onClose: () -> Unit) {
     var visionKey by remember { mutableStateOf(saved.visionApiKey) }
     var visionModel by remember { mutableStateOf(saved.visionModel) }
     var visionPx by remember { mutableStateOf(saved.visionImageMaxPx.toString()) }
+    var visionBrowser by remember { mutableStateOf(saved.visionBrowser) }
     val vt0 = saved.visionTimings
     var tOpen by remember { mutableStateOf(secText(vt0.openChromeMs)) }
     var tSettleMin by remember { mutableStateOf(secText(vt0.settleMinMs)) }
@@ -164,6 +165,13 @@ private fun ConnectionsPane(onClose: () -> Unit) {
                 OutlinedTextField(visionPx, { visionPx = it.filter(Char::isDigit) }, label = { Text("Tamanho máximo do print (px)") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
                     supportingText = { Text("O lado maior do print é reduzido a este valor antes de enviar: menos tokens, custo menor. Entre 480 e 2400.") })
+                Text("Navegador controlado", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((id, label) in listOf("chrome" to "Chrome", "firefox" to "Firefox")) {
+                        if (visionBrowser == id) Button(onClick = {}) { Text(label) } else OutlinedButton(onClick = { visionBrowser = id }) { Text(label) }
+                    }
+                }
+                Text("O Firefox abre o view-source com Enter. Se trocar de navegador, desligue e ligue de novo a acessibilidade do app.", style = MaterialTheme.typography.bodySmall)
                 Text("Tempos de espera (em segundos)", style = MaterialTheme.typography.titleSmall)
                 SecField("Chrome abrir (máx.)", tOpen, { tOpen = it }, "Quanto esperar o Chrome ir para a frente. 2 a 60.")
                 SecField("Espera mínima após abrir", tSettleMin, { tSettleMin = it }, "Antes de verificar se a página parou de carregar. 0 a 15.")
@@ -185,7 +193,7 @@ private fun ConnectionsPane(onClose: () -> Unit) {
                         VisionTimings(
                             msOf(tOpen, vt0.openChromeMs), msOf(tSettleMin, vt0.settleMinMs), msOf(tQuiet, vt0.settleQuietMs), msOf(tSettleMax, vt0.settleMaxMs),
                             msOf(tScroll, vt0.scrollMs), msOf(tUrlBar, vt0.urlBarMs), msOf(tAi, vt0.aiTimeoutMs),
-                        )))
+                        ), visionBrowser))
                     onClose()
                 }) { Text("Salvar") }
                 OutlinedButton(onClick = onClose) { Text("Cancelar") }

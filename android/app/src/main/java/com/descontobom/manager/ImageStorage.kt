@@ -96,9 +96,9 @@ class ImageStorage(serviceAccountJson: String, private val bucket: String) {
             return withContext(Dispatchers.IO) { f.readBytes() } to "image/jpeg"
         }
         for (candidate in listOf(biggerAmazon(url), url).distinct()) {
-            val r = Http.getBytes(candidate)
-            if (r.code in 200..299 && r.bytes.isNotEmpty() && r.type.startsWith("image/")) return r.bytes to r.type.substringBefore(';')
-            PipelineState.log("  imagem $candidate -> HTTP ${r.code} ${r.type}")
+            val r = Http.getImageBytes(candidate)
+            if (r != null) return r.bytes to r.type.substringBefore(';')
+            PipelineState.log("  imagem $candidate: nenhuma variante de download funcionou")
         }
         error("não consegui baixar a imagem $url")
     }

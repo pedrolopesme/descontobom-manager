@@ -21,7 +21,8 @@ object VisionImport {
             PipelineState.log("Vision: serviço de acessibilidade desligado (Ajustes do Android > Acessibilidade > Descontobom Manager)")
             return null
         }
-        val cap = ChromeCapture.capture(ctx, promo.url, SCREENS)
+        val bot = botMeta(promo.url)     // robô de pré-visualização: rápido; se a loja barrar, lê o fonte pelo Chrome
+        val cap = ChromeCapture.capture(ctx, promo.url, SCREENS, wantSource = bot == null)
         if (cap.error != null || cap.files.isEmpty()) { PipelineState.log("Vision: sem prints (${cap.error})"); return null }
 
         val v = VisionCrawler.extract(ctx, cap.files)
@@ -33,12 +34,16 @@ object VisionImport {
         val product = VisionCrawler.toProduct(data, promo.url) ?: run { PipelineState.log("Vision: sem nome ou preço no JSON"); return null }
 
         // Endereço final e foto: HTML baixado como robô de pré-visualização (og:image original, em boa resolução).
-        val meta = botMeta(promo.url)
+        val meta = bot ?: cap.source?.get("og:image")?.takeIf { it.startsWith("http") }?.let {
+            BotMeta(cap.source?.get("og:url") ?: cap.pageUrl ?: promo.url, ProductExtractor.bigImage(it), cap.source?.get("og:title"), "view-source")
+        }
         val finalUrl = meta?.finalUrl ?: cap.pageUrl ?: promo.url
         var host = UrlUtils.host(finalUrl)
         if (host.endsWith("meli.la")) host = "mercadolivre.com.br"       // não conseguiu resolver o endereço final
-        val picture = meta?.image ?: VisionCrawler.cropMainImage(cap.files, data)?.let { "file://${it.absolutePath}" }.orEmpty()
-        PipelineState.log("Vision: foto ${if (meta?.image != null) "do og:image (${meta.bot})" else if (picture.isNotEmpty()) "recortada do print" else "NÃO encontrada"}; endereço final ${finalUrl.take(90)}")
+        val okImage = meta?.image?.takeIf { Http.getImageBytes(it) != null }
+        if (meta?.image != null && okImage == null) PipelineState.log("Vision: a loja não deixa baixar ${meta.image.take(80)}; usando o recorte do print")
+        val picture = okImage ?: VisionCrawler.cropMainImage(cap.files, data)?.let { "file://${it.absolutePath}" }.orEmpty()
+        PipelineState.log("Vision: foto ${if (okImage != null) "do og:image (${meta?.bot})" else if (picture.isNotEmpty()) "recortada do print" else "NÃO encontrada"}; endereço final ${finalUrl.take(90)}")
 
         product.copy(picture = picture, url = promo.url, originalUrl = promo.url, storeDomain = host)
     }

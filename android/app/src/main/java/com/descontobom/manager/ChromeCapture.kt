@@ -15,14 +15,17 @@ import java.util.Locale
 
 /** Importação alternativa: abre o link no Chrome do aparelho e tira print da página que abrir. */
 object ChromeCapture {
-    class Result(val files: List<File>, val error: String?, val pageUrl: String? = null)
+    class Result(val files: List<File>, val error: String?, val pageUrl: String? = null, val source: Map<String, String>? = null)
 
     fun enabled() = ChromeControlService.instance != null
 
     /** [screens] = quantos prints tirar; entre um e outro a página rola para baixo. */
-    suspend fun capture(ctx: Context, rawUrl: String, screens: Int = 1): Result {
+    suspend fun capture(ctx: Context, rawUrl: String, screens: Int = 1, wantSource: Boolean = false): Result {
         val svc = ChromeControlService.instance ?: return Result(emptyList(), "Serviço de acessibilidade desligado")
-        val t = AppSettings.load(ctx).visionTimings
+        val settings = AppSettings.load(ctx)
+        val t = settings.visionTimings
+        ChromeControlService.browserPkg = if (settings.visionBrowser == "firefox") ChromeControlService.FIREFOX else ChromeControlService.CHROME
+        PipelineState.log("Navegador: ${ChromeControlService.browserPkg}")
         val url = if (rawUrl.startsWith("http")) rawUrl else "https://$rawUrl"
         try {
             val t0 = SystemClock.elapsedRealtime()
@@ -48,6 +51,10 @@ object ChromeCapture {
             }
             // O Chrome esconde a barra de endereço quando a página rola: sobe um pouco para ela voltar antes de ler a URL.
             svc.scrollUp(); delay(t.scrollMs.toLong())
+            if (wantSource) {
+                val src = viewSource(ctx, svc, url, t)
+                return Result(files, null, src?.get("og:url"), src)
+            }
             val pageUrl = svc.readUrl(t.urlBarMs.toLong())
             return Result(files, null, pageUrl)
         } catch (e: CancellationException) {
@@ -64,10 +71,10 @@ object ChromeCapture {
     /** Abre [url] no Chrome e espera ele ficar na frente e a página assentar. Devolve a mensagem de erro, ou null se deu certo. */
     private suspend fun openAndSettle(svc: ChromeControlService, url: String, t: VisionTimings): String? {
         ChromeControlService.lastChromeEvent = SystemClock.elapsedRealtime()
-        svc.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(ChromeControlService.CHROME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        svc.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(ChromeControlService.browserPkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         PipelineState.log("Chrome: abrindo ${url.take(90)}")
         val t0 = SystemClock.elapsedRealtime()
-        while (svc.foregroundPackage() != ChromeControlService.CHROME) {
+        while (svc.foregroundPackage() != ChromeControlService.browserPkg) {
             if (SystemClock.elapsedRealtime() - t0 > t.openChromeMs) return "O Chrome não abriu em ${t.openChromeMs / 1000.0} s (instalado? tela bloqueada?)"
             delay(300)
         }
@@ -81,4 +88,56 @@ object ChromeCapture {
         delay(t.settleMinMs.toLong())
         while (SystemClock.elapsedRealtime() - t1 < t.settleMaxMs && SystemClock.elapsedRealtime() - ChromeControlService.lastChromeEvent < t.settleQuietMs) delay(250)
     }
+
+    /** Abre view-source:<url> (tocando na sugestão da barra), lê o texto renderizado pela acessibilidade rolando um pouco e extrai as metatags. */
+    private suspend fun viewSource(ctx: android.content.Context, svc: ChromeControlService, url: String, t: VisionTimings): Map<String, String>? {
+        val firefox = ChromeControlService.browserPkg == ChromeControlService.FIREFOX
+        if (firefox) {
+            // Caminho curto: o Firefox entende view-source: vindo de um intent, sem mexer na barra de endereço.
+            val opened = runCatching {
+                ctx.startActivity(
+                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("view-source:$url"))
+                        .setPackage(ChromeControlService.FIREFOX)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }.onFailure { PipelineState.log("Navegador: intent view-source falhou: ${it.javaClass.simpleName}") }.isSuccess
+            PipelineState.log("Navegador: view-source por intent = $opened")
+            if (opened) {
+                settle(t)
+                val viaIntent = readSource(svc, t)
+                if (viaIntent != null) return viaIntent
+                PipelineState.log("Navegador: intent não mostrou o fonte; tentando pela barra")
+            }
+            svc.scrollUp(); delay(t.scrollMs.toLong()); svc.scrollUp(); delay(t.scrollMs.toLong())
+        }
+        if (!svc.openViaSuggestion("view-source:$url", t.urlBarMs.toLong(), enter = ChromeControlService.browserPkg == ChromeControlService.FIREFOX)) return null
+        settle(t)
+        return readSource(svc, t)
+    }
+
+    private suspend fun readSource(svc: ChromeControlService, t: VisionTimings): Map<String, String>? {
+        val sb = StringBuilder()
+        for (i in 1..5) {
+            val txt = svc.collectText()
+            if (!sb.contains(txt.take(80))) sb.append(txt)
+            PipelineState.log("Chrome: fonte, tela $i: ${txt.length} caracteres")
+            val found = parseMeta(sb.toString())
+            if (found["og:image"] != null && found["og:title"] != null) return found
+            svc.scrollDown(); delay(t.scrollMs.toLong())
+        }
+        val found = parseMeta(sb.toString())
+        PipelineState.log("Chrome: fonte lido (${sb.length} caracteres), metatags: ${found.keys}; início: ${sb.take(160)}")
+        return found.takeIf { it.isNotEmpty() }
+    }
+
+    private fun attr(raw: String, prop: String): String? {
+        val q = Regex.escape(prop)
+        val a = Regex("""(?:property|name)\s*=\s*["']$q["'][^>]*?content\s*=\s*["']([^"']+)""").find(raw)?.groupValues?.get(1)
+        val b = Regex("""content\s*=\s*["']([^"']+)["'][^>]*?(?:property|name)\s*=\s*["']$q["']""").find(raw)?.groupValues?.get(1)
+        return (a ?: b)?.replace("&amp;", "&")?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    internal fun parseMeta(raw: String): Map<String, String> =
+        listOf("og:title", "og:image", "og:url", "og:description", "twitter:image", "product:price:amount")
+            .mapNotNull { k -> attr(raw, k)?.let { k to it } }.toMap()
 }

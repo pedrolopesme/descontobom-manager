@@ -54,10 +54,59 @@ object Http {
 
     class Bytes(val bytes: ByteArray, val type: String, val code: Int)
 
-    suspend fun getBytes(url: String): Bytes = withContext(Dispatchers.IO) {
-        client.newCall(build(url, emptyMap()).build()).execute().use { r ->
+    suspend fun getBytes(url: String, headers: Map<String, String> = emptyMap()): Bytes = withContext(Dispatchers.IO) {
+        client.newCall(build(url, headers).build()).execute().use { r ->
             Bytes(r.body?.bytes() ?: ByteArray(0), r.header("Content-Type").orEmpty(), r.code)
         }
+    }
+
+    /**
+     * Baixa uma imagem tentando, em ordem: o pedido comum; com Referer e Accept de imagem (CDNs que barram hotlink);
+     * como robô de pré-visualização. Devolve null se nenhuma variante trouxer uma imagem.
+     */
+    suspend fun getImageBytes(url: String): Bytes? {
+        val accept = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+        var blocked = false   // só vale insistir pelo WebView quando o CDN barrou (401/403/429), não quando a imagem não existe (404)
+        for (candidate in imageAlternatives(url)) {
+            val origin = runCatching { java.net.URI(candidate).let { "${it.scheme}://${it.host}/" } }.getOrDefault("")
+            val variants = listOf(
+                emptyMap(),
+                mapOf("Referer" to origin, "Accept" to accept),
+                mapOf("User-Agent" to "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)", "Accept" to accept),
+            )
+            for ((i, h) in variants.withIndex()) {
+                val r = runCatching { getBytes(candidate, h) }.getOrNull() ?: continue
+                if (r.code in 200..299 && r.bytes.isNotEmpty() && r.type.startsWith("image/")) {
+                    if (candidate != url) PipelineState.log("  imagem obtida pelo espelho ${candidate.take(80)}")
+                    return r
+                }
+                if (r.code in listOf(401, 403, 429)) blocked = true
+                PipelineState.log("  imagem ${candidate.take(60)} variante ${i + 1} -> HTTP ${r.code} ${r.type.take(30)}")
+            }
+        }
+        // Último recurso: a pilha de rede do Chrome (WebView), que CDNs com antibot costumam aceitar.
+        val ctx = ChromeControlService.instance
+        if (ctx != null && blocked) {
+            for (candidate in imageAlternatives(url).take(2)) {
+                val r = runCatching { WebViewImage.fetch(ctx, candidate) }.getOrNull()
+                if (r != null) {
+                    PipelineState.log("  imagem obtida pelo WebView (${r.bytes.size / 1024} KB, ${r.type}) ${candidate.take(70)}")
+                    return r
+                }
+            }
+        }
+        return null
+    }
+
+    /**
+     * URLs que servem a mesma imagem. O CDN da Magalu (a-static.mlcdn.com.br) barra clientes que não são
+     * navegador, mas o mesmo caminho existe no domínio da loja: m.magazineluiza.com.br/a-static/<tamanho>/...
+     */
+    internal fun imageAlternatives(url: String): List<String> {
+        val m = Regex("""^https?://a-static\.mlcdn\.com\.br/(\d+x\d+)/(.+)$""").find(url) ?: return listOf(url)
+        val (size, rest) = m.destructured
+        val mirror = "https://m.magazineluiza.com.br/a-static"
+        return listOf(url, "$mirror/$size/$rest", "$mirror/800x800/$rest", "$mirror/420x420/$rest").distinct()
     }
 
     suspend fun postJson(url: String, json: String, headers: Map<String, String> = emptyMap()): Page =
