@@ -8,6 +8,14 @@ object UrlUtils {
 
     fun host(url: String): String = runCatching { URI(url).host.orEmpty().removePrefix("www.") }.getOrDefault("")
 
+    /** Página de parceiro/afiliado do Mercado Livre (/social/...): nunca é a página de um produto. */
+    fun isMercadoLivrePartnerPage(url: String): Boolean {
+        val u = url.lowercase()
+        val h = host(u)
+        return (h.endsWith("mercadolivre.com.br") || h.endsWith("mercadolivre.com") || h.endsWith("mercadolibre.com")) &&
+            (runCatching { URI(u).path.orEmpty() }.getOrDefault(u).contains("/social/") || "/social/" in u)
+    }
+
     /**
      * Remove parâmetros de rastreio e normaliza links de lojas conhecidas.
      * Devolve null para URL vazia/inválida.

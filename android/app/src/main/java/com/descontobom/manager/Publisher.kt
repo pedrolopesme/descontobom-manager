@@ -54,6 +54,11 @@ class Publisher(private val site: String, private val apiKey: String, private va
 
     /** Devolve null se publicou, ou a mensagem de erro. */
     suspend fun publish(product: Product, onStep: (ItemStatus) -> Unit = {}): String? {
+        // Trava: página de parceiro do Mercado Livre (/social/) nunca vai para o site, qualquer que seja o caminho que a trouxe até aqui.
+        if (UrlUtils.isMercadoLivrePartnerPage(product.url)) {
+            PipelineState.log("  BLOQUEADO: o endereço é uma página de parceiro do Mercado Livre (/social/): ${product.url.take(90)}")
+            return "bloqueado: o endereço é a página de um parceiro do Mercado Livre (/social/), não a do produto"
+        }
         val store = storeFor(product.storeDomain) ?: return "loja ${product.storeDomain} não cadastrada no site (lojas conhecidas: ${stores.orEmpty().joinToString { it.domain }})"
         PipelineState.log("  loja do site: ${store.name} (id ${store.id})")
         val id = UrlUtils.fnv1a("${product.name}-${store.name}")

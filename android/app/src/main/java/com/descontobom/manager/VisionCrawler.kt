@@ -14,6 +14,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -223,5 +224,27 @@ main_image: retângulo da foto principal do PRODUTO: a foto grande da galeria, n
                 PipelineState.log("Vision: foto principal recortada ${crop.width}x${crop.height} de ${src.name} (${f.length() / 1024} KB)")
             }
         }.getOrNull()
+    }
+
+    /**
+     * Pede ao modelo a posição de um botão/link com o texto [label] num print. Devolve o centro dele como fração da imagem
+     * (x, y entre 0 e 1), ou null se o modelo não o encontrar.
+     */
+    suspend fun locate(ctx: Context, file: File, label: String): Pair<Float, Float>? {
+        val ask = """
+Esta é uma captura de tela de um celular. Localize o botão ou link com o texto "$label".
+Responda só com JSON: {"found": true ou false, "left": n, "top": n, "right": n, "bottom": n}.
+As coordenadas são normalizadas de 0 a 1000 dentro da imagem (0,0 = canto superior esquerdo; 1000,1000 = canto inferior direito); o retângulo deve conter só o botão. Se o botão não estiver visível, found=false.
+""".trim()
+        val d = extract(ctx, listOf(file), ask).data ?: return null
+        if ((d["found"] as? JsonPrimitive)?.booleanOrNull == false) return null
+        fun n(k: String) = (d[k] as? JsonPrimitive)?.doubleOrNull
+        val l = n("left") ?: return null; val t = n("top") ?: return null
+        val r = n("right") ?: return null; val b = n("bottom") ?: return null
+        if (r <= l || b <= t) return null
+        val x = (((l + r) / 2) / 1000.0).coerceIn(0.0, 1.0).toFloat()
+        val y = (((t + b) / 2) / 1000.0).coerceIn(0.0, 1.0).toFloat()
+        PipelineState.log("Vision: botão '$label' em (${(x * 100).toInt()}%, ${(y * 100).toInt()}%)")
+        return x to y
     }
 }

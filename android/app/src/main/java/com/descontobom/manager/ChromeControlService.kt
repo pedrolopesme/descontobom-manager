@@ -65,6 +65,12 @@ class ChromeControlService : AccessibilityService() {
     }
 
     /** Pacote do app que está na frente (só enxerga o Chrome, por causa do filtro de pacotes). */
+    /** Diagnóstico: de quem é a janela da frente e o que ela mostra (fora da WebView). */
+    fun describeScreen(tag: String) {
+        PipelineState.log("Navegador ($tag): janela de ${foregroundPackage()}")
+        rootInActiveWindow?.let { dumpTop(it) }
+    }
+
     fun foregroundPackage(): String? = rootInActiveWindow?.packageName?.toString()
 
     /** Print da tela inteira. Exige Android 11+ e canTakeScreenshot. */
@@ -111,6 +117,8 @@ class ChromeControlService : AccessibilityService() {
         }, null)
         if (!sent && cont.isActive) cont.resume(false)
     }
+
+    suspend fun tapAt(x: Float, y: Float): Boolean = tap(x, y)
 
     private suspend fun tap(x: Float, y: Float): Boolean = suspendCancellableCoroutine { cont ->
         val path = Path().apply { moveTo(x, y) }
@@ -190,7 +198,7 @@ class ChromeControlService : AccessibilityService() {
     suspend fun readUrl(waitMs: Long = 700): String? {
         val bar = urlBar() ?: run { PipelineState.log("Chrome: barra de endereço (url_bar) não encontrada"); return null }
         PipelineState.log("Chrome: barra antes do toque: texto='${bar.text?.toString()?.take(80)}', mostrandoDica=${bar.isShowingHintText}, editável=${bar.isEditable}")
-        bar.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        activate(bar)
         var text = ""
         for (attempt in 1..3) {
             delay(waitMs)
@@ -201,6 +209,32 @@ class ChromeControlService : AccessibilityService() {
         }
         if (text.isBlank()) return null
         return if (text.startsWith("http")) text else "https://$text"
+    }
+
+    /**
+     * Toca no elemento da página cujo texto contém [needle] (botão ou link), subindo até o ancestral clicável; se a ação de
+     * clique não pegar, toca no centro dele. Devolve se conseguiu tocar.
+     */
+    suspend fun clickByText(needle: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        var target: AccessibilityNodeInfo? = null
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || target != null || depth > 90) return
+            val label = (n.text ?: n.contentDescription)?.toString().orEmpty()
+            if (label.length < 80 && label.contains(needle, ignoreCase = true)) {
+                var c: AccessibilityNodeInfo? = n
+                var hops = 0
+                while (c != null && !c.isClickable && hops < 6) { c = c.parent; hops++ }
+                target = c ?: n
+                return
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        val t = target ?: run { PipelineState.log("Navegador: '$needle' não encontrado na tela"); return false }
+        if (t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        val r = Rect().also { t.getBoundsInScreen(it) }
+        return !r.isEmpty && tap(r.exactCenterX(), r.exactCenterY())
     }
 
     /** Primeira linha de sugestão da barra cujo texto começa com [prefix] (ou o ancestral clicável dela). */

@@ -15,12 +15,18 @@ import java.util.Locale
 
 /** Importação alternativa: abre o link no Chrome do aparelho e tira print da página que abrir. */
 object ChromeCapture {
-    class Result(val files: List<File>, val error: String?, val pageUrl: String? = null, val source: Map<String, String>? = null)
+    class Result(
+        val files: List<File>, val error: String?, val pageUrl: String? = null, val source: Map<String, String>? = null,
+        /** Endereço da barra depois de tocar em [followText] (para onde o botão leva). */
+        val clickedUrl: String? = null,
+        /** A tela era uma página de parceiro (botão "Ir para produto"). */
+        val partner: Boolean = false,
+    )
 
     fun enabled() = ChromeControlService.instance != null
 
     /** [screens] = quantos prints tirar; entre um e outro a página rola para baixo. */
-    suspend fun capture(ctx: Context, rawUrl: String, screens: Int = 1, wantSource: Boolean = false): Result {
+    suspend fun capture(ctx: Context, rawUrl: String, screens: Int = 1, wantSource: Boolean = false, followText: String? = null, followAlways: Boolean = false): Result {
         val svc = ChromeControlService.instance ?: return Result(emptyList(), "Serviço de acessibilidade desligado")
         val settings = AppSettings.load(ctx)
         val t = settings.visionTimings
@@ -51,6 +57,17 @@ object ChromeCapture {
             }
             // O Chrome esconde a barra de endereço quando a página rola: sobe um pouco para ela voltar antes de ler a URL.
             svc.scrollUp(); delay(t.scrollMs.toLong())
+            // O botão só interessa se a página for mesmo de parceiro: confere pelo texto que está na tela (ou já se sabe pelo robô HTTP).
+            val partnerPage = followText != null && (followAlways || svc.collectText().contains(followText, ignoreCase = true))
+            if (followText != null) PipelineState.log("Navegador: página de parceiro (botão '$followText' na tela) = $partnerPage")
+            if (followText != null && partnerPage) {
+                // Botão da página (ex.: "Ir para produto" nas páginas de parceiro do ML): sobe ao topo, acha o botão com o modelo
+                // de visão num print novo, toca nele e lê para onde levou. Acessibilidade (texto do botão) como plano B.
+                repeat(3) { svc.scrollUp(); delay(t.scrollMs.toLong()) }
+                val after = followButton(ctx, svc, followText, t)
+                PipelineState.log("Navegador: depois do toque: ${after?.take(160)}")
+                return Result(files, null, clickedUrl = after, partner = true)
+            }
             if (wantSource) {
                 val src = viewSource(ctx, svc, url, t)
                 return Result(files, null, src?.get("og:url"), src)
@@ -87,6 +104,38 @@ object ChromeCapture {
         val t1 = SystemClock.elapsedRealtime()
         delay(t.settleMinMs.toLong())
         while (SystemClock.elapsedRealtime() - t1 < t.settleMaxMs && SystemClock.elapsedRealtime() - ChromeControlService.lastChromeEvent < t.settleQuietMs) delay(250)
+    }
+
+    /** Toca no botão [label] e devolve o endereço para onde a página foi, ou null se não saiu da página de parceiro. */
+    private suspend fun followButton(ctx: Context, svc: ChromeControlService, label: String, t: VisionTimings): String? {
+        suspend fun urlAfter(): String? {
+            settle(t)
+            return svc.readUrl(t.urlBarMs.toLong())?.takeIf { "/social/" !in it }
+        }
+        // 1) Visão: print novo (as coordenadas valem para a tela de agora) e a caixa do botão.
+        runCatching {
+            delay(1100)   // o Android limita os prints a ~1 por segundo
+            val bmp = svc.screenshot()
+            val f = withContext(Dispatchers.IO) {
+                File(File(ctx.filesDir, "captures").apply { mkdirs() }, "botao.jpg").also { out -> out.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) } }
+            }
+            val at = VisionCrawler.locate(ctx, f, label)
+            if (at != null) {
+                val m = ctx.resources.displayMetrics
+                val ok = svc.tapAt(at.first * m.widthPixels, at.second * m.heightPixels)
+                PipelineState.log("Navegador: toque em '$label' (pela visão) = $ok")
+                delay(2500)
+                svc.describeScreen("depois do toque")
+                urlAfter()?.let { return it }
+                PipelineState.log("Navegador: o toque pela visão não saiu da página de parceiro")
+            } else PipelineState.log("Navegador: a visão não achou '$label'")
+        }.onFailure { if (it is CancellationException) throw it; PipelineState.log("Navegador: erro no toque pela visão: ${it.javaClass.simpleName} ${it.message}") }
+        // 2) Acessibilidade: elemento com o texto do botão.
+        if (svc.clickByText(label)) {
+            PipelineState.log("Navegador: toque em '$label' (pelo texto)")
+            urlAfter()?.let { return it }
+        }
+        return null
     }
 
     /** Abre view-source:<url> (tocando na sugestão da barra), lê o texto renderizado pela acessibilidade rolando um pouco e extrai as metatags. */
