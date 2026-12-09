@@ -50,6 +50,22 @@ object VisionCrawler {
             (costUsd?.let { " · US$ " + "%.6f".format(it) } ?: "") + " · ${millis / 1000.0} s"
     }
 
+    /** Para prints do CÓDIGO-FONTE (view-source): copiar, sem interpretar, os metadados da página. */
+    val sourcePrompt = """
+Você recebe prints consecutivos do CÓDIGO-FONTE HTML (view-source do Chrome) de uma página de produto de uma loja brasileira. Devolva SOMENTE um objeto JSON.
+
+Procure e COPIE EXATAMENTE, caractere por caractere, sem corrigir nem completar:
+{
+  "og_title": null, "og_description": null, "og_image": null, "og_url": null, "twitter_image": null,
+  "price": null, "currency": null,
+  "ld_name": null, "ld_image": null, "ld_description": null, "ld_brand": null, "ld_rating": null, "ld_review_count": null, "ld_availability": null,
+  "canonical": null
+}
+- price: valor numérico do preço nos metadados (product:price:amount, og:price:amount ou "price" do JSON-LD), com ponto decimal.
+- URLs: copie todos os dígitos e letras, na ordem. Se algum trecho estiver cortado, borrado ou ilegível, use null em vez de adivinhar.
+- Campo que não aparece nos prints = null.
+""".trim()
+
     private val prompt = """
 Você recebe prints consecutivos (rolagem de cima para baixo) da MESMA página de produto de uma loja brasileira. Extraia tudo o que for visível e devolva SOMENTE um objeto JSON, sem texto fora dele.
 
@@ -82,8 +98,11 @@ Formato:
   "variants": [{"type": "cor/tamanho/...", "options": ["..."]}],
   "description": "descrição longa visível",
   "specs": {"característica": "valor"},
-  "badges": ["Oficial", "Frete grátis", "..."]
+  "badges": ["Oficial", "Frete grátis", "..."],
+  "main_image": {"screen": 1, "left": 0, "top": 0, "right": 1000, "bottom": 1000}
 }
+
+main_image: retângulo da foto principal do PRODUTO: a foto grande da galeria, normalmente no topo da página, no print 1. Ignore vídeos, miniaturas, banners, avisos do navegador (ex.: barra de tradução) e fotos de pessoas; se o primeiro item da galeria for vídeo, use a primeira foto do produto sozinho. "screen" é o número do print (1, 2 ou 3). left/top/right/bottom são coordenadas normalizadas de 0 a 1000 dentro desse print (0,0 = canto superior esquerdo; 1000,1000 = canto inferior direito); o retângulo deve conter só a foto. Use null se a foto principal não estiver visível.
 """.trim()
 
     /** Reduz o print (lado maior = [maxPx]) e devolve JPEG em base64: menos pixels = menos tokens = mais barato. */
@@ -104,7 +123,7 @@ Formato:
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 
-    suspend fun extract(ctx: Context, files: List<File>): Result = withContext(Dispatchers.IO) {
+    suspend fun extract(ctx: Context, files: List<File>, promptText: String = prompt): Result = withContext(Dispatchers.IO) {
         val cfg = AppSettings.load(ctx)
         if (cfg.visionApiKey.isBlank()) return@withContext Result(null, "Configure a API Key em Configurações > Vision Crawler Settings")
         if (files.isEmpty()) return@withContext Result(null, "Nenhum print para ler")
@@ -121,7 +140,7 @@ Formato:
                     add(buildJsonObject {
                         put("role", "user")
                         put("content", buildJsonArray {
-                            add(buildJsonObject { put("type", "text"); put("text", prompt) })
+                            add(buildJsonObject { put("type", "text"); put("text", promptText) })
                             images.forEach { b64 ->
                                 add(buildJsonObject {
                                     put("type", "image_url")
@@ -134,7 +153,7 @@ Formato:
             }.toString()
             PipelineState.log("Vision: ${cfg.visionModel}, ${files.size} print(s), ${images.sumOf { it.length } / 1024} KB enviados")
 
-            val client = Http.client.newBuilder().readTimeout(120, TimeUnit.SECONDS).build()
+            val client = Http.client.newBuilder().readTimeout(cfg.visionTimings.aiTimeoutMs.toLong(), TimeUnit.MILLISECONDS).build()
             val req = Request.Builder().url(ENDPOINT)
                 .header("Authorization", "Bearer ${cfg.visionApiKey}")
                 .header("X-Title", "Descontobom Manager")
@@ -181,5 +200,28 @@ Formato:
             rating = num("rating") ?: 0.0, ratingCount = num("rating_count")?.toInt() ?: 0,
             storeDomain = UrlUtils.host(link),
         )
+    }
+
+    /** Recorta a foto principal do print original (resolução cheia) usando a caixa devolvida pelo modelo. */
+    suspend fun cropMainImage(files: List<File>, data: JsonObject): File? = withContext(Dispatchers.IO) {
+        runCatching {
+            val mi = data["main_image"] as? JsonObject ?: return@runCatching null
+            val idx = ((mi["screen"] as? JsonPrimitive)?.doubleOrNull?.toInt() ?: 1) - 1
+            fun n(k: String) = (mi[k] as? JsonPrimitive)?.doubleOrNull
+            val (l0, t0, r0, b0) = listOf(n("left"), n("top"), n("right"), n("bottom"))
+            if (l0 == null || t0 == null || r0 == null || b0 == null) return@runCatching null
+            val box = listOf(t0, l0, b0, r0)   // [ymin, xmin, ymax, xmax]
+            val src = files.getOrNull(idx) ?: return@runCatching null
+            val bmp = BitmapFactory.decodeFile(src.path) ?: return@runCatching null
+            fun c(v: Double) = v.coerceIn(0.0, 1000.0) / 1000.0
+            val l = (c(box[1]) * bmp.width).toInt(); val t = (c(box[0]) * bmp.height).toInt()
+            val r = (c(box[3]) * bmp.width).toInt(); val b = (c(box[2]) * bmp.height).toInt()
+            if (r - l < 80 || b - t < 80) return@runCatching null
+            val crop = Bitmap.createBitmap(bmp, l, t, r - l, b - t)
+            File(src.parentFile, src.nameWithoutExtension + "-main.jpg").also { f ->
+                f.outputStream().use { crop.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                PipelineState.log("Vision: foto principal recortada ${crop.width}x${crop.height} de ${src.name} (${f.length() / 1024} KB)")
+            }
+        }.getOrNull()
     }
 }

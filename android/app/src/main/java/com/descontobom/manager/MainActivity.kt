@@ -255,7 +255,6 @@ private fun HomeScreen(
                             if (state.running) OutlinedButton(onClick = onStop, modifier = Modifier.fillMaxWidth()) { Text("Parar execução") }
                         }
                     }
-                    ChromeCaptureCard(url)
                 }
             }
             if (isWideScreen()) {
@@ -433,82 +432,6 @@ private fun DailyChart(days: List<DayCount>) {
                         style = MaterialTheme.typography.labelSmall, color = ink.copy(alpha = 0.7f),
                     )
                 }
-            }
-        }
-    }
-}
-
-
-/** Teste da importação pelo Chrome: abre o link no Chrome (via acessibilidade) e tira print da página. */
-@Composable
-private fun ChromeCaptureCard(url: String) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val focused = LocalWindowInfo.current.isWindowFocused
-    var enabled by remember { mutableStateOf(ChromeCapture.enabled()) }
-    LaunchedEffect(focused) { enabled = ChromeCapture.enabled() }
-    var busy by remember { mutableStateOf(false) }
-    var msg by remember { mutableStateOf<String?>(null) }
-    var failed by remember { mutableStateOf(false) }
-    var shots by remember { mutableStateOf<List<java.io.File>>(emptyList()) }
-    var reading by remember { mutableStateOf(false) }
-    var vision by remember { mutableStateOf<VisionCrawler.Result?>(null) }
-
-    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Importar pelo Chrome (teste)", style = MaterialTheme.typography.titleLarge)
-            Text(
-                "Abre o link no Chrome do aparelho e tira print da página, para lojas que bloqueiam a leitura automática. Usa o serviço de acessibilidade do app.",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(if (enabled) "Acessibilidade: ligada" else "Acessibilidade: desligada", style = MaterialTheme.typography.labelLarge)
-            if (!enabled) OutlinedButton(
-                onClick = { ctx.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Ativar acessibilidade") }
-            val run: (Int) -> Unit = { screens ->
-                busy = true; msg = null
-                scope.launch {
-                    val r = ChromeCapture.capture(ctx, url.trim(), screens)
-                    busy = false
-                    if (r.files.isNotEmpty()) shots = r.files
-                    failed = r.error != null
-                    msg = r.error ?: "${r.files.size} print(s) salvo(s)"
-                }
-            }
-            val canRun = enabled && !busy && url.isNotBlank()
-            Button(onClick = { run(1) }, enabled = canRun, modifier = Modifier.fillMaxWidth()) {
-                Text(if (busy) "Aguardando o Chrome…" else "Abrir no Chrome e tirar print")
-            }
-            FilledTonalButton(onClick = { run(3) }, enabled = canRun, modifier = Modifier.fillMaxWidth()) {
-                Text("Print rolando a página (3 telas)")
-            }
-            if (shots.isNotEmpty()) Button(
-                onClick = {
-                    reading = true; vision = null
-                    scope.launch { vision = VisionCrawler.extract(ctx, shots); reading = false }
-                },
-                enabled = !reading && !busy, modifier = Modifier.fillMaxWidth(),
-            ) { Text(if (reading) "Lendo os prints com IA…" else "Extrair dados dos prints (Vision)") }
-            vision?.let { v ->
-                if (v.error != null) Text(v.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                else {
-                    Text(v.summary(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    androidx.compose.foundation.text.selection.SelectionContainer {
-                        Text(v.pretty(), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-                    }
-                    v.data?.let { d -> VisionCrawler.toProduct(d, url.trim()) }?.let { p ->
-                        Text("Produto: ${p.name.take(60)} | R$ ${p.discountedPrice} (cheio R$ ${p.fullPrice})", style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-            }
-            msg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
-            shots.forEach { f ->
-                AsyncImage(
-                    model = f, contentDescription = "Print da página",
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp).clip(RoundedCornerShape(12.dp)),
-                    contentScale = ContentScale.Fit,
-                )
             }
         }
     }

@@ -43,8 +43,14 @@ class Publisher(private val site: String, private val apiKey: String, private va
 
     private fun JsonObject.p(k: String) = (get(k) as? JsonPrimitive)?.content
 
-    fun storeFor(domain: String): SiteStore? =
-        stores.orEmpty().firstOrNull { it.domain.isNotBlank() && (domain.endsWith(it.domain.removePrefix("www.")) || it.domain.contains(domain)) }
+    /** Casa o host do produto com a loja cadastrada no site, também quando só muda o final (mercadolivre.com.br x mercadolivre.com). */
+    fun storeFor(domain: String): SiteStore? {
+        val d = domain.lowercase().removePrefix("www.")
+        return stores.orEmpty().firstOrNull {
+            val sd = it.domain.lowercase().removePrefix("www.")
+            sd.isNotBlank() && (d.endsWith(sd) || d.startsWith("$sd.") || sd.contains(d) || ".$d.".contains(".$sd."))
+        }
+    }
 
     /** Devolve null se publicou, ou a mensagem de erro. */
     suspend fun publish(product: Product, onStep: (ItemStatus) -> Unit = {}): String? {

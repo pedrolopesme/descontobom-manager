@@ -9,3 +9,4 @@ local.properties
 app/src/main/assets/firebase-service-account.json
 app/src/main/assets/shopee.json
 app/src/main/assets/aliexpress.json
+app/src/main/assets/site.json

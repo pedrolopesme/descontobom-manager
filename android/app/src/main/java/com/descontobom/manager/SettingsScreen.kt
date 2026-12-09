@@ -128,6 +128,14 @@ private fun ConnectionsPane(onClose: () -> Unit) {
     var visionKey by remember { mutableStateOf(saved.visionApiKey) }
     var visionModel by remember { mutableStateOf(saved.visionModel) }
     var visionPx by remember { mutableStateOf(saved.visionImageMaxPx.toString()) }
+    val vt0 = saved.visionTimings
+    var tOpen by remember { mutableStateOf(secText(vt0.openChromeMs)) }
+    var tSettleMin by remember { mutableStateOf(secText(vt0.settleMinMs)) }
+    var tQuiet by remember { mutableStateOf(secText(vt0.settleQuietMs)) }
+    var tSettleMax by remember { mutableStateOf(secText(vt0.settleMaxMs)) }
+    var tScroll by remember { mutableStateOf(secText(vt0.scrollMs)) }
+    var tUrlBar by remember { mutableStateOf(secText(vt0.urlBarMs)) }
+    var tAi by remember { mutableStateOf(secText(vt0.aiTimeoutMs)) }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -139,7 +147,7 @@ private fun ConnectionsPane(onClose: () -> Unit) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(siteKey, { siteKey = it }, label = { Text("Chave da API (x-api-key)") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
-                    supportingText = { Text("Sem a chave o app só busca e lê os produtos, sem publicar.") })
+                    supportingText = { Text("Se ficar vazia, vale a chave embutida no app. Sem nenhuma chave o app só lê os produtos, sem publicar.") })
             }
             SettingsGroup("Imagens (Firebase Storage)", "As imagens das lojas são copiadas para o bucket do DescontoBom antes de publicar.") {
                 OutlinedTextField(fbBucket, { fbBucket = it }, label = { Text("Bucket") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -156,6 +164,14 @@ private fun ConnectionsPane(onClose: () -> Unit) {
                 OutlinedTextField(visionPx, { visionPx = it.filter(Char::isDigit) }, label = { Text("Tamanho máximo do print (px)") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
                     supportingText = { Text("O lado maior do print é reduzido a este valor antes de enviar: menos tokens, custo menor. Entre 480 e 2400.") })
+                Text("Tempos de espera (em segundos)", style = MaterialTheme.typography.titleSmall)
+                SecField("Chrome abrir (máx.)", tOpen, { tOpen = it }, "Quanto esperar o Chrome ir para a frente. 2 a 60.")
+                SecField("Espera mínima após abrir", tSettleMin, { tSettleMin = it }, "Antes de verificar se a página parou de carregar. 0 a 15.")
+                SecField("Página parada por", tQuiet, { tQuiet = it }, "Tempo sem mudanças na janela para considerar a página carregada. 0,5 a 10.")
+                SecField("Carregamento da página (máx.)", tSettleMax, { tSettleMax = it }, "Depois disso tira o print mesmo que ainda esteja carregando. 3 a 60.")
+                SecField("Após cada rolagem", tScroll, { tScroll = it }, "Deixa a rolagem terminar e o conteúdo carregar. Mínimo 1 (o print tem limite de ~1 por segundo). Até 10.")
+                SecField("Após tocar na barra de endereço", tUrlBar, { tUrlBar = it }, "Para ler a URL completa. 0,2 a 3.")
+                SecField("Resposta da IA (máx.)", tAi, { tAi = it }, "Tempo limite da chamada ao OpenRouter. 15 a 300.")
             }
             SettingsGroup("API de configuração", "Opcional. Ajusta intervalos e limites. Os endereços e as lojas são escolhidos nas outras abas.") {
                 OutlinedTextField(configUrl, { configUrl = it }, label = { Text("URL da API") }, singleLine = true,
@@ -165,13 +181,27 @@ private fun ConnectionsPane(onClose: () -> Unit) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
-                    AppSettings.save(context, AppSettings(configUrl, configKey, siteUrl, siteKey, fbKey, fbBucket, visionKey, visionModel, visionPx.toIntOrNull() ?: 1280))
+                    AppSettings.save(context, AppSettings(configUrl, configKey, siteUrl, siteKey, fbKey, fbBucket, visionKey, visionModel, visionPx.toIntOrNull() ?: 1280,
+                        VisionTimings(
+                            msOf(tOpen, vt0.openChromeMs), msOf(tSettleMin, vt0.settleMinMs), msOf(tQuiet, vt0.settleQuietMs), msOf(tSettleMax, vt0.settleMaxMs),
+                            msOf(tScroll, vt0.scrollMs), msOf(tUrlBar, vt0.urlBarMs), msOf(tAi, vt0.aiTimeoutMs),
+                        )))
                     onClose()
                 }) { Text("Salvar") }
                 OutlinedButton(onClick = onClose) { Text("Cancelar") }
             }
         }
     }
+}
+
+private fun secText(ms: Int) = (ms / 1000.0).toString().removeSuffix(".0")
+private fun msOf(text: String, fallback: Int) = text.replace(',', '.').toDoubleOrNull()?.let { (it * 1000).toInt() } ?: fallback
+
+@Composable
+private fun SecField(label: String, value: String, onChange: (String) -> Unit, hint: String) {
+    OutlinedTextField(value, { v -> onChange(v.filter { it.isDigit() || it == '.' || it == ',' }.take(6)) }, label = { Text(label) }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth(),
+        supportingText = { Text(hint) })
 }
 
 @Composable
@@ -286,6 +316,13 @@ private fun StoresPane(config: LocalConfig, update: (LocalConfig) -> Unit) {
                             Text(st.domain, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(st.enabled, { on -> update(config.withStore(st.domain) { it.copy(enabled = on) }) })
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Vision Crawler", style = MaterialTheme.typography.titleSmall)
+                            Text("Abre o link no Chrome, tira prints e lê com IA (precisa da acessibilidade e da chave em Conexões).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(st.useVision, { on -> update(config.withStore(st.domain) { it.copy(visionMode = on) }) })
                     }
                     ThrottleFields(st, version) { max, mins -> update(config.withStore(st.domain) { it.copy(maxProducts = max, windowMinutes = mins) }) }
                 }

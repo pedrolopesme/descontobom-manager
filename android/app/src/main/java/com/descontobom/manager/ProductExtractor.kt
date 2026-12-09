@@ -29,11 +29,15 @@ object ProductExtractor {
         // A Amazon não publica JSON-LD: lê os elementos próprios da página.
         val amz = if (domain.endsWith("amazon.com.br")) AmazonPage.read(doc) else null
 
-        val name = amz?.name ?: ld?.str("name") ?: meta(doc, "og:title") ?: doc.title()
-        val picture = amz?.image ?: imageOf(ld?.get("image")) ?: meta(doc, "og:image")
+        // Mercado Livre (inclusive as páginas /social/ dos links meli.la): sem JSON-LD, o preço vem no fim do og:title ("... - R$ 38,90").
+        val ogTitle = meta(doc, "og:title")
+        val ogPrice = ogTitle?.let { ogTitlePrice.find(it)?.groupValues?.get(1) }?.let { UrlUtils.parsePrice(it.replace(".", "").replace(",", ".")) }
+        val name = amz?.name ?: ld?.str("name") ?: ogTitle?.replace(ogTitlePrice, "")?.trim()?.ifBlank { null } ?: doc.title()
+        val picture = (amz?.image ?: imageOf(ld?.get("image")) ?: meta(doc, "og:image"))?.let { bigImage(it) }
         val offers = ld?.get("offers")
         val price = amz?.price ?: offerPrice(offers, "price", "lowPrice")
             ?: UrlUtils.parsePrice(meta(doc, "product:price:amount") ?: meta(doc, "og:price:amount"))
+            ?: ogPrice
         val high = amz?.fullPrice ?: offerPrice(offers, "highPrice")
         if (name.isNullOrBlank() || picture.isNullOrBlank() || price == null || price <= 0.0) {
             PipelineState.log(
@@ -60,6 +64,13 @@ object ProductExtractor {
             storeDomain = domain,
         )
     }
+
+    /** " - R$ 1.234,56" no fim do título. */
+    private val ogTitlePrice = Regex("""\s*[-–|]\s*R\$\s*([\d.]+,\d{2})\s*$""")
+
+    /** Fotos do Mercado Livre (mlstatic.com): o og:image vem em miniatura (-P, 183x250); o sufixo -F dá a versão grande (879x1200). */
+    internal fun bigImage(url: String): String =
+        if ("mlstatic.com" in url) url.replace(Regex("""-[A-Z]\.(webp|jpg)$"""), "-F.$1") else url
 
     private fun meta(doc: Document, prop: String): String? =
         doc.selectFirst("meta[property=$prop], meta[name=$prop]")?.attr("content")?.takeIf { it.isNotBlank() }

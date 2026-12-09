@@ -26,12 +26,18 @@ data class StoreEntry(
     val windowMinutes: Int = 60,
     /** Outros domínios da mesma loja (encurtadores de afiliado, ex.: meli.la, amzn.to). */
     val aliases: List<String> = emptyList(),
+    /** Escolha do usuário para o Vision Crawler (Chrome + IA) nesta loja; null = usa o padrão da loja. */
+    val visionMode: Boolean? = null,
+    /** Padrão do app para esta loja (vem do código, não do que está salvo). */
+    val visionByDefault: Boolean = false,
 ) {
+    /** Lê os produtos pelo Chrome do aparelho (prints + modelo de visão) em vez de baixar a página. */
+    val useVision get() = visionMode ?: visionByDefault
     val throttled get() = maxProducts > 0 && windowMinutes > 0
 
     fun matches(host: String): Boolean {
         val h = host.lowercase().removePrefix("www.")
-        return (listOf(domain) + aliases).any { d -> h == d || h.endsWith(".$d") || h.startsWith("$d.") }
+        return (listOf(domain) + aliases).any { d -> h == d || h.endsWith(".$d") || h.startsWith("$d.") || ".$h.".contains(".$d.") }
     }
 }
 
@@ -64,7 +70,7 @@ data class LocalConfig(val sources: List<SourceEntry> = emptyList(), val stores:
             StoreEntry("Magazine Luiza", "magazineluiza.com.br", enabled = false, aliases = listOf("magazinevoce.com.br", "influenciadormagalu.com.br", "magalu.com")) /* bloqueia o crawler */,
             StoreEntry("Kabum", "kabum.com.br"),
             StoreEntry("Shopee", "shopee.com.br"),
-            StoreEntry("Mercado Livre", "mercadolivre.com", enabled = false, aliases = listOf("meli.la", "mercadolibre.com")) /* bloqueia o crawler */,
+            StoreEntry("Mercado Livre", "mercadolivre.com", enabled = false, aliases = listOf("meli.la", "mercadolibre.com"), visionByDefault = true) /* bloqueia o crawler */,
             StoreEntry("Netshoes", "netshoes.com.br"),
             StoreEntry("Centauro", "centauro.com.br"),
             StoreEntry("CEA", "cea.com.br"),
@@ -85,7 +91,7 @@ data class LocalConfig(val sources: List<SourceEntry> = emptyList(), val stores:
                 val known = s.urls.map { it.url }.toSet()
                 b.copy(enabled = s.enabled, urls = s.urls + b.urls.filter { it.url !in known })
             }
-            val stores = base.stores.map { b -> saved.stores.firstOrNull { it.domain == b.domain }?.let { b.copy(enabled = it.enabled, maxProducts = it.maxProducts, windowMinutes = it.windowMinutes) } ?: b }
+            val stores = base.stores.map { b -> saved.stores.firstOrNull { it.domain == b.domain }?.let { b.copy(enabled = it.enabled, maxProducts = it.maxProducts, windowMinutes = it.windowMinutes, visionMode = it.visionMode) } ?: b }
             return LocalConfig(sources, stores)
         }
 

@@ -241,7 +241,9 @@ class Pipeline(private val ctx: Context) {
                             val storeName = storeEntry?.name ?: local.storeFor(host)?.name ?: host
                             PipelineState.item(promo.url, storeName) { it.copy(name = host, status = ItemStatus.Reading) }
                             try {
-                                val p = ProductExtractor.extract(promo, cfg.settings)
+                                val useVision = local.storeFor(host)?.useVision == true
+                                if (useVision) PipelineState.log("Vision Crawler: ${storeName} (${promo.url.take(60)})")
+                                val p = if (useVision) VisionImport.fetch(ctx, promo) else ProductExtractor.extract(promo, cfg.settings)
                                 if (p == null) {
                                     PipelineState.log("sem dados de produto: ${promo.url}")
                                     PipelineState.item(promo.url) { it.copy(status = ItemStatus.Failed, detail = "sem dados de produto na página") }
@@ -271,7 +273,10 @@ class Pipeline(private val ctx: Context) {
                 // Publicação: um produto por vez, assim que ele fica pronto.
                 val publishJob = launch {
                     for (p in ready) {
-                        if (publisher == null) { oneDone(); continue }
+                        if (publisher == null) {
+                            PipelineState.item(p.originalUrl) { it.copy(status = ItemStatus.Failed, detail = "não publicado: falta a chave do site (Configurações > Conexões)") }
+                            oneDone(); continue
+                        }
                         PipelineState.log("Publicando: ${p.name.take(60)} | R$ ${p.discountedPrice} | ${p.storeDomain}")
                         val err = try { publisher.publish(p) { st -> PipelineState.item(p.originalUrl) { it.copy(status = st) } } } catch (e: CancellationException) { throw e } catch (e: Exception) { "${e.javaClass.simpleName}: ${e.message}" }
                         if (err == null) { PipelineState.log("  publicado"); DailyStats.increment(ctx) }

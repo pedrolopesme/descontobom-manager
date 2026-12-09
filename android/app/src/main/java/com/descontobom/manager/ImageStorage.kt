@@ -91,6 +91,10 @@ class ImageStorage(serviceAccountJson: String, private val bucket: String) {
     }
 
     private suspend fun download(url: String): Pair<ByteArray, String> {
+        if (url.startsWith("file://")) {                       // recorte local do Vision Crawler
+            val f = java.io.File(url.removePrefix("file://"))
+            return withContext(Dispatchers.IO) { f.readBytes() } to "image/jpeg"
+        }
         for (candidate in listOf(biggerAmazon(url), url).distinct()) {
             val r = Http.getBytes(candidate)
             if (r.code in 200..299 && r.bytes.isNotEmpty() && r.type.startsWith("image/")) return r.bytes to r.type.substringBefore(';')
