@@ -100,9 +100,15 @@ Formato:
   "description": "descrição longa visível",
   "specs": {"característica": "valor"},
   "badges": ["Oficial", "Frete grátis", "..."],
+  "tags": ["Tag", "Tag"],
   "main_image": {"screen": 1, "left": 0, "top": 0, "right": 1000, "bottom": 1000}
 }
 
+coupon: só se a página mostra um cupom de desconto (um selo "Cupom", "Aplicar cupom", código ou "R$ X OFF com cupom"). Em "description" escreva o benefício e a condição (ex.: "10% OFF acima de R$ 100"); em "code", o código se estiver visível.
+shipping: o que a página diz do frete (ex.: "Frete grátis", "Chegará grátis amanhã", "Frete R$ 19,90"). badges: selos da oferta ("Full", "Mais vendido", "Oferta do dia", "Loja oficial", ...).
+Amazon: em badges inclua "Prime" se houver o selo/logo Prime ou "Entrega GRÁTIS para membros Prime"; também "Escolha da Amazon", "Mais vendido", "Oferta relâmpago" e "Oferta do dia" quando aparecerem. Em coupon, use o "Economize X% com cupom" ou "Aplicar cupom R$ X" da área de preço.
+description: copie o texto da descrição do produto que estiver visível, sem resumir e sem inventar.
+tags: de 0 a 5 tags em português para ajudar a busca do site: relevantes, genéricas e abrangentes, para serem reaproveitadas entre produtos da mesma categoria (ex.: "Fritadeira", "Eletroportátil"). Só use tags com alto grau de certeza; no singular, com a primeira letra de cada palavra maiúscula, no padrão do português do Brasil.
 main_image: retângulo da foto principal do PRODUTO: a foto grande da galeria, normalmente no topo da página, no print 1. Ignore vídeos, miniaturas, banners, avisos do navegador (ex.: barra de tradução) e fotos de pessoas; se o primeiro item da galeria for vídeo, use a primeira foto do produto sozinho. "screen" é o número do print (1, 2 ou 3). left/top/right/bottom são coordenadas normalizadas de 0 a 1000 dentro desse print (0,0 = canto superior esquerdo; 1000,1000 = canto inferior direito); o retângulo deve conter só a foto. Use null se a foto principal não estiver visível.
 """.trim()
 
@@ -197,9 +203,11 @@ main_image: retângulo da foto principal do PRODUTO: a foto grande da galeria, n
         val full = num("price_original")?.takeIf { it > price } ?: price
         return Product(
             id = "", name = name.take(250), fullPrice = full, discountedPrice = price, picture = "",
-            url = link, originalUrl = link, description = str("description").take(600),
+            url = link, originalUrl = link, description = str("description").take(2000),
             rating = num("rating") ?: 0.0, ratingCount = num("rating_count")?.toInt() ?: 0,
             storeDomain = UrlUtils.host(link),
+            tags = Tagging.fromVision(data),
+            coupon = Tagging.couponText(data).orEmpty(),
         )
     }
 

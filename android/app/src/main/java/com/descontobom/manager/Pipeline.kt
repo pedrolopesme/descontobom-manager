@@ -185,7 +185,9 @@ class Pipeline(private val ctx: Context) {
                 var crawlJob: Job? = null
 
                 // Recebe cada link de loja assim que um crawler o descobre.
-                suspend fun accept(p: Promotion) {
+                suspend fun accept(raw: Promotion) {
+                    // Igual ao modo por link: limpa o endereço (Amazon vira /dp/ASIN, tira rastreio) antes de ler a loja.
+                    val p = raw.copy(url = UrlUtils.sanitize(raw.url) ?: raw.url)
                     if (!found.add(p.url)) return
                     PipelineState.state.update { it.copy(promotions = it.promotions + 1) }
                     val host = UrlUtils.host(p.url)
@@ -255,7 +257,7 @@ class Pipeline(private val ctx: Context) {
                                     if (limit == null) extracted.incrementAndGet()
                                     PipelineState.item(promo.url) { it.copy(name = p.name, price = p.discountedPrice, fullPrice = p.fullPrice, picture = p.picture.ifBlank { null }, status = ItemStatus.Read) }
                                     PipelineState.state.update { s -> s.copy(products = s.products + 1) }
-                                    ready.send(p)
+                                    ready.send(Editor.enrich(ctx, p, storeName))
                                     if (limit != null && extracted.get() >= limit) crawlJob?.cancel()
                                 }
                             } catch (e: CancellationException) { throw e }

@@ -4,6 +4,10 @@ import android.content.Context
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
@@ -43,6 +47,8 @@ object VisionImport {
         }
         val product = VisionCrawler.toProduct(data, promo.url) ?: run { PipelineState.log("Vision: sem nome ou preço no JSON"); return null }
 
+        PipelineState.log("Vision: frete='${(data["shipping"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(60)}', cupom='${product.coupon.take(80)}', tags da página: ${product.tags.joinToString { it.slug }.ifEmpty { "nenhuma" }}")
+
         // Endereço final e foto: HTML baixado como robô de pré-visualização (og:image original, em boa resolução).
         val meta = bot ?: cap.source?.get("og:image")?.takeIf { it.startsWith("http") }?.let {
             BotMeta(cap.source?.get("og:url") ?: cap.pageUrl ?: promo.url, ProductExtractor.bigImage(it), cap.source?.get("og:title"), "view-source")
@@ -51,7 +57,7 @@ object VisionImport {
         var host = UrlUtils.host(finalUrl)
         if (host.endsWith("meli.la")) host = "mercadolivre.com.br"       // não conseguiu resolver o endereço final
         // Amazon: o og:image sai pequeno; a foto boa está no HTML da página (#landingImage), lida por HTTP como no extrator comum.
-        val amz = if (isAmazon(host, promo.url)) amazonPage(promo.url) else null
+        val amz = if (isAmazon(host, promo.url)) amazonPage(ctx, promo.url) else null
         val amazonImage = amz?.image
         val imageUrl = amazonImage ?: meta?.image
         val okImage = imageUrl?.takeIf { Http.getImageBytes(it) != null }
@@ -59,8 +65,6 @@ object VisionImport {
         val picture = okImage ?: VisionCrawler.cropMainImage(cap.files, data)?.let { "file://${it.absolutePath}" }.orEmpty()
         PipelineState.log("Vision: foto ${if (okImage != null) (if (amazonImage != null) "da página da Amazon" else "do og:image (${meta?.bot})") else if (picture.isNotEmpty()) "recortada do print" else "NÃO encontrada"}; endereço final ${finalUrl.take(90)}")
 
-        // Amazon: a descrição também vem da página (itens de #feature-bullets), como no extrator comum.
-        val description = amz?.description?.trim()?.take(600)?.takeIf { it.isNotEmpty() } ?: product.description
         // Página de parceiro do ML: publica o endereço do produto (só o caminho do anúncio), não o da página do parceiro.
         val productUrl = (bot?.productUrl ?: productFromClick(cap.clickedUrl))?.let { UrlUtils.sanitize(it) }
         if (productUrl == null && (cap.partner || bot?.partner == true)) {
@@ -68,8 +72,27 @@ object VisionImport {
             PipelineState.log("Vision: página de parceiro sem o endereço do produto; não publicada")
             return null
         }
+        // Amazon: a descrição também vem da página (itens de #feature-bullets), como no extrator comum.
+        // Mercado Livre: a descrição completa vem do HTML da página do anúncio (o print só mostra o começo).
+        val mlPage = productUrl ?: finalUrl.takeIf { UrlUtils.host(it).endsWith("mercadolivre.com.br") && !UrlUtils.isMercadoLivrePartnerPage(it) }
+        val mlDescription = if (mlPage != null) mercadoLivreDescription(mlPage) else null
+        if (mlDescription != null) PipelineState.log("Vision: descrição pelo HTML do ML: ${mlDescription.length} caracteres (pela visão: ${product.description.length})")
+        val description = amz?.details?.takeIf { it.length > product.description.length }
+            ?: amz?.description?.trim()?.take(600)?.takeIf { it.isNotEmpty() }
+            ?: mlDescription?.takeIf { it.length > product.description.length }
+            ?: product.description
         if (productUrl != null) PipelineState.log("Vision: endereço do produto ${productUrl.take(90)}")
-        return product.copy(picture = picture, description = description, url = productUrl ?: promo.url, originalUrl = promo.url, storeDomain = host)
+        // Amazon: Prime, frete, cupom e selos pelo HTML (confiável) somados ao que a visão leu no print.
+        var tags = product.tags
+        var coupon = product.coupon
+        if (amz != null) {
+            val visionBadges = (data["badges"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull } +
+                listOfNotNull((data["shipping"] as? JsonPrimitive)?.contentOrNull)
+            tags = Tagging.merge(Tagging.amazon(amz.prime, amz.freeShipping, visionBadges), tags)
+            if (coupon.isBlank() && !amz.coupon.isNullOrBlank()) { coupon = amz.coupon; tags = Tagging.merge(tags, listOf(Tagging.COUPON)) }
+            PipelineState.log("Vision: Amazon HTML: prime=${amz.prime}, frete grátis=${amz.freeShipping}, cupom='${amz.coupon.orEmpty().take(60)}', selos=${amz.badges}, descrição=${amz.details?.length ?: 0} caracteres (pela visão: ${product.description.length}); tags: ${tags.joinToString { it.slug }}")
+        }
+        return product.copy(picture = picture, description = description, tags = tags, coupon = coupon, url = productUrl ?: promo.url, originalUrl = promo.url, storeDomain = host)
     }
 
     private fun isAmazon(host: String, originalUrl: String): Boolean {
@@ -77,13 +100,25 @@ object VisionImport {
         return host.endsWith("amazon.com.br") || h.endsWith("amazon.com.br") || h == "amzn.to" || h == "a.co"
     }
 
-    /** Dados da página da Amazon (foto, descrição) pelo HTML, com o mesmo leitor do extrator comum. Null se a página não vier. */
-    private suspend fun amazonPage(url: String): AmazonPage.Data? {
-        val p = runCatching { Http.get(url) }.getOrNull() ?: return null
-        if (p.code !in 200..299) { PipelineState.log("Vision: página da Amazon veio com HTTP ${p.code}; usando og:image/recorte e a descrição do modelo"); return null }
-        val d = AmazonPage.read(Jsoup.parse(p.body, p.finalUrl))
-        if (d.image == null) PipelineState.log("Vision: Amazon sem foto no HTML; usando og:image/recorte")
-        return d
+    /**
+     * Dados da página da Amazon (foto, descrição, Prime...) pelo HTML, com o mesmo leitor do extrator comum.
+     * A Amazon costuma barrar o OkHttp (503/captcha); então, se o HTTP não trouxer foto e descrição, lê pela WebView.
+     */
+    private suspend fun amazonPage(ctx: Context, url: String): AmazonPage.Data? {
+        fun usable(d: AmazonPage.Data?) = d != null && d.image != null && !d.details.isNullOrBlank()
+        val p = runCatching { Http.get(url) }.getOrNull()
+        var d: AmazonPage.Data? = null
+        if (p != null && p.code in 200..299 && !p.body.contains("captcha", true)) d = AmazonPage.read(Jsoup.parse(p.body, p.finalUrl))
+        else PipelineState.log("Vision: Amazon por HTTP não serviu (${p?.code ?: "falhou"}${if (p?.body?.contains("captcha", true) == true) ", captcha" else ""}); tentando pela WebView")
+        if (usable(d)) return d
+        if (p != null && p.code in 200..299 && d != null) PipelineState.log("Vision: Amazon por HTTP sem foto/descrição completas (foto=${d.image != null}, descrição=${d.details?.length ?: 0}); tentando pela WebView")
+        val w = WebViewHtml.read(ctx, p?.finalUrl?.takeIf { p.code in 200..299 } ?: url)
+        val html = w.html
+        if (html == null) { PipelineState.log("Vision: Amazon pela WebView falhou (${w.error}); usando og:image/recorte e a descrição do modelo"); return d }
+        if (html.contains("captcha", true) && !html.contains("productTitle")) { PipelineState.log("Vision: Amazon pediu captcha também na WebView"); return d }
+        val wd = AmazonPage.read(Jsoup.parse(html, w.finalUrl ?: url))
+        PipelineState.log("Vision: Amazon pela WebView: foto=${wd.image != null}, descrição=${wd.details?.length ?: 0}, prime=${wd.prime}")
+        return if (wd.image != null || !wd.details.isNullOrBlank()) wd else d
     }
 
     class BotMeta(val finalUrl: String, val image: String?, val title: String?, val bot: String, val productUrl: String? = null, val partner: Boolean = false)
@@ -121,6 +156,25 @@ object VisionImport {
         }
         PipelineState.log("Vision: meli.la leva a ${target.take(100)}")
         return runCatching { Http.get(target, mapOf("User-Agent" to ua)) }.getOrNull()
+    }
+
+    /** Descrição completa do anúncio pelo HTML (robô de pré-visualização): o bloco da descrição, o JSON-LD ou o og:description, o que for maior. */
+    private suspend fun mercadoLivreDescription(url: String): String? {
+        val p = runCatching { Http.get(url, mapOf("User-Agent" to BOTS.first())) }.getOrNull() ?: return null
+        if (p.code !in 200..299 || "account-verification" in p.finalUrl) return null
+        val doc = Jsoup.parse(p.body, p.finalUrl)
+        val dom = doc.select(".ui-pdp-description__content").joinToString("\n\n") { it.wholeText().trim() }
+        val ld = doc.select("script[type=application/ld+json]").firstNotNullOfOrNull { sc ->
+            runCatching { firstDescription(Json.parseToJsonElement(sc.data())) }.getOrNull()
+        }
+        val og = doc.selectFirst("meta[property=og:description]")?.attr("content")
+        return listOf(dom, ld.orEmpty(), og.orEmpty()).map { it.trim() }.filter { it.isNotEmpty() }.maxByOrNull { it.length }?.take(2000)
+    }
+
+    private fun firstDescription(e: JsonElement): String? = when (e) {
+        is JsonObject -> (e["description"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: e.values.firstNotNullOfOrNull { firstDescription(it) }
+        is JsonArray -> e.firstNotNullOfOrNull { firstDescription(it) }
+        else -> null
     }
 
     private fun isMercadoLivre(vararg urls: String?): Boolean = urls.any {

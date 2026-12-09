@@ -74,12 +74,16 @@ class Publisher(private val site: String, private val apiKey: String, private va
             catch (e: Exception) { return "falha copiando a imagem: ${e.javaClass.simpleName}: ${e.message}" }
         }
 
+        // Tags: as estáticas de preço (50% OFF, Achadinhos) primeiro, para o teto de tags nunca cortá-las, e depois as da loja/visão.
+        val tags = Tagging.merge(Tagging.static(product.discountedPrice, product.fullPrice), product.tags)
+        PipelineState.log("  tags: ${tags.joinToString { it.slug }.ifEmpty { "nenhuma" }}")
+
         val payload = buildJsonObject {
             put("publishing_id", (System.currentTimeMillis() / 1000).toInt())
             put("promotion_id", id)
             put("name", product.name)
-            put("description", "<p>${escapeHtml(product.description.ifBlank { product.name })}</p>")
-            put("discount_info", "")
+            put("description", descriptionHtml(product))
+            put("discount_info", product.coupon)
             put("full_price", product.fullPrice)
             put("discounted_price", product.discountedPrice)
             put("discount_percentage", product.discountPercentage)
@@ -95,11 +99,13 @@ class Publisher(private val site: String, private val apiKey: String, private va
                 add(buildJsonObject { put("name", "$id.jpg"); put("url", picture) })
             }
             put("video", "")
-            put("tags", buildJsonArray { })
+            put("tags", buildJsonArray { tags.forEach { add(JsonPrimitive(it.slug)) } })
+            // Nomes das tags: o site cria as que ainda não existem (precisa do nome além do slug).
+            put("tags_detail", buildJsonArray { tags.forEach { t -> add(buildJsonObject { put("name", t.name); put("slug", t.slug) }) } })
             put("categories", buildJsonArray { })
             putJsonObject("seo") {
-                put("title", UrlUtils.truncate(product.name, 50))
-                put("description", UrlUtils.truncate(product.description.ifBlank { product.name }, 155))
+                put("title", product.seoTitle.ifBlank { UrlUtils.truncate(product.name, 50) })
+                put("description", product.seoDescription.ifBlank { UrlUtils.truncate(product.description.ifBlank { product.name }, 155) })
                 put("picture", picture)
                 put("rating", product.rating)
                 put("rating_count", product.ratingCount)
@@ -118,6 +124,16 @@ class Publisher(private val site: String, private val apiKey: String, private va
     }
 
     fun productId(product: Product, store: SiteStore) = UrlUtils.fnv1a("${product.name}-${store.name}")
+
+    /** Descrição em parágrafos (linha em branco separa) e, se houver, o cupom da página em destaque. */
+    private fun descriptionHtml(product: Product): String {
+        val coupon = if (product.coupon.isBlank()) "" else "<p><strong>${escapeHtml(product.coupon)}</strong></p>"
+        if (product.descriptionHtml.isNotBlank()) return product.descriptionHtml + coupon   // escrita pelo Editor de IA (já limpa)
+        val body = product.description.ifBlank { product.name }
+            .split(Regex("\\n\\s*\\n")).map { it.trim() }.filter { it.isNotEmpty() }
+            .joinToString("") { "<p>${escapeHtml(it)}</p>" }
+        return body + coupon
+    }
 
     private fun escapeHtml(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 }

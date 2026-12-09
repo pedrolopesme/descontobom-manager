@@ -119,6 +119,9 @@ internal object AmazonPage {
     class Data(
         val name: String?, val image: String?, val price: Double?, val fullPrice: Double?,
         val description: String?, val rating: Double?, val ratingCount: Int?,
+        /** Extras lidos só pelo Vision Crawler: Prime, frete, cupom, selos e a descrição longa. */
+        val prime: Boolean = false, val freeShipping: Boolean = false, val coupon: String? = null,
+        val badges: List<String> = emptyList(), val details: String? = null,
     )
 
     private fun first(doc: Document, vararg selectors: String): String? =
@@ -176,7 +179,32 @@ internal object AmazonPage {
         val rating = ratingText?.let { Regex("""(\d+[.,]?\d*)""").find(it)?.value }?.replace(",", ".")?.toDoubleOrNull()
         val count = doc.selectFirst("#acrCustomerReviewText")?.text()?.replace(Regex("[^0-9]"), "")?.toIntOrNull()
 
-        return Data(name, image, price, full, bullets.takeIf { it.isNotEmpty() }, rating, count)
+
+        // ---- extras para o Vision Crawler ----
+        val buy = doc.select("#buybox, #desktop_buybox, #rightCol, #apex_desktop, #corePrice_feature_div, #mir-layout-DELIVERY_BLOCK, #deliveryBlockMessage")
+        val buyText = buy.text()
+        val prime = buy.any { it.selectFirst("i.a-icon-prime, [aria-label*=Prime], .a-icon-prime") != null } ||
+            Regex("""\bprime\b""", RegexOption.IGNORE_CASE).containsMatchIn(doc.select("#mir-layout-DELIVERY_BLOCK, #deliveryBlockMessage").text())
+        val delivery = doc.select("#mir-layout-DELIVERY_BLOCK, #deliveryBlockMessage, #exports_desktop_qualifiedBuybox_deliveryBlockMessage").text()
+        val freeShipping = Regex("gr[áa]tis", RegexOption.IGNORE_CASE).containsMatchIn(delivery.ifBlank { buyText })
+        val coupon = doc.select("#promoPriceBlockMessage_feature_div, [id^=couponTextpct], [id^=couponBadge], #couponFeature, label[id^=couponText]")
+            .map { it.text().replace(Regex("\\s+"), " ").trim() }.firstOrNull { it.contains("cupom", true) || it.contains("coupon", true) }
+            ?.take(160)
+        val badges = listOf("#acBadge_feature_div" to "Escolha da Amazon", "#zeitgeistBadge_feature_div" to "Mais vendido", "#dealBadge_feature_div" to "Oferta")
+            .mapNotNull { (sel, fallback) -> doc.selectFirst(sel)?.text()?.trim()?.takeIf { it.isNotEmpty() }?.take(60) ?: if (doc.selectFirst(sel)?.text()?.isNotBlank() == true) fallback else null }
+        val overview = doc.select("#productOverview_feature_div tr").mapNotNull { tr ->
+            val k = tr.select("td").getOrNull(0)?.text()?.trim().orEmpty(); val v = tr.select("td").getOrNull(1)?.text()?.trim().orEmpty()
+            if (k.isNotEmpty() && v.isNotEmpty()) "$k: $v" else null
+        }.take(12)
+        val bulletList = doc.select("#feature-bullets li span.a-list-item").map { it.text().trim() }.filter { it.isNotEmpty() }
+        val longText = doc.selectFirst("#productDescription")?.text()?.trim().orEmpty()
+        val details = buildList {
+            if (bulletList.isNotEmpty()) add(bulletList.joinToString("\n\n"))
+            if (longText.isNotEmpty()) add(longText)
+            if (overview.isNotEmpty()) add(overview.joinToString("; "))
+        }.joinToString("\n\n").take(2000).takeIf { it.isNotBlank() }
+
+        return Data(name, image, price, full, bullets.takeIf { it.isNotEmpty() }, rating, count, prime, freeShipping, coupon, badges, details)
     }
 }
 

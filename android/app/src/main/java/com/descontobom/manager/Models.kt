@@ -35,6 +35,14 @@ data class Product(
     val rating: Double,
     val ratingCount: Int,
     val storeDomain: String,
+    /** Tags da oferta (o site recebe os slugs). */
+    val tags: List<Tag> = emptyList(),
+    /** Cupom de desconto lido na página, se houver. */
+    val coupon: String = "",
+    /** Escritos pelo Editor de IA (vazio = usa o texto da própria loja). */
+    val descriptionHtml: String = "",
+    val seoTitle: String = "",
+    val seoDescription: String = "",
 ) {
     val discountPercentage: Double
         get() = if (fullPrice > discountedPrice && fullPrice > 0) (fullPrice - discountedPrice) / fullPrice else 0.0

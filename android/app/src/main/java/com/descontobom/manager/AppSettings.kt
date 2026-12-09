@@ -32,6 +32,12 @@ data class AppSettings(
     val visionImageMaxPx: Int = 1280,   // lado maior do print enviado; menor = menos tokens = mais barato
     val visionTimings: VisionTimings = VisionTimings(),
     val visionBrowser: String = "chrome",   // "chrome" ou "firefox": navegador que o Vision Crawler controla
+    // Editor de IA (prompts do crawler/publisher originais), para qualquer loja; usa a chave do OpenRouter acima.
+    val editorTags: Boolean = false,
+    val editorDescription: Boolean = false,
+    val editorSeoTitle: Boolean = false,
+    val editorSeoDescription: Boolean = false,
+    val editorModel: String = DEFAULT_VISION_MODEL,
 ) {
     companion object {
         private const val FILE = "manager_settings"
@@ -62,6 +68,11 @@ data class AppSettings(
                     ).coerced()
                 },
                 p.getString("visionBrowser", "chrome") ?: "chrome",
+                p.getBoolean("editorTags", false),
+                p.getBoolean("editorDescription", false),
+                p.getBoolean("editorSeoTitle", false),
+                p.getBoolean("editorSeoDescription", false),
+                p.getString("editorModel", DEFAULT_VISION_MODEL)?.ifBlank { DEFAULT_VISION_MODEL } ?: DEFAULT_VISION_MODEL,
             )
         }
 
@@ -77,6 +88,9 @@ data class AppSettings(
                 .putString("visionModel", s.visionModel.trim().ifBlank { DEFAULT_VISION_MODEL })
                 .putInt("visionImageMaxPx", s.visionImageMaxPx.coerceIn(480, 2400))
                 .putString("visionBrowser", if (s.visionBrowser == "firefox") "firefox" else "chrome")
+                .putBoolean("editorTags", s.editorTags).putBoolean("editorDescription", s.editorDescription)
+                .putBoolean("editorSeoTitle", s.editorSeoTitle).putBoolean("editorSeoDescription", s.editorSeoDescription)
+                .putString("editorModel", s.editorModel.trim().ifBlank { DEFAULT_VISION_MODEL })
                 .putInt("vt_openChrome", s.visionTimings.coerced().openChromeMs).putInt("vt_settleMin", s.visionTimings.coerced().settleMinMs)
                 .putInt("vt_settleQuiet", s.visionTimings.coerced().settleQuietMs).putInt("vt_settleMax", s.visionTimings.coerced().settleMaxMs)
                 .putInt("vt_scroll", s.visionTimings.coerced().scrollMs).putInt("vt_urlBar", s.visionTimings.coerced().urlBarMs)

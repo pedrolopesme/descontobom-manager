@@ -129,6 +129,11 @@ private fun ConnectionsPane(onClose: () -> Unit) {
     var visionModel by remember { mutableStateOf(saved.visionModel) }
     var visionPx by remember { mutableStateOf(saved.visionImageMaxPx.toString()) }
     var visionBrowser by remember { mutableStateOf(saved.visionBrowser) }
+    var edTags by remember { mutableStateOf(saved.editorTags) }
+    var edDescription by remember { mutableStateOf(saved.editorDescription) }
+    var edSeoTitle by remember { mutableStateOf(saved.editorSeoTitle) }
+    var edSeoDescription by remember { mutableStateOf(saved.editorSeoDescription) }
+    var edModel by remember { mutableStateOf(saved.editorModel) }
     val vt0 = saved.visionTimings
     var tOpen by remember { mutableStateOf(secText(vt0.openChromeMs)) }
     var tSettleMin by remember { mutableStateOf(secText(vt0.settleMinMs)) }
@@ -181,6 +186,14 @@ private fun ConnectionsPane(onClose: () -> Unit) {
                 SecField("Após tocar na barra de endereço", tUrlBar, { tUrlBar = it }, "Para ler a URL completa. 0,2 a 3.")
                 SecField("Resposta da IA (máx.)", tAi, { tAi = it }, "Tempo limite da chamada ao OpenRouter. 15 a 300.")
             }
+            SettingsGroup("Editor de IA", "Os prompts do crawler e do publisher originais, para as ofertas de qualquer loja. Usam a API Key do OpenRouter acima; se a IA falhar, a oferta é publicada com o texto da loja.") {
+                EditorSwitch("Tags", "Até 5 tags genéricas para a busca do site, somadas às tags de frete, preço e cupom.", edTags) { edTags = it }
+                EditorSwitch("Descrição em HTML (SEO)", "Reescreve a descrição com títulos e listas. Só roda se a descrição original tiver 300 caracteres ou mais.", edDescription) { edDescription = it }
+                EditorSwitch("Título SEO", "Título de até 60 caracteres para o resultado de busca.", edSeoTitle) { edSeoTitle = it }
+                EditorSwitch("Descrição SEO", "Meta descrição de até 160 caracteres.", edSeoDescription) { edSeoDescription = it }
+                OutlinedTextField(edModel, { edModel = it }, label = { Text("Modelo") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    supportingText = { Text("Qualquer modelo de texto do OpenRouter. Padrão: ${AppSettings.DEFAULT_VISION_MODEL}.") })
+            }
             SettingsGroup("API de configuração", "Opcional. Ajusta intervalos e limites. Os endereços e as lojas são escolhidos nas outras abas.") {
                 OutlinedTextField(configUrl, { configUrl = it }, label = { Text("URL da API") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
@@ -193,7 +206,8 @@ private fun ConnectionsPane(onClose: () -> Unit) {
                         VisionTimings(
                             msOf(tOpen, vt0.openChromeMs), msOf(tSettleMin, vt0.settleMinMs), msOf(tQuiet, vt0.settleQuietMs), msOf(tSettleMax, vt0.settleMaxMs),
                             msOf(tScroll, vt0.scrollMs), msOf(tUrlBar, vt0.urlBarMs), msOf(tAi, vt0.aiTimeoutMs),
-                        ), visionBrowser))
+                        ), visionBrowser,
+                        editorTags = edTags, editorDescription = edDescription, editorSeoTitle = edSeoTitle, editorSeoDescription = edSeoDescription, editorModel = edModel))
                     onClose()
                 }) { Text("Salvar") }
                 OutlinedButton(onClick = onClose) { Text("Cancelar") }
@@ -204,6 +218,17 @@ private fun ConnectionsPane(onClose: () -> Unit) {
 
 private fun secText(ms: Int) = (ms / 1000.0).toString().removeSuffix(".0")
 private fun msOf(text: String, fallback: Int) = text.replace(',', '.').toDoubleOrNull()?.let { (it * 1000).toInt() } ?: fallback
+
+@Composable
+private fun EditorSwitch(title: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(hint, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(checked, onChange)
+    }
+}
 
 @Composable
 private fun SecField(label: String, value: String, onChange: (String) -> Unit, hint: String) {
