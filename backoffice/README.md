@@ -15,3 +15,7 @@ npm run dev
 ```
 
 Nunca versione `.dev.vars` ou credenciais. Antes de utilizar em produção configure os segredos do repositório GitHub Actions: `CLOUDFLARE_API_TOKEN` (permissões de publicação de Workers, D1 e domínio), `BACKOFFICE_USER` e `BACKOFFICE_PASSWORD`. O workflow em `main` inicializa o D1 sem apagar alterações, publica o Worker e aplica os segredos de autenticação. Enquanto estes não estiverem configurados, o Worker nega acesso. Os segredos só são enviados para a Cloudflare pelo workflow e não devem aparecer nos logs.
+
+## Publicações
+
+A seção **Publicações** usa o D1 do catálogo do site para buscar e paginar as ofertas ativas, editar nome, preços, imagem, link, descrição e metadados SEO e desativá-las mediante confirmação. A desativação mantém o histórico da publicação e remove sua entrada do catálogo ativo; uma publicação posterior do produto pode voltar a aparecer. Alterações podem demorar até cinco minutos para aparecer por causa do cache do site. O banco do catálogo é separado do banco de configurações do Manager.
