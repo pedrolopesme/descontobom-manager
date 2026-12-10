@@ -59,6 +59,10 @@ class Publisher(private val site: String, private val apiKey: String, private va
             PipelineState.log("  BLOQUEADO: o endereço é uma página de parceiro do Mercado Livre (/social/): ${product.url.take(90)}")
             return "bloqueado: o endereço é a página de um parceiro do Mercado Livre (/social/), não a do produto"
         }
+        if (UrlUtils.isMagaluAffiliatePage(product.url)) {
+            PipelineState.log("  BLOQUEADO: o endereço é um link de divulgador da Magalu (/divulgador/): ${product.url.take(90)}")
+            return "bloqueado: o endereço é um link de divulgador da Magalu (/divulgador/), não a página do produto"
+        }
         val store = storeFor(product.storeDomain) ?: return "loja ${product.storeDomain} não cadastrada no site (lojas conhecidas: ${stores.orEmpty().joinToString { it.domain }})"
         PipelineState.log("  loja do site: ${store.name} (id ${store.id})")
         val id = UrlUtils.fnv1a("${product.name}-${store.name}")

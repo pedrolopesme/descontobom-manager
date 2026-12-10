@@ -187,8 +187,13 @@ class Pipeline(private val ctx: Context) {
                 // Recebe cada link de loja assim que um crawler o descobre.
                 suspend fun accept(raw: Promotion) {
                     // Igual ao modo por link: limpa o endereço (Amazon vira /dp/ASIN, tira rastreio) antes de ler a loja.
-                    val p = raw.copy(url = UrlUtils.sanitize(raw.url) ?: raw.url)
+                    val resolved = if (UrlUtils.isMagaluShortLink(raw.url)) MagaluLinks.resolveShort(raw.url) ?: return else raw.url
+                    val p = raw.copy(url = UrlUtils.sanitize(resolved) ?: resolved)
                     if (!found.add(p.url)) return
+                    if (UrlUtils.isMagaluAffiliatePage(p.url)) {
+                        PipelineState.log("ignorado (link de divulgador da Magalu sem produto): ${p.url.take(90)}")
+                        return
+                    }
                     PipelineState.state.update { it.copy(promotions = it.promotions + 1) }
                     val host = UrlUtils.host(p.url)
                     if (!local.storeEnabled(host)) { skippedStores.merge(host, 1, Int::plus); return }
@@ -204,7 +209,8 @@ class Pipeline(private val ctx: Context) {
                 crawlJob = launch {
                     try {
                         if (singleUrl != null) {
-                            val clean = UrlUtils.sanitize(singleUrl)
+                            val target = if (UrlUtils.isMagaluShortLink(singleUrl)) MagaluLinks.resolveShort(singleUrl) else singleUrl
+                            val clean = target?.let { UrlUtils.sanitize(it) }
                             if (clean == null) { PipelineState.log("Link inválido"); return@launch }
                             queued.incrementAndGet()
                             candidates.send(Promotion(clean, singleUrl, "manual"))

@@ -16,6 +16,31 @@ object UrlUtils {
             (runCatching { URI(u).path.orEmpty() }.getOrDefault(u).contains("/social/") || "/social/" in u)
     }
 
+    /** Link de divulgador da Magalu (/divulgador/oferta/...): é a página de um parceiro, não a do produto. */
+    fun isMagaluAffiliatePage(url: String): Boolean {
+        val u = url.lowercase()
+        val h = host(u)
+        val path = runCatching { URI(u).path.orEmpty() }.getOrDefault(u)
+        return (h.endsWith("magazineluiza.com.br") || h.endsWith("magalu.com")) && "/divulgador/" in "$path/"
+    }
+
+    /** Link curto de divulgador da Magalu (divulgadormagalu.com/<código>): só redireciona para a página do parceiro. */
+    fun isMagaluShortLink(url: String): Boolean = host(url.lowercase()).let { it == "divulgadormagalu.com" || it.endsWith(".divulgadormagalu.com") }
+
+    private val magaluAffiliatePath = Regex("^/([^/]+)/divulgador/oferta/([^/]+)((?:/[^/]+)*)/?$", RegexOption.IGNORE_CASE)
+
+    /**
+     * Página do parceiro (/<slug>/divulgador/oferta/<sku>/<a>/<b>) -> página do produto (/<slug>/p/<sku>/<a>/<b>/),
+     * o mesmo endereço do botão "Ver produto". Devolve null se não for uma página de parceiro da Magalu.
+     */
+    fun magaluProductUrl(url: String): String? {
+        if (!isMagaluAffiliatePage(url)) return null
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return null
+        val m = magaluAffiliatePath.matchEntire(uri.path.orEmpty()) ?: return null
+        val (slug, sku, rest) = m.destructured
+        return "https://www.magazineluiza.com.br/$slug/p/$sku$rest/"
+    }
+
     /**
      * Remove parâmetros de rastreio e normaliza links de lojas conhecidas.
      * Devolve null para URL vazia/inválida.
@@ -37,6 +62,7 @@ object UrlUtils {
             val q = if (keep.isEmpty()) "" else "?" + keep.joinToString("&")
             return "${uri.scheme}://${uri.host}${uri.path.orEmpty()}$q"
         }
+        magaluProductUrl(url)?.let { return it }
         if (host.endsWith("magazineluiza.com.br") || host.endsWith("kabum.com.br") ||
             host.endsWith("casasbahia.com.br") || host.endsWith("netshoes.com.br") || host.endsWith("centauro.com.br")
         ) {
