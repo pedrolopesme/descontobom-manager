@@ -1,0 +1,17 @@
+# Backoffice do DescontoBom Manager
+
+Worker com interface web protegida por autenticação HTTP Basic e D1 próprio. Gerencia o estado das lojas, das fontes e dos endereços de cada fonte. O Android continua usando sua configuração local: a integração com o backoffice será feita posteriormente. Os padrões iniciais vêm do código do Android, não das escolhas eventualmente salvas no aparelho.
+
+O banco de produção `descontobom-manager-backoffice` é inicializado por `schema.sql`. O script é idempotente: acrescenta padrões ausentes sem sobrescrever as escolhas salvas. A rota personalizada é `manager.descontobom.com`.
+
+## Desenvolvimento local
+
+```sh
+cd backoffice
+npm ci
+printf 'BASIC_USER=admin\nBASIC_PASSWORD=uma-senha-local\n' > .dev.vars
+npx wrangler d1 execute descontobom-manager-backoffice --local --file=schema.sql
+npm run dev
+```
+
+Nunca versione `.dev.vars` ou credenciais. Antes de utilizar em produção configure os segredos do repositório GitHub Actions: `CLOUDFLARE_API_TOKEN` (permissões de publicação de Workers, D1 e domínio), `BACKOFFICE_USER` e `BACKOFFICE_PASSWORD`. O workflow em `main` inicializa o D1 sem apagar alterações, publica o Worker e aplica os segredos de autenticação. Enquanto estes não estiverem configurados, o Worker nega acesso. Os segredos só são enviados para a Cloudflare pelo workflow e não devem aparecer nos logs.

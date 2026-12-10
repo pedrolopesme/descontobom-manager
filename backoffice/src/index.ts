@@ -1,0 +1,46 @@
+interface Env { DB: D1Database; BASIC_USER: string; BASIC_PASSWORD: string }
+type Store = { domain: string; name: string; enabled: number };
+type Source = { name: string; enabled: number };
+type SourceUrl = { source: string; url: string; enabled: number };
+const esc = (s: string) => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
+function auth(request: Request, env: Env) {
+  if (!env.BASIC_USER || !env.BASIC_PASSWORD) return false;
+  try { const value = request.headers.get('Authorization') || ''; if (!value.startsWith('Basic ')) return false;
+    const bytes = Uint8Array.from(atob(value.slice(6)), c => c.charCodeAt(0));
+    const supplied = new TextDecoder().decode(bytes); const expected = `${env.BASIC_USER}:${env.BASIC_PASSWORD}`;
+    let diff = supplied.length ^ expected.length;
+    for (let i=0; i<Math.max(supplied.length, expected.length); i++) diff |= (supplied.charCodeAt(i)||0) ^ (expected.charCodeAt(i)||0);
+    return diff === 0;
+  } catch { return false; }
+}
+const headers = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'", 'Referrer-Policy': 'no-referrer' };
+function form(kind: string, key: string, enabled: number, extra = '') {
+  return `<form method="post" action="/toggle"><input type="hidden" name="kind" value="${kind}"><input type="hidden" name="key" value="${esc(key)}">${extra}<input type="hidden" name="enabled" value="${enabled ? '0':'1'}"><button class="switch ${enabled?'on':''}" aria-label="${enabled?'Desativar':'Ativar'} ${esc(key)}" title="${enabled?'Desativar':'Ativar'}"><span></span></button></form>`;
+}
+function page(stores: Store[], sources: Source[], urls: SourceUrl[]) {
+ const activeStores = stores.filter(s=>s.enabled).length; const activeUrls = urls.filter(u=>u.enabled).length;
+ return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Configurações | DescontoBom Manager</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f6f5f9;color:#201832;font:15px system-ui,sans-serif}header{background:#241139;color:white;padding:18px max(24px,calc((100% - 1180px)/2));display:flex;align-items:center;justify-content:space-between;gap:15px}header strong{font-size:19px}header span{font-size:12px;color:#d1b9ed}main{max-width:1180px;margin:auto;padding:32px 24px 70px}h1{font-size:28px;margin:0 0 5px}p{color:#756d80;margin:0;line-height:1.5}.intro{margin-bottom:25px}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:28px}.stat,.panel{background:white;border:1px solid #e9e5ef;border-radius:14px}.stat{padding:18px}.stat small{color:#716a7c}.stat strong{display:block;font-size:26px;margin-top:4px}.layout{display:grid;grid-template-columns:1fr 1.2fr;gap:20px;align-items:start}.panel{padding:22px}.panel h2{margin:0;font-size:19px}.sub{font-size:13px;margin:5px 0 18px}.row{display:flex;align-items:center;justify-content:space-between;gap:15px;padding:13px 0;border-top:1px solid #f0edf3}.row strong{display:block;font-size:14px}.muted{color:#817a8b;font-size:12px;overflow-wrap:anywhere}.source{border:1px solid #ece8f0;border-radius:10px;margin:10px 0}.source-head{padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px}.source summary{font-weight:700;cursor:pointer;color:#6828bc}.url-summary{padding:0 14px 12px;font-size:13px}.source .url-list{padding:0 14px}.url-list .row{font-size:13px}.switch{width:44px;height:25px;border:0;border-radius:99px;background:#cfcbd4;padding:3px;cursor:pointer;display:flex;align-items:center}.switch span{width:19px;height:19px;background:white;border-radius:50%;box-shadow:0 1px 3px #0003}.switch.on{background:#7732e3;justify-content:flex-end}.switch:focus-visible{outline:3px solid #ffb934;outline-offset:2px}.badge{font-size:11px;color:#7240aa;background:#f3eaff;padding:4px 8px;border-radius:20px}.notice{background:#f1ebfb;border-radius:10px;padding:14px;margin-bottom:24px;color:#50347a;font-size:13px}@media(max-width:700px){.stats{grid-template-columns:1fr 1fr}.layout{grid-template-columns:1fr}main{padding:24px 16px}header{padding:16px}.stat:last-child{grid-column:span 2}}
+</style></head><body><header><strong>◉ DescontoBom <span>MANAGER</span></strong><span>Backoffice</span></header><main><div class="intro"><h1>Configurações</h1><p>Gerencie as lojas e as fontes de ofertas do Manager.</p></div><div class="notice">As configurações do backoffice são independentes por enquanto. O aplicativo Android ainda não as consome.</div><section class="stats" aria-label="Resumo"><div class="stat"><small>Lojas ativas</small><strong>${activeStores} / ${stores.length}</strong></div><div class="stat"><small>Fontes ativas</small><strong>${sources.filter(s=>s.enabled).length} / ${sources.length}</strong></div><div class="stat"><small>Endereços ativos</small><strong>${activeUrls} / ${urls.length}</strong></div></section><div class="layout"><section class="panel"><h2>Lojas</h2><p class="sub">Escolha as lojas das quais aceitar ofertas.</p>${stores.map(s=>`<div class="row"><div><strong>${esc(s.name)}</strong><span class="muted">${esc(s.domain)}</span></div>${form('store',s.domain,s.enabled)}</div>`).join('')}</section><section class="panel"><h2>Fontes de ofertas</h2><p class="sub">Ative as fontes e seus endereços individualmente.</p>${sources.map(s=>{const items=urls.filter(u=>u.source===s.name);return `<div class="source"><div class="source-head"><strong>${esc(s.name)} <span class="badge">${items.filter(u=>u.enabled).length}/${items.length}</span></strong>${form('source',s.name,s.enabled)}</div><details><summary class="url-summary">Ver endereços</summary><div class="url-list">${items.map(u=>`<div class="row"><span class="muted">${esc(u.url)}</span>${form('url',u.url,u.enabled,`<input type="hidden" name="source" value="${esc(s.name)}">`)}</div>`).join('')}</div></details></div>`}).join('')}</section></div></main></body></html>`;
+}
+export default { async fetch(request: Request, env: Env): Promise<Response> {
+ if (!auth(request, env)) return new Response('Autenticação necessária', { status:401, headers:{'WWW-Authenticate':'Basic realm="DescontoBom Manager", charset="UTF-8"','Cache-Control':'no-store'} });
+ const url=new URL(request.url);
+ try {
+  if (url.pathname === '/toggle' && request.method === 'POST') {
+   if (request.headers.get('Origin') !== url.origin) return new Response('Origem inválida',{status:403});
+   const body=await request.formData(); const kind=body.get('kind'), key=body.get('key'), enabled=body.get('enabled'), source=body.get('source');
+   if(typeof key!=='string' || (enabled!=='0' && enabled!=='1')) return new Response('Dados inválidos',{status:400});
+   let result;
+   if(kind==='store') result=await env.DB.prepare('UPDATE stores SET enabled=? WHERE domain=?').bind(Number(enabled),key).run();
+   else if(kind==='source') result=await env.DB.prepare('UPDATE sources SET enabled=? WHERE name=?').bind(Number(enabled),key).run();
+   else if(kind==='url' && typeof source==='string') result=await env.DB.prepare('UPDATE source_urls SET enabled=? WHERE source=? AND url=?').bind(Number(enabled),source,key).run();
+   else return new Response('Dados inválidos',{status:400});
+   if (!result.meta.changes) return new Response('Item não encontrado',{status:404});
+   return new Response(null,{status:303,headers:{Location:'/', 'Cache-Control':'no-store'}});
+  }
+  if (url.pathname !== '/' || request.method !== 'GET') return new Response('Não encontrado',{status:404});
+  const [stores,sources,urls]=await Promise.all([env.DB.prepare('SELECT domain,name,enabled FROM stores ORDER BY name').all<Store>(),env.DB.prepare('SELECT name,enabled FROM sources ORDER BY name').all<Source>(),env.DB.prepare('SELECT source,url,enabled FROM source_urls ORDER BY source,url').all<SourceUrl>()]);
+  return new Response(page(stores.results,sources.results,urls.results),{headers});
+ } catch(e) { console.error(e); return new Response('Erro interno',{status:500,headers:{'Cache-Control':'no-store'}}); }
+} } satisfies ExportedHandler<Env>;

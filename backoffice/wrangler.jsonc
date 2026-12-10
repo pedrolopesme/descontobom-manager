@@ -1,0 +1,8 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "descontobom-manager-backoffice",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "routes": [{ "pattern": "manager.descontobom.com", "custom_domain": true }],
+  "d1_databases": [{ "binding": "DB", "database_name": "descontobom-manager-backoffice", "database_id": "4afacacf-a98b-4e69-a739-1099d8b4e751" }]
+}
