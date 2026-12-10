@@ -19,3 +19,5 @@ Nunca versione `.dev.vars` ou credenciais. Antes de utilizar em produção confi
 ## Publicações
 
 A seção **Publicações** usa o D1 do catálogo do site para buscar e paginar as ofertas ativas, editar nome, preços, imagem, link, descrição e metadados SEO e desativá-las mediante confirmação. A desativação mantém o histórico da publicação e remove sua entrada do catálogo ativo; uma publicação posterior do produto pode voltar a aparecer. Alterações podem demorar até cinco minutos para aparecer por causa do cache do site. O banco do catálogo é separado do banco de configurações do Manager.
+
+O editor de publicações mostra a descrição formatada e a prévia da imagem. Para habilitar o envio ao Firebase, cadastre o JSON da conta de serviço na secret `FIREBASE_SERVICE_ACCOUNT` do repositório. A credencial é aplicada como secret do Worker pelo workflow e nunca é enviada ao navegador.

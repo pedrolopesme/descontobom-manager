@@ -42,3 +42,13 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: d2654747b2576ae31daac98b57328a90
           BASIC_USER: ${{ secrets.BACKOFFICE_USER }}
           BASIC_PASSWORD: ${{ secrets.BACKOFFICE_PASSWORD }}
+
+      - name: Configure Firebase uploads
+        run: |
+          if [ -n "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            printf '%s' "$FIREBASE_SERVICE_ACCOUNT" | npx wrangler secret put FIREBASE_SERVICE_ACCOUNT
+          fi
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: d2654747b2576ae31daac98b57328a90
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}

@@ -1,5 +1,7 @@
+import { editorScript } from './editor';
+import { uploadImage } from './upload';
 import { publications } from './publications';
-interface Env { CATALOG_DB: D1Database; DB: D1Database; BASIC_USER: string; BASIC_PASSWORD: string }
+interface Env { CATALOG_DB: D1Database; DB: D1Database; FIREBASE_SERVICE_ACCOUNT?: string; BASIC_USER: string; BASIC_PASSWORD: string }
 type Store = { domain: string; name: string; enabled: number };
 type Source = { name: string; enabled: number };
 type SourceUrl = { source: string; url: string; enabled: number };
@@ -14,7 +16,7 @@ function auth(request: Request, env: Env) {
     return diff === 0;
   } catch { return false; }
 }
-const headers = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src https: http: data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'", 'Referrer-Policy': 'no-referrer' };
+const headers = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src https: http: data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'", 'Referrer-Policy': 'no-referrer' };
 function form(kind: string, key: string, enabled: number, extra = '') {
   return `<form method="post" action="/toggle"><input type="hidden" name="kind" value="${kind}"><input type="hidden" name="key" value="${esc(key)}">${extra}<input type="hidden" name="enabled" value="${enabled ? '0':'1'}"><button class="switch ${enabled?'on':''}" aria-label="${enabled?'Desativar':'Ativar'} ${esc(key)}" title="${enabled?'Desativar':'Ativar'}"><span></span></button></form>`;
 }
@@ -28,6 +30,8 @@ export default { async fetch(request: Request, env: Env): Promise<Response> {
  if (!auth(request, env)) return new Response('Autenticação necessária', { status:401, headers:{'WWW-Authenticate':'Basic realm="DescontoBom Manager", charset="UTF-8"','Cache-Control':'no-store'} });
  const url=new URL(request.url);
  try {
+  if (url.pathname === '/editor.js' && request.method === 'GET') return new Response(editorScript, {headers:{'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  if (url.pathname === '/imagem/upload') return await uploadImage(request,env);
   if (url.pathname === '/publicacoes' || url.pathname.startsWith('/publicacoes/')) return await publications(request,env,headers);
   if (url.pathname === '/toggle' && request.method === 'POST') {
    if (request.headers.get('Origin') !== url.origin) return new Response('Origem inválida',{status:403});
