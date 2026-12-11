@@ -35,7 +35,7 @@ export default { async fetch(request: Request, env: Env): Promise<Response> {
  if (!auth(request, env)) return new Response('Autenticação necessária', { status:401, headers:{'WWW-Authenticate':'Basic realm="DescontoBom Manager", charset="UTF-8"','Cache-Control':'no-store'} });
  const url=new URL(request.url);
  try {
-  if (url.pathname === '/spiders' || url.pathname === '/spiders/toggle' || url.pathname === '/spiders/key') return await spiders(request,env,headers);
+  if (url.pathname === '/spiders' || url.pathname === '/spiders/toggle' || url.pathname === '/spiders/key' || url.pathname === '/spiders/delete') return await spiders(request,env,headers);
   if (url.pathname === '/configuracoes') return await settings(request,env,headers);
   if (url.pathname === '/loja') return await storeSettings(request,env,headers);
   if (url.pathname === '/enderecos') return await manageSource(request,env);
