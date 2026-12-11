@@ -50,6 +50,8 @@ data class LocalConfig(val sources: List<SourceEntry> = emptyList(), val stores:
 
     fun storeEnabled(host: String): Boolean = stores.firstOrNull { it.matches(host) }?.enabled ?: true
     fun storeFor(host: String): StoreEntry? = stores.firstOrNull { it.matches(host) }
+    fun allowsProduct(product: Product): Boolean = listOf(product.storeDomain, UrlUtils.host(product.url), UrlUtils.host(product.originalUrl))
+        .filter { it.isNotBlank() }.all(::storeEnabled)
 
     fun withSource(name: String, change: (SourceEntry) -> SourceEntry) =
         copy(sources = sources.map { if (it.name == name) change(it) else it })

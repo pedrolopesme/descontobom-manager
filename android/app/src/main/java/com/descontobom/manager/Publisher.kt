@@ -53,7 +53,8 @@ class Publisher(private val site: String, private val apiKey: String, private va
     }
 
     /** Devolve null se publicou, ou a mensagem de erro. */
-    suspend fun publish(product: Product, onStep: (ItemStatus) -> Unit = {}): String? {
+    suspend fun publish(product: Product, isAllowed: () -> Boolean = { true }, onStep: (ItemStatus) -> Unit = {}): String? {
+        if (!isAllowed()) return "loja desativada no Manager; oferta ignorada"
         // Trava: página de parceiro do Mercado Livre (/social/) nunca vai para o site, qualquer que seja o caminho que a trouxe até aqui.
         if (UrlUtils.isMercadoLivrePartnerPage(product.url)) {
             PipelineState.log("  BLOQUEADO: o endereço é uma página de parceiro do Mercado Livre (/social/): ${product.url.take(90)}")
@@ -119,6 +120,7 @@ class Publisher(private val site: String, private val apiKey: String, private va
         onStep(ItemStatus.Publishing)
         var last = ""
         repeat(3) {
+            if (!isAllowed()) return "loja desativada no Manager; oferta ignorada"
             val r = Http.postJson("$site/api/promotions", payload.toString(), headers)
             if (r.code == 201 || r.code == 200) return null
             last = "HTTP ${r.code}: ${r.body.take(160)}"

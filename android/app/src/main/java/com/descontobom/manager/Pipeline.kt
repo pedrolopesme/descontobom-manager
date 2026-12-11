@@ -195,7 +195,7 @@ class Pipeline(private val ctx: Context) {
                     }
                     PipelineState.state.update { it.copy(promotions = it.promotions + 1) }
                     val host = UrlUtils.host(p.url)
-                    if (!local.storeEnabled(host)) { skippedStores.merge(host, 1, Int::plus); return }
+                    if (!LocalConfig.load(ctx).storeEnabled(host)) { skippedStores.merge(host, 1, Int::plus); return }
                     if (synchronized(seen) { seen.isRecent(p.url, dedupeDays) }) return
                     if (queued.incrementAndGet() > queueCap) {
                         queued.decrementAndGet()
@@ -239,16 +239,22 @@ class Pipeline(private val ctx: Context) {
                 suspend fun handle(promo: Promotion) {
                             if (limit != null && extracted.get() >= limit) { oneDone(); return }
                             val host = UrlUtils.host(promo.url)
-                            val storeEntry = if (singleUrl == null) local.storeFor(host) else null
+                            val current = LocalConfig.load(ctx)
+                            if (!current.storeEnabled(host)) {
+                                skippedStores.merge(host, 1, Int::plus)
+                                PipelineState.log("Loja desativada no Manager: oferta ignorada ($host)")
+                                oneDone(); return
+                            }
+                            val storeEntry = if (singleUrl == null) current.storeFor(host) else null
                             // Limite por loja: passou do máximo na janela, descarta (sem marcar como visto, volta numa próxima rodada).
                             if (storeEntry != null) {
                                 val ok = synchronized(throttle) { throttle.allows(storeEntry).also { if (it) throttle.record(storeEntry) } }
                                 if (!ok) { throttled.merge(storeEntry.name, 1, Int::plus); oneDone(); return }
                             }
-                            val storeName = storeEntry?.name ?: local.storeFor(host)?.name ?: host
+                            val storeName = storeEntry?.name ?: current.storeFor(host)?.name ?: host
                             PipelineState.item(promo.url, storeName) { it.copy(name = host, status = ItemStatus.Reading) }
                             try {
-                                val useVision = local.storeFor(host)?.useVision == true
+                                val useVision = current.storeFor(host)?.useVision == true
                                 if (useVision) PipelineState.log("Vision Crawler: ${storeName} (${promo.url.take(60)})")
                                 val p = if (useVision) VisionImport.fetch(ctx, promo) else ProductExtractor.extract(promo, cfg.settings)
                                 if (p == null) {
@@ -278,7 +284,7 @@ class Pipeline(private val ctx: Context) {
                 val readers = List(4) {
                     launch {
                         for (promo in candidates) {
-                            if (local.storeFor(UrlUtils.host(promo.url))?.useVision == true) visionQueue.send(promo) else handle(promo)
+                            if (LocalConfig.load(ctx).storeFor(UrlUtils.host(promo.url))?.useVision == true) visionQueue.send(promo) else handle(promo)
                         }
                     }
                 }
@@ -292,7 +298,7 @@ class Pipeline(private val ctx: Context) {
                             oneDone(); continue
                         }
                         PipelineState.log("Publicando: ${p.name.take(60)} | R$ ${p.discountedPrice} | ${p.storeDomain}")
-                        val err = try { publisher.publish(p) { st -> PipelineState.item(p.originalUrl) { it.copy(status = st) } } } catch (e: CancellationException) { throw e } catch (e: Exception) { "${e.javaClass.simpleName}: ${e.message}" }
+                        val err = try { publisher.publish(p, isAllowed = { LocalConfig.load(ctx).allowsProduct(p) }) { st -> PipelineState.item(p.originalUrl) { it.copy(status = st) } } } catch (e: CancellationException) { throw e } catch (e: Exception) { "${e.javaClass.simpleName}: ${e.message}" }
                         if (err == null) { PipelineState.log("  publicado"); DailyStats.increment(ctx) }
                         PipelineState.item(p.originalUrl) { it.copy(status = if (err == null) ItemStatus.Done else ItemStatus.Failed, detail = err.orEmpty().take(140), siteUrl = if (err == null) publisher.lastSlug?.let { s -> "${app.siteUrl}/promocao/$s" } else null) }
                         if (err == null) {

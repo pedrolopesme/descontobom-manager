@@ -60,13 +60,16 @@ class PipelineService : Service() {
                     }
                     val monitor = launch {
                         while (pipeline.isActive) {
-                            delay(5 * 60 * 1000L)
+                            delay(15_000L)
+                            val previous = LocalConfig.load(applicationContext)
                             val check = SpiderClient.sync(applicationContext)
                             if (check.isFailure) {
                                 PipelineState.log("Spider: ${check.exceptionOrNull()?.message}; execução interrompida.")
                                 pipeline.cancel()
                                 break
                             }
+                            val current = LocalConfig.load(applicationContext)
+                            if (previous.stores != current.stores) PipelineState.log("Spider: configurações de lojas atualizadas do Manager.")
                         }
                     }
                     val control = launch {
