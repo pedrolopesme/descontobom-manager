@@ -260,17 +260,15 @@ private fun HomeScreen(
                         }
                     },
                 )
-                TabRow(selectedTabIndex = selectedTab, containerColor = MaterialTheme.colorScheme.surface) {
-                    listOf("Crawlers", "Manual", "Publicações").forEachIndexed { index, label ->
+                TabRow(selectedTabIndex = selectedTab.coerceIn(0, 1), containerColor = MaterialTheme.colorScheme.surface) {
+                    listOf("Crawlers", "Manual").forEachIndexed { index, label ->
                         Tab(selected = selectedTab == index, onClick = { selectedTab = index }, text = { Text(label, maxLines = 1) })
                     }
                 }
             }
         },
     ) { padding ->
-        if (selectedTab == 2) {
-            Box(Modifier.fillMaxSize().padding(padding)) { PublishedOffersScreen() }
-        } else {
+        run {
             val controls: @Composable () -> Unit = {
                 if (selectedTab == 0) StatusCard(state, daily)
                 if (selectedTab == 0) {
