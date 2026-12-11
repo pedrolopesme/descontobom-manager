@@ -39,3 +39,9 @@ O Android sincroniza na abertura, antes de uma execução e a cada cinco minutos
 Cada Spider ativa pode enviar lotes autenticados com sua chave em `POST /api/spider/logs`. Os registros ficam no D1 separado `descontobom-spider-logs` e são consultados em **Spiders → Ver logs**, com filtros por Spider, período em UTC, tipo e texto, além de streaming com atualização a cada 10 segundos. Como os registros antigos não possuem severidade estruturada, ERROR é inferido pelas palavras erro/error/falha/falhou e INFO corresponde aos demais. Um agendamento diário remove eventos recebidos há mais de 90 dias. A consulta oculta eventos fora desse período mesmo antes da limpeza diária. URLs têm parâmetros removidos e credenciais comuns são mascaradas.
 
 O Android envia os registros de forma assíncrona, em lotes, com fila limitada em memória e tentativas após falhas temporárias. Logs podem ser perdidos se o aplicativo for encerrado ou se a fila atingir seu limite; falhas no envio não param o crawler. A exclusão de uma Spider revoga o acesso; seus registros permanecem no D1 até expirarem.
+
+## Controle remoto dos crawlers
+
+Em **Spiders**, os botões **Iniciar crawlers** e **Parar crawlers** enviam um comando à Spider selecionada. A API autenticada `POST /api/spider/control` informa o último estado observado e entrega comandos pendentes; o comando é confirmado pelo aplicativo na consulta seguinte. Uma nova ordem substitui a anterior. O estado e sua data são os últimos informados, e não garantem que o aparelho ainda esteja conectado. Desativar a Spider descarta comandos pendentes.
+
+O Android consulta a cada 15 segundos enquanto a tela estiver aberta ou o serviço de coleta estiver em execução. Uma Spider parada com o app fechado não recebe o comando até o app ser aberto; o Android pode impedir a execução em segundo plano. O botão local continua disponível. A API permite acrescentar regras de execução futuramente.

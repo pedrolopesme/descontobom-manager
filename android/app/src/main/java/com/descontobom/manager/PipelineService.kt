@@ -19,6 +19,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /** Mantém o pipeline vivo com a tela apagada (serviço em primeiro plano + wake lock). */
 class PipelineService : Service() {
@@ -67,10 +69,32 @@ class PipelineService : Service() {
                             }
                         }
                     }
+                    val control = launch {
+                        while (pipeline.isActive) {
+                            delay(15_000L)
+                            var stopRequested = false
+                            SpiderClient.pollControl(applicationContext, true) { action ->
+                                when (action) {
+                                    "stop" -> { stopRequested = true; true }
+                                    "start" -> true // Já está em execução.
+                                    else -> false
+                                }
+                            }
+                            if (stopRequested) {
+                                PipelineState.log("Spider: parada solicitada pelo Manager.")
+                                pipeline.cancel()
+                                break
+                            }
+                        }
+                    }
                     pipeline.join()
+                    control.cancel()
                     monitor.cancel()
                 }
             } finally {
+                withContext(NonCancellable) {
+                    SpiderClient.pollControl(applicationContext, false) { false }
+                }
                 wakeLock?.takeIf { it.isHeld }?.release()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()

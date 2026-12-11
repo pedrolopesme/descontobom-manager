@@ -6,15 +6,18 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.MediaType.Companion.toMediaType
 import org.json.JSONObject
 
 /** A chave é o único ajuste local; demais valores vêm do Manager após autenticação. */
 object SpiderClient {
     private const val URL = "https://manager.descontobom.com/api/spider/config"
     private val mutex = Mutex()
+    private val controlMutex = Mutex()
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("spider_auth", Context.MODE_PRIVATE)
     fun key(ctx: Context): String = prefs(ctx).getString("key", "").orEmpty()
-    fun saveKey(ctx: Context, key: String) { prefs(ctx).edit().putString("key", key.trim().lowercase()).apply() }
+    fun saveKey(ctx: Context, key: String) { val normalized = key.trim().lowercase(); if (normalized != key(ctx)) prefs(ctx).edit().remove("control_ack").apply(); prefs(ctx).edit().putString("key", normalized).apply() }
 
     suspend fun sync(ctx: Context): Result<String> = mutex.withLock {
         withContext(Dispatchers.IO) {
@@ -47,4 +50,33 @@ object SpiderClient {
               catch (e: Exception) { Result.failure(IllegalStateException(e.message ?: "Não foi possível conectar ao Manager.")) }
         }
     }
+    /** Serializa as consultas da tela e do serviço para executar cada comando uma única vez. */
+    suspend fun pollControl(ctx: Context, running: Boolean, handle: (String) -> Boolean): Result<Unit> = controlMutex.withLock {
+        withContext(Dispatchers.IO) {
+            try {
+                val key = key(ctx)
+                if (key.isBlank()) return@withContext Result.success(Unit)
+                val savedAck = prefs(ctx).getString("control_ack", null)
+                val body = JSONObject().put("state", if (running) "running" else "stopped")
+                if (savedAck != null) body.put("ack", savedAck)
+                val request = Request.Builder().url("https://manager.descontobom.com/api/spider/control")
+                    .header("x-api-key", key).post(body.toString().toRequestBody("application/json".toMediaType())).build()
+                Http.client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) error("Controle remoto indisponível (HTTP ${response.code}).")
+                    if (savedAck != null) prefs(ctx).edit().remove("control_ack").commit()
+                    val command = JSONObject(response.body?.string() ?: "{}").optJSONObject("command")
+                    if (command != null) {
+                        val id = command.getString("id")
+                        val action = command.getString("action")
+                        // A execução e o registro local são protegidos pelo mesmo mutex.
+                        val accepted = withContext(Dispatchers.Main) { handle(action) }
+                        if (accepted) prefs(ctx).edit().putString("control_ack", id).commit()
+                    }
+                }
+                Result.success(Unit)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+              catch (e: Exception) { Result.failure(e) }
+        }
+    }
+
 }

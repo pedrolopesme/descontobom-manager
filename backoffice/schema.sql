@@ -116,3 +116,6 @@ CREATE TABLE IF NOT EXISTS custom_source_urls (source TEXT NOT NULL, url TEXT NO
 CREATE TABLE IF NOT EXISTS spiders (id TEXT PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)), created_at TEXT NOT NULL, last_seen TEXT);
 
 CREATE TABLE IF NOT EXISTS spider_keys (spider_id TEXT PRIMARY KEY REFERENCES spiders(id), encrypted_key TEXT NOT NULL);
+
+-- Comandos persistentes e último estado informado pelo aplicativo.
+CREATE TABLE IF NOT EXISTS spider_control (spider_id TEXT PRIMARY KEY REFERENCES spiders(id), command_id TEXT, command TEXT CHECK(command IN ('start','stop') OR command IS NULL), reported_state TEXT, reported_at TEXT);

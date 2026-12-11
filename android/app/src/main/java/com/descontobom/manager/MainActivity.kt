@@ -134,6 +134,20 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    SpiderClient.pollControl(this@MainActivity, PipelineState.state.value.running) { action ->
+                        when (action) {
+                            "start" -> { if (!PipelineState.state.value.running) launch(); true }
+                            "stop" -> { if (PipelineState.state.value.running) stop(); true }
+                            else -> false
+                        }
+                    }
+                    delay(15_000L)
+                }
+            }
+        }
         setContent {
             ManagerTheme {
                 if (!accessibilityOk && !accessibilityAsked) AlertDialog(

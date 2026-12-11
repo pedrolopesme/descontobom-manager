@@ -1,6 +1,6 @@
 import { logStreamScript } from './log-stream';
 import { ingest, logsPage, cleanLogs } from './logs';
-import { spiders, spiderApi } from './spiders';
+import { spiders, spiderApi, spiderControl } from './spiders';
 import { settings } from './settings';
 import { storeSettings, manageSource } from './store-settings';
 import { adminify } from './admin';
@@ -36,11 +36,12 @@ function page(stores: Store[], sources: Source[], urls: SourceUrl[], section:'co
 }
 export default { async fetch(request: Request, env: Env): Promise<Response> {
  if (new URL(request.url).pathname === '/api/spider/logs') { try { return await ingest(request,env); } catch(e) { console.error('Log ingestion failed',e); return Response.json({error:'Serviço indisponível'},{status:503,headers:{'Cache-Control':'no-store'}}); } }
+ if (new URL(request.url).pathname === '/api/spider/control') { try { return await spiderControl(request,env); } catch(e) { console.error('Spider control failed',e); return Response.json({error:'Serviço indisponível'},{status:503,headers:{'Cache-Control':'no-store'}}); } }
  if (new URL(request.url).pathname === '/api/spider/config') { try { return await spiderApi(request,env); } catch(e) { console.error('Spider API failed',e); return Response.json({error:'Serviço indisponível'},{status:503,headers:{'Cache-Control':'no-store'}}); } }
  if (!auth(request, env)) return new Response('Autenticação necessária', { status:401, headers:{'WWW-Authenticate':'Basic realm="DescontoBom Manager", charset="UTF-8"','Cache-Control':'no-store'} });
  const url=new URL(request.url);
  try {
-  if (url.pathname === '/spiders' || url.pathname === '/spiders/toggle' || url.pathname === '/spiders/key' || url.pathname === '/spiders/delete') return await spiders(request,env,headers);
+  if (url.pathname === '/spiders' || url.pathname === '/spiders/toggle' || url.pathname === '/spiders/key' || url.pathname === '/spiders/delete' || url.pathname === '/spiders/control') return await spiders(request,env,headers);
   if (url.pathname === '/logs' || url.pathname === '/spiders/logs') return await logsPage(request,env,headers);
   if (url.pathname === '/configuracoes' || url.pathname === '/spiders/configuracoes') return await settings(request,env,headers);
   if (url.pathname === '/loja') return await storeSettings(request,env,headers);
