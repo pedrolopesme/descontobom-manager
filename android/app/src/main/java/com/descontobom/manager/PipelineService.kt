@@ -26,6 +26,8 @@ class PipelineService : Service() {
     private var job: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
+    override fun onCreate() { super.onCreate(); SpiderLogs.start(applicationContext) }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

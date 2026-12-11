@@ -33,3 +33,9 @@ Na área **Lojas** é possível configurar limite, janela e modo Vision de cada 
 Cadastre uma Spider em **Spiders**, escolha se ela está ativa e copie a chave UUID gerada. Ela fica armazenada criptografada e pode ser consultada novamente por usuários autenticados. Spiders antigas podem ter a chave original associada após verificação. O app Android usa a chave no cabeçalho `x-api-key` de `GET /api/spider/config`; a rota devolve configurações, lojas e fontes somente para Spiders ativas. A resposta não é armazenada em cache. Desativar uma Spider impede novas sincronizações e encerra uma execução Android na próxima verificação periódica.
 
 O Android sincroniza na abertura, antes de uma execução e a cada cinco minutos enquanto o app ou o serviço estiver ativo. Se a validação falhar ou o Manager estiver indisponível, a execução não começa ou é interrompida. Os ajustes e credenciais usados pelo app são definidos no Manager; a chave da Spider é configurada no aparelho. Alterações nas listas de lojas e fontes são aplicadas na próxima execução.
+
+## Logs das Spiders
+
+Cada Spider ativa pode enviar lotes autenticados com sua chave em `POST /api/spider/logs`. Os registros ficam no D1 separado `descontobom-spider-logs` e são consultados pelo botão **Logs** em cada Spider. Um agendamento diário remove eventos recebidos há mais de 90 dias. A consulta oculta eventos fora desse período mesmo antes da limpeza diária. URLs têm parâmetros removidos e credenciais comuns são mascaradas.
+
+O Android envia os registros de forma assíncrona, em lotes, com fila limitada em memória e tentativas após falhas temporárias. Logs podem ser perdidos se o aplicativo for encerrado ou se a fila atingir seu limite; falhas no envio não param o crawler. A exclusão de uma Spider revoga o acesso; seus registros permanecem no D1 até expirarem.

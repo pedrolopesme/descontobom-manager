@@ -3,6 +3,32 @@
   "name": "descontobom-manager-backoffice",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
-  "routes": [{ "pattern": "manager.descontobom.com", "custom_domain": true }],
-  "d1_databases": [{ "binding": "CATALOG_DB", "database_name": "descontobom-catalogo-mongo-2025", "database_id": "76f4fd96-67ab-4db4-93ba-a819aa274b7d" }, { "binding": "DB", "database_name": "descontobom-manager-backoffice", "database_id": "4afacacf-a98b-4e69-a739-1099d8b4e751" }]
+  "routes": [
+    {
+      "pattern": "manager.descontobom.com",
+      "custom_domain": true
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "CATALOG_DB",
+      "database_name": "descontobom-catalogo-mongo-2025",
+      "database_id": "76f4fd96-67ab-4db4-93ba-a819aa274b7d"
+    },
+    {
+      "binding": "DB",
+      "database_name": "descontobom-manager-backoffice",
+      "database_id": "4afacacf-a98b-4e69-a739-1099d8b4e751"
+    },
+    {
+      "binding": "LOGS_DB",
+      "database_name": "descontobom-spider-logs",
+      "database_id": "2c359b50-7736-4070-9c94-cf70adb792b2"
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "0 4 * * *"
+    ]
+  }
 }

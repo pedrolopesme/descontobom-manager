@@ -58,6 +58,7 @@ object PipelineState {
 
     /** Vai para a tela e para o Logcat (filtre por "DBManager"). */
     fun log(msg: String) {
+        SpiderLogs.record(msg)
         android.util.Log.i(TAG, msg)
         val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
         state.update { it.copy(log = (it.log + "$time $msg").takeLast(500)) }
