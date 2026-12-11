@@ -1,0 +1,56 @@
+name: Distribuir Spider Android
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: spider-android-distribution
+  cancel-in-progress: false
+jobs:
+  distribute:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Preparar assinatura e credenciais
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SPIDER_KEYSTORE_BASE64 }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.SPIDER_FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          test -n "$KEYSTORE_BASE64" && test -n "$FIREBASE_SERVICE_ACCOUNT"
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/spider.keystore"
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/firebase-service-account.json"
+      - name: Compilar APK assinado
+        working-directory: android
+        env:
+          SPIDER_KEYSTORE_PATH: ${{ runner.temp }}/spider.keystore
+          SPIDER_KEYSTORE_PASSWORD: ${{ secrets.SPIDER_KEYSTORE_PASSWORD }}
+          SPIDER_KEY_ALIAS: ${{ secrets.SPIDER_KEY_ALIAS }}
+          SPIDER_KEY_PASSWORD: ${{ secrets.SPIDER_KEY_PASSWORD }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          export SPIDER_VERSION_CODE="$((RUN_NUMBER + 1))"
+          export SPIDER_VERSION_NAME="0.1.$RUN_NUMBER"
+          ./gradlew --no-daemon assembleRelease
+      - name: Distribuir para o grupo Spider
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/firebase-service-account.json
+          FIREBASE_APP_ID: '1:533814458188:android:652dafa9a4662b47b1c1e9'
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          npx --yes firebase-tools@15.2.1 appdistribution:distribute android/app/build/outputs/apk/release/app-release.apk \
+            --app "$FIREBASE_APP_ID" --groups spider --release-notes "Versão gerada a partir do commit $COMMIT_SHA"
+      - name: Remover credenciais temporárias
+        if: always()
+        run: rm -f "$RUNNER_TEMP/spider.keystore" "$RUNNER_TEMP/firebase-service-account.json"

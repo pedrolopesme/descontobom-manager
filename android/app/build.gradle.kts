@@ -13,14 +13,24 @@ android {
         applicationId = "com.descontobom.manager"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = System.getenv("SPIDER_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = System.getenv("SPIDER_VERSION_NAME") ?: "0.1.0"
     }
 
+    val distributionKeystore = System.getenv("SPIDER_KEYSTORE_PATH")
+    signingConfigs {
+        if (!distributionKeystore.isNullOrBlank()) {
+            create("distribution") {
+                storeFile = file(distributionKeystore)
+                storePassword = System.getenv("SPIDER_KEYSTORE_PASSWORD") ?: error("Senha do keystore ausente")
+                keyAlias = System.getenv("SPIDER_KEY_ALIAS") ?: error("Alias de assinatura ausente")
+                keyPassword = System.getenv("SPIDER_KEY_PASSWORD") ?: error("Senha da chave ausente")
+            }
+        }
+    }
     buildTypes {
         release {
-            // App de uso próprio: assina com a chave de debug para instalar direto via adb.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (distributionKeystore.isNullOrBlank()) signingConfigs.getByName("debug") else signingConfigs.getByName("distribution")
             isMinifyEnabled = false
         }
     }

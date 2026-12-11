@@ -59,3 +59,11 @@ No app, **Configurar**: URL e chave da API de configuração, URL do site e chav
 ## Conexão de Spiders
 
 No Manager web, cadastre uma Spider em **Spiders** e copie a chave exibida. No app Android, informe-a em **Configurar Spider**. O app busca as configurações ao abrir, antes de executar e a cada cinco minutos em execução; Spider desativada, chave inválida ou falha de conexão impedem o processamento. Configure as credenciais e opções de lojas e fontes no backoffice antes de executar.
+
+## Distribuição Android
+
+O workflow `.github/workflows/distribute-android.yml` compila e assina o APK a cada push na `main` e o distribui pelo Firebase App Distribution ao grupo `spider`. Ele também pode ser executado manualmente no Actions. O código de versão cresce com o número da execução.
+
+A distribuição usa a chave exclusiva em `~/.android/descontobom-spider-release.jks`; a senha foi salva no Chaves do macOS como `descontobom-spider-release-signing`. Guarde um backup seguro da chave e da senha: versões assinadas com outra chave não atualizam as instalações existentes. A primeira instalação da versão distribuída substitui a versão de desenvolvimento somente após desinstalá-la, e a Spider precisará ser configurada novamente.
+
+Configure no GitHub Actions os secrets `SPIDER_KEYSTORE_BASE64`, `SPIDER_KEYSTORE_PASSWORD`, `SPIDER_KEY_ALIAS`, `SPIDER_KEY_PASSWORD` e `SPIDER_FIREBASE_SERVICE_ACCOUNT`; a conta de serviço precisa ter permissão para distribuir versões no projeto Firebase. Nunca versione os valores nem o keystore.
