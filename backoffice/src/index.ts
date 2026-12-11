@@ -1,3 +1,4 @@
+import { logStreamScript } from './log-stream';
 import { ingest, logsPage, cleanLogs } from './logs';
 import { spiders, spiderApi } from './spiders';
 import { settings } from './settings';
@@ -45,6 +46,7 @@ export default { async fetch(request: Request, env: Env): Promise<Response> {
   if (url.pathname === '/loja') return await storeSettings(request,env,headers);
   if (url.pathname === '/enderecos') return await manageSource(request,env);
   if (url.pathname === '/ui.js' && request.method === 'GET') return new Response(uiScript, {headers:{'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  if (url.pathname === '/logs-stream.js' && request.method === 'GET') return new Response(logStreamScript, {headers:{'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
   if (url.pathname === '/editor.js' && request.method === 'GET') return new Response(editorScript, {headers:{'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
   if (url.pathname === '/imagem/upload') return await uploadImage(request,env);
   if (url.pathname === '/publicacoes' || url.pathname.startsWith('/publicacoes/')) return await publications(request,env,headers);
