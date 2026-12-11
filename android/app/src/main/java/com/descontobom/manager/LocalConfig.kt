@@ -98,7 +98,7 @@ data class LocalConfig(val sources: List<SourceEntry> = emptyList(), val stores:
         fun load(ctx: Context): LocalConfig {
             val raw = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString("config", null)
             val saved = raw?.let { runCatching { json.decodeFromString<LocalConfig>(it) }.getOrNull() }
-            return if (saved == null) defaults() else merge(saved, defaults())
+            return if (SpiderClient.key(ctx).isNotBlank()) saved ?: LocalConfig() else if (saved == null) defaults() else merge(saved, defaults())
         }
 
         fun save(ctx: Context, config: LocalConfig) {

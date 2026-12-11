@@ -55,3 +55,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 No app, as abas **Crawlers**, **Manual** e **Publicações** separam a execução automática, a publicação por link e a gestão das ofertas. Em **Publicações** é possível buscar e paginar ofertas, editar nome e preços e desativar uma publicação após confirmação. A desativação mantém o histórico no banco e retira a oferta do catálogo ativo; o cache público pode levar até cinco minutos para expirar. Uma nova publicação posterior do mesmo produto pode aparecer novamente. A gestão requer as rotas protegidas `/api/manage/promotions` do site.
 
 No app, **Configurar**: URL e chave da API de configuração, URL do site e chave `x-api-key` do site. Sem a API de configuração, o app usa os padrões de `Defaults.kt`.
+
+## Conexão de Spiders
+
+No Manager web, cadastre uma Spider em **Spiders** e copie a chave exibida uma única vez. No app Android, informe-a em **Configurar Spider**. O app busca as configurações ao abrir, antes de executar e a cada cinco minutos em execução; Spider desativada, chave inválida ou falha de conexão impedem o processamento. Configure as credenciais e opções de lojas e fontes no backoffice antes de executar.

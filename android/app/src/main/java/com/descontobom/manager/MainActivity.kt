@@ -94,6 +94,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.delay
 
 
 class MainActivity : ComponentActivity() {
@@ -118,6 +122,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    if (SpiderClient.key(this@MainActivity).isNotBlank()) {
+                        val result = SpiderClient.sync(this@MainActivity)
+                        result.onFailure { PipelineState.log("Spider: ${it.message}") }
+                    }
+                    delay(5 * 60 * 1000L)
+                }
+            }
+        }
         setContent {
             ManagerTheme {
                 if (!accessibilityOk && !accessibilityAsked) AlertDialog(

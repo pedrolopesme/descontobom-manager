@@ -113,3 +113,4 @@ INSERT OR IGNORE INTO source_urls(source,url,enabled) VALUES('divulgadorintelige
 CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS store_options (domain TEXT PRIMARY KEY REFERENCES stores(domain), max_products INTEGER NOT NULL DEFAULT 0, window_minutes INTEGER NOT NULL DEFAULT 60, vision_mode INTEGER CHECK(vision_mode IN (0,1) OR vision_mode IS NULL));
 CREATE TABLE IF NOT EXISTS custom_source_urls (source TEXT NOT NULL, url TEXT NOT NULL, PRIMARY KEY(source,url), FOREIGN KEY(source,url) REFERENCES source_urls(source,url));
+CREATE TABLE IF NOT EXISTS spiders (id TEXT PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)), created_at TEXT NOT NULL, last_seen TEXT);

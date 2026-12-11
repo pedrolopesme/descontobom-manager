@@ -1,6 +1,6 @@
 # Backoffice do DescontoBom Manager
 
-Worker com interface web protegida por autenticação HTTP Basic e D1 próprio. Gerencia o estado das lojas, das fontes e dos endereços de cada fonte. O Android continua usando sua configuração local: a integração com o backoffice será feita posteriormente. Os padrões iniciais vêm do código do Android, não das escolhas eventualmente salvas no aparelho.
+Worker com interface web protegida por autenticação HTTP Basic e D1 próprio. Gerencia o estado das lojas, das fontes e dos endereços de cada fonte. O Android sincroniza sua configuração com o backoffice usando uma chave de Spider. Os padrões iniciais vêm do código do Android, não das escolhas eventualmente salvas no aparelho.
 
 O banco de produção `descontobom-manager-backoffice` é inicializado por `schema.sql`. O script é idempotente: acrescenta padrões ausentes sem sobrescrever as escolhas salvas. A rota personalizada é `manager.descontobom.com`.
 
@@ -26,4 +26,10 @@ O editor de publicações mostra a descrição formatada e a prévia da imagem. 
 
 A tela **Configurações do app** gerencia valores correspondentes a `AppSettings`: conexão com o site, Firebase Storage, OpenRouter, Vision Crawler, tempos e editor de IA. As credenciais são cifradas com AES-GCM antes de serem gravadas no D1 e não são exibidas após o salvamento. A chave de criptografia é a secret `SETTINGS_ENCRYPTION_KEY` (32 bytes em base64), disponibilizada ao Worker pelo workflow. Ela deve ser mantida estável; substituí-la impede recuperar as credenciais antigas.
 
-Na área **Lojas** é possível configurar limite, janela e modo Vision de cada loja. Em **Fontes de ofertas**, é possível ativar/desativar endereços em lote e adicionar/remover endereços personalizados. Os padrões e intervalos acompanham o aplicativo. Estes dados são independentes das escolhas já feitas nos aparelhos: ainda não há sincronização com Android nem endpoint para distribuição das credenciais.
+Na área **Lojas** é possível configurar limite, janela e modo Vision de cada loja. Em **Fontes de ofertas**, é possível ativar/desativar endereços em lote e adicionar/remover endereços personalizados. Os padrões e intervalos acompanham o aplicativo. Os dados são sincronizados para as Spiders autenticadas; escolhas antigas dos aparelhos não são importadas automaticamente.
+
+## Spiders
+
+Cadastre uma Spider em **Spiders**, escolha se ela está ativa e copie a chave UUID gerada: ela é exibida uma única vez e apenas seu hash é armazenado. O app Android usa a chave no cabeçalho `x-api-key` de `GET /api/spider/config`; a rota devolve configurações, lojas e fontes somente para Spiders ativas. A resposta não é armazenada em cache. Desativar uma Spider impede novas sincronizações e encerra uma execução Android na próxima verificação periódica.
+
+O Android sincroniza na abertura, antes de uma execução e a cada cinco minutos enquanto o app ou o serviço estiver ativo. Se a validação falhar ou o Manager estiver indisponível, a execução não começa ou é interrompida. Os ajustes e credenciais usados pelo app são definidos no Manager; a chave da Spider é configurada no aparelho. Alterações nas listas de lojas e fontes são aplicadas na próxima execução.

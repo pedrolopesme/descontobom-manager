@@ -55,7 +55,7 @@ data class AppSettings(
                 p.getString("configApiUrl", "") ?: "",
                 p.getString("configApiKey", "") ?: "",
                 p.getString("siteUrl", "https://descontobom.com") ?: "",
-                (p.getString("siteApiKey", "") ?: "").ifBlank { embeddedSiteKey(ctx) },
+                p.getString("siteApiKey", "") ?: "",
                 p.getString("firebaseKey", "") ?: "",
                 p.getString("firebaseBucket", "amadeus-632a3.appspot.com") ?: "",
                 p.getString("visionApiKey", "") ?: "",

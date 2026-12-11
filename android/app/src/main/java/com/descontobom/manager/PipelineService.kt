@@ -16,6 +16,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.update
 
 /** Mantém o pipeline vivo com a tela apagada (serviço em primeiro plano + wake lock). */
 class PipelineService : Service() {
@@ -39,10 +42,32 @@ class PipelineService : Service() {
 
         job = scope.launch {
             try {
-                Pipeline(applicationContext).run(
-                    singleUrl = intent?.getStringExtra(EXTRA_URL)?.takeIf { it.isNotBlank() },
-                    limit = intent?.getIntExtra(EXTRA_LIMIT, 0)?.takeIf { it > 0 },
-                )
+                val authorization = SpiderClient.sync(applicationContext)
+                if (authorization.isFailure) {
+                    val message = authorization.exceptionOrNull()?.message ?: "Não foi possível autorizar a Spider."
+                    PipelineState.log("Spider: $message")
+                    PipelineState.state.update { it.copy(running = false, stage = message) }
+                } else coroutineScope {
+                    val pipeline = launch {
+                        Pipeline(applicationContext).run(
+                            singleUrl = intent?.getStringExtra(EXTRA_URL)?.takeIf { it.isNotBlank() },
+                            limit = intent?.getIntExtra(EXTRA_LIMIT, 0)?.takeIf { it > 0 },
+                        )
+                    }
+                    val monitor = launch {
+                        while (pipeline.isActive) {
+                            delay(5 * 60 * 1000L)
+                            val check = SpiderClient.sync(applicationContext)
+                            if (check.isFailure) {
+                                PipelineState.log("Spider: ${check.exceptionOrNull()?.message}; execução interrompida.")
+                                pipeline.cancel()
+                                break
+                            }
+                        }
+                    }
+                    pipeline.join()
+                    monitor.cancel()
+                }
             } finally {
                 wakeLock?.takeIf { it.isHeld }?.release()
                 stopForeground(STOP_FOREGROUND_REMOVE)

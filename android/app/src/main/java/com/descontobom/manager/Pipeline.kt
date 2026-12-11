@@ -121,9 +121,7 @@ class Pipeline(private val ctx: Context) {
     private fun stage(text: String) { PipelineState.state.update { it.copy(stage = text) }; PipelineState.log(text) }
 
     private suspend fun buildPublisher(app: AppSettings): Publisher {
-        val firebaseJson = app.firebaseKey.ifBlank {
-            try { ctx.assets.open("firebase-service-account.json").bufferedReader().use { it.readText() } } catch (e: Exception) { "" }
-        }
+        val firebaseJson = app.firebaseKey
         val storage = if (firebaseJson.isBlank()) null else try { ImageStorage(firebaseJson, app.firebaseBucket) }
             catch (e: Exception) { PipelineState.logError("credencial do Firebase inválida", e); null }
         val publisher = Publisher(app.siteUrl, app.siteApiKey, storage)
