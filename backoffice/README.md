@@ -24,7 +24,7 @@ O editor de publicações mostra a descrição formatada e a prévia da imagem. 
 
 ## Configurações do aplicativo
 
-A tela **Configurações do app** gerencia valores correspondentes a `AppSettings`: conexão com o site, Firebase Storage, OpenRouter, Vision Crawler, tempos e editor de IA. As credenciais são cifradas com AES-GCM antes de serem gravadas no D1 e não são exibidas após o salvamento. A chave de criptografia é a secret `SETTINGS_ENCRYPTION_KEY` (32 bytes em base64), disponibilizada ao Worker pelo workflow. Ela deve ser mantida estável; substituí-la impede recuperar as credenciais antigas.
+A tela **Spiders → Configurações do app** gerencia valores correspondentes a `AppSettings`: conexão com o site, Firebase Storage, OpenRouter, Vision Crawler, tempos e editor de IA. As credenciais são cifradas com AES-GCM antes de serem gravadas no D1 e não são exibidas após o salvamento. A chave de criptografia é a secret `SETTINGS_ENCRYPTION_KEY` (32 bytes em base64), disponibilizada ao Worker pelo workflow. Ela deve ser mantida estável; substituí-la impede recuperar as credenciais antigas.
 
 Na área **Lojas** é possível configurar limite, janela e modo Vision de cada loja. Em **Fontes de ofertas**, é possível ativar/desativar endereços em lote e adicionar/remover endereços personalizados. Os padrões e intervalos acompanham o aplicativo. Os dados são sincronizados para as Spiders autenticadas; escolhas antigas dos aparelhos não são importadas automaticamente.
 
