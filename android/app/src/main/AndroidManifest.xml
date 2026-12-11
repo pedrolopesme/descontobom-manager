@@ -13,7 +13,7 @@
     </queries>
 
     <application
-        android:label="Descontobom Manager"
+        android:label="DescontoBom Spider"
         android:icon="@mipmap/ic_manager"
         android:roundIcon="@mipmap/ic_manager"
         android:allowBackup="false"
@@ -39,7 +39,7 @@
         <service
             android:name=".ChromeControlService"
             android:exported="false"
-            android:label="Descontobom Manager (Chrome)"
+            android:label="DescontoBom Spider (Chrome)"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />

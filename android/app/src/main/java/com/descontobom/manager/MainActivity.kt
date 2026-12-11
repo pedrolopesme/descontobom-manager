@@ -140,10 +140,10 @@ class MainActivity : ComponentActivity() {
                     title = { Text("Ativar a acessibilidade") },
                     text = {
                         Text(
-                            "O Vision Crawler usa o serviço de acessibilidade do Descontobom Manager para abrir o Chrome, " +
+                            "O Vision Crawler usa o serviço de acessibilidade do DescontoBom Spider para abrir o Chrome, " +
                                 "tirar os prints e ler o código-fonte das lojas que bloqueiam a leitura automática.\n\n" +
-                                "Em Ajustes > Acessibilidade > Apps instalados, ligue o \"Descontobom Manager\". " +
-                                "Se o Android disser \"Configuração restrita\", abra Ajustes > Apps > Descontobom Manager, " +
+                                "Em Ajustes > Acessibilidade > Apps instalados, ligue o \"DescontoBom Spider\". " +
+                                "Se o Android disser \"Configuração restrita\", abra Ajustes > Apps > DescontoBom Spider, " +
                                 "toque nos três pontos e escolha \"Permitir configurações restritas\"."
                         )
                     },
@@ -253,7 +253,7 @@ private fun HomeScreen(
         topBar = {
             Column {
                 CenterAlignedTopAppBar(
-                    title = { Text("DescontoBom Manager", style = MaterialTheme.typography.titleLarge) },
+                    title = { Text("DescontoBom Spider", style = MaterialTheme.typography.titleLarge) },
                     actions = {
                         IconButton(onClick = onOpenSettings, enabled = !state.running) {
                             Icon(Icons.Filled.Settings, contentDescription = "Configurações")

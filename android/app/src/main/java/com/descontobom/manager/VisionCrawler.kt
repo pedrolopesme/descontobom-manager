@@ -163,7 +163,7 @@ main_image: retângulo da foto principal do PRODUTO: a foto grande da galeria, n
             val client = Http.client.newBuilder().readTimeout(cfg.visionTimings.aiTimeoutMs.toLong(), TimeUnit.MILLISECONDS).build()
             val req = Request.Builder().url(ENDPOINT)
                 .header("Authorization", "Bearer ${cfg.visionApiKey}")
-                .header("X-Title", "Descontobom Manager")
+                .header("X-Title", "DescontoBom Spider")
                 .post(body.toRequestBody("application/json".toMediaType())).build()
             val (code, text) = client.newCall(req).execute().use { it.code to it.body?.string().orEmpty() }
             val ms = System.currentTimeMillis() - t0

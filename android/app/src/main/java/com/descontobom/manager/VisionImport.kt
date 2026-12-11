@@ -26,7 +26,7 @@ object VisionImport {
 
     suspend fun fetch(ctx: Context, promo: Promotion): Product? {
         if (!ChromeCapture.enabled()) {
-            PipelineState.log("Vision: serviço de acessibilidade desligado (Ajustes do Android > Acessibilidade > Descontobom Manager)")
+            PipelineState.log("Vision: serviço de acessibilidade desligado (Ajustes do Android > Acessibilidade > DescontoBom Spider)")
             return null
         }
         val bot = botMeta(promo.url)

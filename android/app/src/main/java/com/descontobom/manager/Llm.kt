@@ -60,7 +60,7 @@ object Llm {
             val client = Http.client.newBuilder().readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
             val req = Request.Builder().url(ENDPOINT)
                 .header("Authorization", "Bearer $key")
-                .header("X-Title", "Descontobom Manager")
+                .header("X-Title", "DescontoBom Spider")
                 .post(body.toRequestBody("application/json".toMediaType())).build()
             val (code, text) = client.newCall(req).execute().use { it.code to it.body?.string().orEmpty() }
             if (code !in 200..299) return@withContext Result(null, "OpenRouter HTTP $code: ${text.take(160).replace("\n", " ")}")

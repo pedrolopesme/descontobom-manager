@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="accessibility_service_description">Permite ao Descontobom Manager abrir links no Chrome ou no Firefox, tirar print e ler o código-fonte da página aberta, para importar ofertas de lojas que bloqueiam leitura automática. Só atua nesses navegadores, quando você pede.</string>
+    <string name="accessibility_service_description">Permite ao DescontoBom Spider abrir links no Chrome ou no Firefox, tirar print e ler o código-fonte da página aberta, para importar ofertas de lojas que bloqueiam leitura automática. Só atua nesses navegadores, quando você pede.</string>
 </resources>

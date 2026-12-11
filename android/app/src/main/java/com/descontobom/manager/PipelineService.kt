@@ -91,7 +91,7 @@ class PipelineService : Service() {
     private fun notification(text: String): Notification =
         NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Descontobom Manager")
+            .setContentTitle("DescontoBom Spider")
             .setContentText(text)
             .setOngoing(true)
             .build()
