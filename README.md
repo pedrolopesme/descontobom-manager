@@ -58,4 +58,4 @@ No app, **Configurar**: URL e chave da API de configuração, URL do site e chav
 
 ## Conexão de Spiders
 
-No Manager web, cadastre uma Spider em **Spiders** e copie a chave exibida uma única vez. No app Android, informe-a em **Configurar Spider**. O app busca as configurações ao abrir, antes de executar e a cada cinco minutos em execução; Spider desativada, chave inválida ou falha de conexão impedem o processamento. Configure as credenciais e opções de lojas e fontes no backoffice antes de executar.
+No Manager web, cadastre uma Spider em **Spiders** e copie a chave exibida. No app Android, informe-a em **Configurar Spider**. O app busca as configurações ao abrir, antes de executar e a cada cinco minutos em execução; Spider desativada, chave inválida ou falha de conexão impedem o processamento. Configure as credenciais e opções de lojas e fontes no backoffice antes de executar.

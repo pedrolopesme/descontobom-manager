@@ -30,6 +30,6 @@ Na área **Lojas** é possível configurar limite, janela e modo Vision de cada 
 
 ## Spiders
 
-Cadastre uma Spider em **Spiders**, escolha se ela está ativa e copie a chave UUID gerada: ela é exibida uma única vez e apenas seu hash é armazenado. O app Android usa a chave no cabeçalho `x-api-key` de `GET /api/spider/config`; a rota devolve configurações, lojas e fontes somente para Spiders ativas. A resposta não é armazenada em cache. Desativar uma Spider impede novas sincronizações e encerra uma execução Android na próxima verificação periódica.
+Cadastre uma Spider em **Spiders**, escolha se ela está ativa e copie a chave UUID gerada. Ela fica armazenada criptografada e pode ser consultada novamente por usuários autenticados. Spiders antigas podem ter a chave original associada após verificação. O app Android usa a chave no cabeçalho `x-api-key` de `GET /api/spider/config`; a rota devolve configurações, lojas e fontes somente para Spiders ativas. A resposta não é armazenada em cache. Desativar uma Spider impede novas sincronizações e encerra uma execução Android na próxima verificação periódica.
 
 O Android sincroniza na abertura, antes de uma execução e a cada cinco minutos enquanto o app ou o serviço estiver ativo. Se a validação falhar ou o Manager estiver indisponível, a execução não começa ou é interrompida. Os ajustes e credenciais usados pelo app são definidos no Manager; a chave da Spider é configurada no aparelho. Alterações nas listas de lojas e fontes são aplicadas na próxima execução.
