@@ -47,3 +47,5 @@ Em **Spiders**, os botões **Iniciar crawlers** e **Parar crawlers** enviam um c
 O Android consulta a cada 15 segundos enquanto a tela estiver aberta ou o serviço de coleta estiver em execução. Uma Spider parada com o app fechado não recebe o comando até o app ser aberto; o Android pode impedir a execução em segundo plano. O botão local continua disponível. A API permite acrescentar regras de execução futuramente.
 
 A lista de Spiders mostra **Rodando**, **Parada** ou **Desconectada** e atualiza o indicador a cada 15 segundos. O estado é considerado desconectado após um minuto sem relato do aplicativo; Spiders sem o aplicativo atualizado também aparecem como desconectadas. Spiders com acesso desativado são identificadas separadamente.
+
+A página da chave exibe um QR Code gerado no próprio Manager. No Android, abra **Configurar Spider → Ler QR Code**, aponte a câmera e confirme em **Salvar e conectar**. Também é possível digitar a chave.
