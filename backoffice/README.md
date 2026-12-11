@@ -36,6 +36,6 @@ O Android sincroniza na abertura, antes de uma execução e a cada cinco minutos
 
 ## Logs das Spiders
 
-Cada Spider ativa pode enviar lotes autenticados com sua chave em `POST /api/spider/logs`. Os registros ficam no D1 separado `descontobom-spider-logs` e são consultados pelo botão **Logs** em cada Spider. Um agendamento diário remove eventos recebidos há mais de 90 dias. A consulta oculta eventos fora desse período mesmo antes da limpeza diária. URLs têm parâmetros removidos e credenciais comuns são mascaradas.
+Cada Spider ativa pode enviar lotes autenticados com sua chave em `POST /api/spider/logs`. Os registros ficam no D1 separado `descontobom-spider-logs` e são consultados na área **Logs**, com filtros por Spider e pelo intervalo da data de recebimento em UTC. Um agendamento diário remove eventos recebidos há mais de 90 dias. A consulta oculta eventos fora desse período mesmo antes da limpeza diária. URLs têm parâmetros removidos e credenciais comuns são mascaradas.
 
 O Android envia os registros de forma assíncrona, em lotes, com fila limitada em memória e tentativas após falhas temporárias. Logs podem ser perdidos se o aplicativo for encerrado ou se a fila atingir seu limite; falhas no envio não param o crawler. A exclusão de uma Spider revoga o acesso; seus registros permanecem no D1 até expirarem.

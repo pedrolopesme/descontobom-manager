@@ -38,7 +38,7 @@ export default { async fetch(request: Request, env: Env): Promise<Response> {
  const url=new URL(request.url);
  try {
   if (url.pathname === '/spiders' || url.pathname === '/spiders/toggle' || url.pathname === '/spiders/key' || url.pathname === '/spiders/delete') return await spiders(request,env,headers);
-  if (url.pathname === '/spiders/logs') return await logsPage(request,env,headers);
+  if (url.pathname === '/logs' || url.pathname === '/spiders/logs') return await logsPage(request,env,headers);
   if (url.pathname === '/configuracoes') return await settings(request,env,headers);
   if (url.pathname === '/loja') return await storeSettings(request,env,headers);
   if (url.pathname === '/enderecos') return await manageSource(request,env);
