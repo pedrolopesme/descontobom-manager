@@ -49,3 +49,15 @@ O Android consulta a cada 15 segundos enquanto a tela estiver aberta ou o servi�
 A lista de Spiders mostra **Rodando**, **Parada** ou **Desconectada** e atualiza o indicador a cada 15 segundos. O estado é considerado desconectado após um minuto sem relato do aplicativo; Spiders sem o aplicativo atualizado também aparecem como desconectadas. Spiders com acesso desativado são identificadas separadamente.
 
 A página da chave exibe um QR Code gerado no próprio Manager. No Android, abra **Configurar Spider → Ler QR Code**, aponte a câmera e confirme em **Salvar e conectar**. Também é possível digitar a chave.
+
+## Canais e agendamento de envios
+
+A seção **Canais** (`/canais`) substitui o antigo publicador em Go. Cada canal tem um tipo (hoje só Telegram), um destino (`@canal` ou ID do chat) e uma credencial (token do bot), cifrada com AES-GCM como as demais credenciais e nunca exibida depois de salva. O bot precisa ser administrador do canal.
+
+Cada canal tem **agendamentos recorrentes**: dias da semana, horários (HH:MM, fuso de Brasília) e quantas ofertas enviar por horário. A tela do canal mostra uma agenda semanal. Cada agendamento escolhe a oferta **mais recente** ou **filtra** por categorias, tags, lojas, faixa de preço, desconto mínimo e ordem (mais recentes, maior desconto, menor preço). A idade máxima da oferta (padrão 48 h) evita enviar ofertas antigas quando não há novidades.
+
+Um cron a cada minuto (`* * * * *`, no mesmo Worker) lê os agendamentos ativos e dispara os horários vencidos. `schedule_runs` garante um único disparo por horário, mesmo se o cron atrasar (tolerância de 10 minutos) ou rodar duas vezes. Uma oferta já enviada a um canal, ou que falhou duas vezes, não é escolhida de novo. O histórico (`send_log`, 90 dias) aparece na tela do canal. A mensagem segue o modelo do publicador antigo (foto da oferta, legenda e botão “Pegar Oferta”), sem o overlay de logo; se a imagem for recusada, o texto é enviado sozinho. As ofertas vêm do D1 do catálogo.
+
+Para acrescentar outro canal (WhatsApp, por exemplo), implemente `ChannelAdapter` em `src/adapters.ts` e registre em `adapters`; agendamento, filtros e histórico não mudam.
+
+Um horário só dispara se o cron rodar até 10 minutos depois dele no mesmo dia; horários perto da meia-noite não atravessam o dia.

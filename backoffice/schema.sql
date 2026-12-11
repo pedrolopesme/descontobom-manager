@@ -119,3 +119,13 @@ CREATE TABLE IF NOT EXISTS spider_keys (spider_id TEXT PRIMARY KEY REFERENCES sp
 
 -- Comandos persistentes e último estado informado pelo aplicativo.
 CREATE TABLE IF NOT EXISTS spider_control (spider_id TEXT PRIMARY KEY REFERENCES spiders(id), command_id TEXT, command TEXT CHECK(command IN ('start','stop') OR command IS NULL), reported_state TEXT, reported_at TEXT);
+
+-- Canais de envio de ofertas (hoje só Telegram; o campo kind permite acrescentar WhatsApp etc. sem migração).
+CREATE TABLE IF NOT EXISTS channels (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, name TEXT NOT NULL, target TEXT NOT NULL, credential TEXT, enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)), created_at TEXT NOT NULL);
+-- Agendamento recorrente: dias da semana (0=domingo) e horários HH:MM no fuso America/Sao_Paulo. filters é JSON.
+CREATE TABLE IF NOT EXISTS send_schedules (id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE, name TEXT NOT NULL, days TEXT NOT NULL, times TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'latest' CHECK(mode IN ('latest','filtered')), filters TEXT NOT NULL DEFAULT '{}', item_count INTEGER NOT NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)), created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_send_schedules_channel ON send_schedules(channel_id);
+-- Garante que cada horário dispare uma única vez, mesmo se o cron atrasar ou rodar duas vezes.
+CREATE TABLE IF NOT EXISTS schedule_runs (schedule_id INTEGER NOT NULL, slot TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(schedule_id, slot));
+CREATE TABLE IF NOT EXISTS send_log (id INTEGER PRIMARY KEY AUTOINCREMENT, schedule_id INTEGER, channel_id INTEGER NOT NULL, product_id TEXT, slug TEXT, name TEXT, status TEXT NOT NULL, detail TEXT, sent_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_send_log_channel ON send_log(channel_id, id DESC);

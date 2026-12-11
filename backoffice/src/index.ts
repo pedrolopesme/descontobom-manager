@@ -9,6 +9,8 @@ import { uiScript } from './ui';
 import { uploadImage } from './upload';
 import { publications } from './publications';
 import { publicationsDashboard } from './dashboard';
+import { channels, channelsScript } from './channels';
+import { dispatch, cleanSendData } from './dispatch';
 interface Env { LOGS_DB: D1Database; CATALOG_DB: D1Database; DB: D1Database; FIREBASE_SERVICE_ACCOUNT?: string; SETTINGS_ENCRYPTION_KEY?: string; BASIC_USER: string; BASIC_PASSWORD: string }
 type Store = { domain: string; name: string; enabled: number };
 type Source = { name: string; enabled: number };
@@ -50,6 +52,8 @@ export default { async fetch(request: Request, env: Env): Promise<Response> {
   if (url.pathname === '/ui.js' && request.method === 'GET') return new Response(uiScript, {headers:{'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
   if (url.pathname === '/logs-stream.js' && request.method === 'GET') return new Response(logStreamScript, {headers:{'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
   if (url.pathname === '/editor.js' && request.method === 'GET') return new Response(editorScript, {headers:{'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  if (url.pathname === '/canais.js' && request.method === 'GET') return new Response(channelsScript, {headers:{'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  if (url.pathname === '/canais' || url.pathname.startsWith('/canais/')) return await channels(request,env,headers);
   if (url.pathname === '/imagem/upload') return await uploadImage(request,env);
   if (url.pathname === '/publicacoes' || url.pathname.startsWith('/publicacoes/')) return await publications(request,env,headers);
   if (url.pathname === '/lojas/toggle-all' && request.method === 'POST') {
@@ -77,4 +81,4 @@ export default { async fetch(request: Request, env: Env): Promise<Response> {
   const dashboard = url.pathname==='/' ? await publicationsDashboard(env).catch(e=>{ console.error('Dashboard failed',e); return '<section class="panel"><h2>Ofertas publicadas por loja</h2><p class="sub">Não foi possível carregar os dados agora. Atualize a página em instantes.</p></section>'; }) : '';
   return new Response(page(stores.results,sources.results,urls.results,url.pathname==='/lojas'?'stores':url.pathname==='/fontes'?'sources':'config',url.searchParams.get('source')||'',dashboard),{headers});
  } catch(e) { console.error(e); return new Response('Erro interno',{status:500,headers:{'Cache-Control':'no-store'}}); }
-}, async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) { ctx.waitUntil(cleanLogs(env)); } } satisfies ExportedHandler<Env>;
+}, async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) { if (event.cron === '* * * * *') ctx.waitUntil(dispatch(env).catch(e=>console.error('Dispatch failed',e))); else ctx.waitUntil(Promise.all([cleanLogs(env),cleanSendData(env)])); } } satisfies ExportedHandler<Env>;
