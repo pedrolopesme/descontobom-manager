@@ -21,3 +21,9 @@ Nunca versione `.dev.vars` ou credenciais. Antes de utilizar em produção confi
 A seção **Publicações** usa o D1 do catálogo do site para buscar e paginar as ofertas ativas, editar nome, preços, imagem, link, descrição e metadados SEO e desativá-las mediante confirmação. A desativação mantém o histórico da publicação e remove sua entrada do catálogo ativo; uma publicação posterior do produto pode voltar a aparecer. Alterações podem demorar até cinco minutos para aparecer por causa do cache do site. O banco do catálogo é separado do banco de configurações do Manager.
 
 O editor de publicações mostra a descrição formatada e a prévia da imagem. Para habilitar o envio ao Firebase, cadastre o JSON da conta de serviço na secret `FIREBASE_SERVICE_ACCOUNT` do repositório. A credencial é aplicada como secret do Worker pelo workflow e nunca é enviada ao navegador.
+
+## Configurações do aplicativo
+
+A tela **Configurações do app** gerencia valores correspondentes a `AppSettings`: conexão com o site e API opcional, Firebase Storage, OpenRouter, Vision Crawler, tempos e editor de IA. As credenciais são cifradas com AES-GCM antes de serem gravadas no D1 e não são exibidas após o salvamento. A chave de criptografia é a secret `SETTINGS_ENCRYPTION_KEY` (32 bytes em base64), disponibilizada ao Worker pelo workflow. Ela deve ser mantida estável; substituí-la impede recuperar as credenciais antigas.
+
+Na visão geral é possível configurar limite, janela e modo Vision de cada loja, ativar/desativar endereços em lote e adicionar/remover endereços personalizados. Os padrões e intervalos acompanham o aplicativo. Estes dados são independentes das escolhas já feitas nos aparelhos: ainda não há sincronização com Android nem endpoint para distribuição das credenciais.

@@ -108,3 +108,8 @@ INSERT OR IGNORE INTO source_urls(source,url,enabled) VALUES('divulgadorintelige
 INSERT OR IGNORE INTO source_urls(source,url,enabled) VALUES('divulgadorinteligente','https://api.divulgadorinteligente.com/api/products?sitename=acheiofertasonline&start=1&limit=20',0);
 INSERT OR IGNORE INTO source_urls(source,url,enabled) VALUES('divulgadorinteligente','https://api.divulgadorinteligente.com/api/products?sitename=hojetempromocao&start=1&limit=20',0);
 INSERT OR IGNORE INTO source_urls(source,url,enabled) VALUES('divulgadorinteligente','https://api.divulgadorinteligente.com/api/products?sitename=promosdehojebr&start=1&limit=20',1);
+
+-- Configurações do Android no backoffice. Segredos são criptografados no Worker.
+CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS store_options (domain TEXT PRIMARY KEY REFERENCES stores(domain), max_products INTEGER NOT NULL DEFAULT 0, window_minutes INTEGER NOT NULL DEFAULT 60, vision_mode INTEGER CHECK(vision_mode IN (0,1) OR vision_mode IS NULL));
+CREATE TABLE IF NOT EXISTS custom_source_urls (source TEXT NOT NULL, url TEXT NOT NULL, PRIMARY KEY(source,url), FOREIGN KEY(source,url) REFERENCES source_urls(source,url));

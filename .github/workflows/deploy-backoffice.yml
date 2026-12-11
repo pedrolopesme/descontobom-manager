@@ -52,3 +52,11 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: d2654747b2576ae31daac98b57328a90
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - name: Configure settings encryption
+        run: |
+          test -n "$SETTINGS_ENCRYPTION_KEY"
+          printf '%s' "$SETTINGS_ENCRYPTION_KEY" | npx wrangler secret put SETTINGS_ENCRYPTION_KEY
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: d2654747b2576ae31daac98b57328a90
+          SETTINGS_ENCRYPTION_KEY: ${{ secrets.SETTINGS_ENCRYPTION_KEY }}
