@@ -19,6 +19,31 @@ export const editorScript = String.raw`(() => {
   const form=tabs.closest('form');form.addEventListener('invalid',e=>{const panel=e.target.closest('[role="tabpanel"]');if(panel){const button=buttons.find(b=>b.getAttribute('aria-controls')===panel.id);if(button)select(button)}},true);
   select(buttons[0]);tabs.hidden=false;
  }
+ const reclassify=document.querySelector('#reclassify-offer'), reclassifyStatus=document.querySelector('#reclassify-status');
+ if(reclassify && reclassifyStatus){
+  const form=reclassify.closest('form'), clean=s=>s.normalize('NFD').replace(/\p{M}+/gu,'').toLowerCase().trim().replace(/\s+/g,'-').replace(/[^a-z0-9-]+/g,'');
+  const snapshot=()=>JSON.stringify({categories:Array.from(form.querySelectorAll('input[name=category]')).map(x=>[x.value,x.checked]),removed:Array.from(form.querySelectorAll('input[name=remove_tag]')).map(x=>[x.value,x.checked]),added:form.querySelector('#new-tags').value});
+  reclassify.addEventListener('click',async()=>{
+   const before=snapshot();reclassify.disabled=true;reclassifyStatus.textContent='Consultando a IA…';
+   try{
+    const response=await fetch('/publicacoes/'+encodeURIComponent(reclassify.dataset.id)+'/reclassificar',{method:'POST',headers:{'Accept':'application/json'}});
+    const result=await response.json();if(!response.ok)throw Error(result.error||'Não foi possível reclassificar.');
+    if(snapshot()!==before)throw Error('Você alterou categorias ou tags durante a consulta. Suas edições foram mantidas; tente novamente.');
+    const categoryInputs=Array.from(form.querySelectorAll('input[name=category]'));
+    if(result.categories!==null&&(!Array.isArray(result.categories)||!result.categories.every(id=>categoryInputs.some(c=>c.value===String(id)))))throw Error('A lista de categorias mudou. Atualize a página e tente novamente.');
+    if(result.tags!==null&&!Array.isArray(result.tags))throw Error('A IA retornou tags inválidas.');
+    const tagInput=form.querySelector('#new-tags'),existing=Array.from(form.querySelectorAll('input[name=remove_tag]'));
+    const currentNames=new Set(existing.filter(x=>!x.checked).map(x=>clean(x.parentElement.textContent))),added=tagInput.value.split(',').map(x=>x.trim()).filter(Boolean);
+    added.forEach(x=>currentNames.add(clean(x)));
+    for(const raw of result.tags||[]){if(typeof raw!=='string')continue;const name=raw.replace(/,/g,' ').trim(),key=clean(name);if(!key||currentNames.has(key))continue;added.push(name);currentNames.add(key)}
+    const addedValue=added.join(', ');if(added.length>30||addedValue.length>2500)throw Error('As sugestões excedem o limite de tags. Revise as tags antes de tentar novamente.');
+    if(result.categories!==null){const selected=new Set(result.categories.map(String));categoryInputs.forEach(x=>x.checked=selected.has(x.value))}
+    if(result.tags!==null)tagInput.value=addedValue;
+    form.dispatchEvent(new Event('input',{bubbles:true}));
+    reclassifyStatus.textContent=(result.categories!==null&&result.categories.length===0?'A IA não encontrou categorias confiáveis. ':'')+'Sugestões prontas. Revise e clique em Salvar alterações.';
+   }catch(e){reclassifyStatus.textContent=e.message||'Não foi possível reclassificar.'}finally{reclassify.disabled=false}
+  });
+ }
  const partner=document.querySelector('#partner-url'), partnerLink=document.querySelector('#partner-link');
  if(partner && partnerLink){partner.addEventListener('input',()=>{try{const u=new URL(partner.value.trim());if(!['http:','https:'].includes(u.protocol))throw Error();partnerLink.href=u.href;partnerLink.removeAttribute('aria-disabled')}catch{partnerLink.removeAttribute('href');partnerLink.setAttribute('aria-disabled','true')}})}
  const input=document.querySelector('#picture-url'), preview=document.querySelector('#picture-preview'), empty=document.querySelector('#picture-empty'), file=document.querySelector('#picture-file'), upload=document.querySelector('#picture-upload'), message=document.querySelector('#picture-message');

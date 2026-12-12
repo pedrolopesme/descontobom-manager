@@ -7,7 +7,8 @@
     "db:init:local": "wrangler d1 execute descontobom-manager --local --file=schema.sql",
     "db:init": "wrangler d1 execute descontobom-manager --remote --file=schema.sql",
     "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261201.1",

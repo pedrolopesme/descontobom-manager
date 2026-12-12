@@ -24,6 +24,7 @@ jobs:
           cache-dependency-path: backoffice/package-lock.json
       - run: npm ci
       - run: npm run typecheck
+      - run: npm test
       - name: Apply catalog migrations
         run: npx wrangler d1 migrations apply descontobom-catalogo-mongo-2025 --remote --force
         env:
