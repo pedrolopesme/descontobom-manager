@@ -129,3 +129,9 @@ CREATE INDEX IF NOT EXISTS idx_send_schedules_channel ON send_schedules(channel_
 CREATE TABLE IF NOT EXISTS schedule_runs (schedule_id INTEGER NOT NULL, slot TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(schedule_id, slot));
 CREATE TABLE IF NOT EXISTS send_log (id INTEGER PRIMARY KEY AUTOINCREMENT, schedule_id INTEGER, channel_id INTEGER NOT NULL, product_id TEXT, slug TEXT, name TEXT, status TEXT NOT NULL, detail TEXT, sent_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_send_log_channel ON send_log(channel_id, id DESC);
+-- Exclusões feitas no painel: impedem que os padrões iniciais acima voltem a cada deploy.
+CREATE TABLE IF NOT EXISTS deleted_source_urls (source TEXT NOT NULL, url TEXT NOT NULL, PRIMARY KEY(source,url));
+CREATE TABLE IF NOT EXISTS deleted_sources (name TEXT PRIMARY KEY);
+DELETE FROM custom_source_urls WHERE EXISTS (SELECT 1 FROM deleted_source_urls d WHERE d.source=custom_source_urls.source AND d.url=custom_source_urls.url) OR source IN (SELECT name FROM deleted_sources);
+DELETE FROM source_urls WHERE EXISTS (SELECT 1 FROM deleted_source_urls d WHERE d.source=source_urls.source AND d.url=source_urls.url) OR source IN (SELECT name FROM deleted_sources);
+DELETE FROM sources WHERE name IN (SELECT name FROM deleted_sources);

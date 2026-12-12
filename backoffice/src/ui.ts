@@ -108,4 +108,8 @@ export const uiScript = String.raw`(() => {
  const ok = $('.success');
  if (ok) setTimeout(() => ok.classList.add('fade'), 4000);
  if (/[?&]salvo=1/.test(location.search)) { const u = new URL(location.href); u.searchParams.delete('salvo'); history.replaceState(null, '', u); }
+document.addEventListener('submit', e => {
+  const f = e.target, msg = f && f.getAttribute && f.getAttribute('data-confirm-msg');
+  if (msg && !window.confirm(msg)) e.preventDefault();
+}, true);
 })();`;
