@@ -20,6 +20,10 @@ const STYLE = `<style>
 .src-danger{border-color:#f1d2d2}.src-danger h2{color:#a42727}
 .list-filter{display:block;width:100%;max-width:380px;margin:4px 0 10px;padding:10px;border:1px solid #dcd6e3;border-radius:8px;font:inherit}
 .back{display:inline-block;margin-bottom:14px}
+.src-bulkbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:6px 0 12px}.src-bulkbar label{display:flex;gap:8px;align-items:center;font-size:13px;font-weight:600;cursor:pointer}
+.pick{display:flex;gap:12px;align-items:center;flex:1;min-width:0;cursor:pointer}input[type=checkbox]{width:17px;height:17px;accent-color:#7732e3;flex:none;cursor:pointer}
+.src-add textarea{flex:1;min-width:0;padding:10px;border:1px solid #dcd6e3;border-radius:8px;font:inherit;resize:vertical;min-height:84px}.src-add{align-items:flex-start;flex-wrap:wrap}.src-add button{align-self:flex-start}
+.src-flash{border-radius:10px;padding:12px 15px;margin-bottom:20px;font-size:13px;background:#e9f7ee;border:1px solid #c6e8d1;color:#1f6b3a}.src-flash.warn{background:#fff6e5;border-color:#f3dfb2;color:#8a5a00}
 @media(max-width:700px){.src-stats{grid-template-columns:1fr}}
 </style>`;
 
@@ -37,15 +41,23 @@ function listPage(sources: Source[]) {
   return shell('Fontes', `<div class="page-heading"><div><div class="page-kicker">Gerenciamento</div><h1>Fontes de ofertas</h1><p>Escolha quais fontes estão ativas e abra uma para gerenciar seus endereços.</p></div></div><div class="notice">As Spiders conectadas recebem estas configurações ao sincronizar com o Manager.</div><section class="panel src-section"><h2>Fontes</h2><p class="sub">${active} de ${sources.length} ativas.</p>${rows || '<div class="empty-state"><strong>Nenhuma fonte cadastrada.</strong></div>'}</section>`);
 }
 
-function detailPage(s: Source, addresses: Address[]) {
+function flash(r: string) {
+  const a = /^add\.(\d+)\.(\d+)\.(\d+)$/.exec(r), d = /^del\.(\d+)$/.exec(r);
+  let msg = '', ok = true;
+  if (a) { const [n, dup, bad] = [+a[1], +a[2], +a[3]]; const parts = [plural(n, 'endereço adicionado', 'endereços adicionados')]; if (dup) parts.push(`${dup} já existia${dup === 1 ? '' : 'm'}`); if (bad) parts.push(plural(bad, 'inválido', 'inválidos')); msg = parts.join(' · '); ok = n > 0; }
+  else if (d) msg = plural(+d[1], 'endereço removido', 'endereços removidos');
+  return msg ? `<div class="success src-flash${ok ? '' : ' warn'}" role="status">${msg}</div>` : '';
+}
+
+function detailPage(s: Source, addresses: Address[], result = '') {
   const hidden = (action: string, extra = '') => `<input type="hidden" name="source" value="${esc(s.name)}"><input type="hidden" name="action" value="${action}">${extra}`;
-  const items = addresses.map(a => `<div class="row"><span class="muted">${esc(a.url)}${a.custom ? ' <span class="badge">personalizado</span>' : ''}</span><div style="display:flex;gap:8px;align-items:center">${toggleForm('url', a.url, a.enabled, `<input type="hidden" name="source" value="${esc(s.name)}">`)}<form method="post" action="/enderecos" data-confirm-msg="Remover este endereço?">${hidden('delete', `<input type="hidden" name="url" value="${esc(a.url)}">`)}<button class="danger" aria-label="Remover ${esc(a.url)}">Remover</button></form></div></div>`).join('');
+  const items = addresses.map(a => `<div class="row"><label class="pick"><input type="checkbox" name="url" value="${esc(a.url)}" form="bulk-delete" aria-label="Selecionar ${esc(a.url)}"><span class="muted">${esc(a.url)}${a.custom ? ' <span class="badge">personalizado</span>' : ''}</span></label><div style="display:flex;gap:8px;align-items:center">${toggleForm('url', a.url, a.enabled, `<input type="hidden" name="source" value="${esc(s.name)}">`)}<form method="post" action="/enderecos" data-confirm-msg="Remover este endereço?">${hidden('delete', `<input type="hidden" name="url" value="${esc(a.url)}">`)}<button class="danger" aria-label="Remover ${esc(a.url)}">Remover</button></form></div></div>`).join('');
   const body = `<a class="back" href="/fontes">← Voltar para fontes</a>
 <div class="page-heading"><div><div class="page-kicker">Fonte de ofertas</div><h1>${esc(s.name)}</h1><p>Gerencie o estado e os endereços que as Spiders leem nesta fonte.</p></div></div>
-<div class="notice">As Spiders conectadas recebem estas configurações ao sincronizar com o Manager.</div>
+${flash(result)}<div class="notice">As Spiders conectadas recebem estas configurações ao sincronizar com o Manager.</div>
 <section class="src-stats" aria-label="Resumo"><div class="card src-stat"><small>Situação</small><strong>${s.enabled ? 'Ativa' : 'Desativada'}</strong></div><div class="card src-stat"><small>Endereços ativos</small><strong>${s.active} / ${s.total}</strong></div><div class="card src-stat"><small>Personalizados</small><strong>${s.custom}</strong></div></section>
 <section class="panel src-section"><div class="src-head"><div><h2>Fonte ativa</h2><p class="sub" style="margin-bottom:0">Desativada, nenhum endereço desta fonte é lido, mesmo os ativos.</p></div>${toggleForm('source', s.name, s.enabled)}</div></section>
-<section class="panel source src-section"><h2>Endereços</h2><p class="sub">Ative, desative ou remova cada endereço. Remover não pode ser desfeito.</p><div class="url-list"><div class="src-bulk"><form method="post" action="/enderecos">${hidden('all')}<button>Ativar todos</button></form><form method="post" action="/enderecos">${hidden('none')}<button>Desativar todos</button></form></div>${items || '<div class="muted" style="padding:12px 0">Nenhum endereço cadastrado.</div>'}<form class="src-add" method="post" action="/enderecos">${hidden('add')}<input type="url" name="url" placeholder="Novo endereço (https://…)" required maxlength="2048" aria-label="Novo endereço"><button>Adicionar</button></form></div></section>
+<section class="panel source src-section"><h2>Endereços</h2><p class="sub">Ative, desative ou remova endereços, um a um ou em lote. Para adicionar vários, cole um por linha. Remover não pode ser desfeito.</p><div class="url-list"><div class="src-bulk"><form method="post" action="/enderecos">${hidden('all')}<button>Ativar todos</button></form><form method="post" action="/enderecos">${hidden('none')}<button>Desativar todos</button></form></div><form id="bulk-delete" class="src-bulkbar" method="post" action="/enderecos" data-bulk data-confirm-msg="Remover {n} endereço(s) selecionado(s)? Essa ação não pode ser desfeita.">${hidden('delete_many')}<label><input type="checkbox" data-select-all="bulk-delete" aria-label="Selecionar todos os endereços visíveis"> Selecionar todos</label><button class="danger" disabled>Remover selecionados (<span data-bulk-count>0</span>)</button></form>${items || '<div class="muted" style="padding:12px 0">Nenhum endereço cadastrado.</div>'}<form class="src-add" method="post" action="/enderecos">${hidden('add_many')}<textarea name="urls" placeholder="Novos endereços, um por linha (https://…)" required aria-label="Novos endereços" rows="3"></textarea><button>Adicionar</button></form></div></section>
 <section class="panel src-section src-danger"><h2>Excluir fonte</h2><p class="sub">Apaga a fonte e seus ${plural(s.total, 'endereço', 'endereços')}. Essa ação não pode ser desfeita.</p><form method="post" action="/enderecos" data-confirm-msg="Excluir a fonte ${esc(s.name)} e todos os seus ${s.total} endereços? Essa ação não pode ser desfeita.">${hidden('delete_source')}<button class="danger">Excluir fonte</button></form></section>`;
   return shell(s.name, body);
 }
@@ -61,5 +73,5 @@ export async function sourcesPage(request: Request, env: Env, headers: Record<st
   const source = name ? await env.DB.prepare(`${stats} WHERE s.name=?`).bind(name).first<Source>() : null;
   if (!source) return new Response(shell('Fonte não encontrada', `<a class="back" href="/fontes">← Voltar para fontes</a><div class="card empty-state"><strong>Fonte não encontrada.</strong><p>Ela pode ter sido excluída.</p></div>`), { status: 404, headers });
   const rows = await env.DB.prepare('SELECT u.url,u.enabled,EXISTS(SELECT 1 FROM custom_source_urls c WHERE c.source=u.source AND c.url=u.url) AS custom FROM source_urls u WHERE u.source=? ORDER BY u.url').bind(name).all<Address>();
-  return new Response(detailPage(source, rows.results), { headers });
+  return new Response(detailPage(source, rows.results, url.searchParams.get('r') || ''), { headers });
 }

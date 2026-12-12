@@ -108,8 +108,32 @@ export const uiScript = String.raw`(() => {
  const ok = $('.success');
  if (ok) setTimeout(() => ok.classList.add('fade'), 4000);
  if (/[?&]salvo=1/.test(location.search)) { const u = new URL(location.href); u.searchParams.delete('salvo'); history.replaceState(null, '', u); }
-document.addEventListener('submit', e => {
+// --- Seleção em massa: checkboxes ligados a um formulário (atributo form) com contador e botão que só vale com itens marcados ---
+ function bulkState(f) {
+  const boxes = $$('input[type=checkbox][form="' + f.id + '"]'), shown = boxes.filter(b => { const r = b.closest('.row'); return !r || !r.hidden; });
+  const n = boxes.filter(b => b.checked).length, all = $('input[data-select-all="' + f.id + '"]'), count = $('[data-bulk-count]', f), btn = $('button', f);
+  if (count) count.textContent = String(n);
+  if (btn && !btn.dataset.label) btn.disabled = n === 0;
+  if (all) { const sel = shown.filter(b => b.checked).length; all.checked = shown.length > 0 && sel === shown.length; all.indeterminate = sel > 0 && sel < shown.length; }
+ }
+ $$('form[data-bulk]').forEach(bulkState);
+ document.addEventListener('change', e => {
+  const t = e.target;
+  if (!(t instanceof HTMLInputElement) || t.type !== 'checkbox') return;
+  const formId = t.getAttribute('form') || t.getAttribute('data-select-all');
+  const f = formId && document.getElementById(formId);
+  if (!f || !f.hasAttribute('data-bulk')) return;
+  if (t.hasAttribute('data-select-all')) for (const b of $$('input[type=checkbox][form="' + formId + '"]')) { const r = b.closest('.row'); if (!r || !r.hidden) b.checked = t.checked; }
+  bulkState(f);
+ });
+ document.addEventListener('input', e => {
+  if (e.target instanceof Element && e.target.classList.contains('list-filter')) $$('form[data-bulk]').forEach(bulkState);
+ });
+
+ document.addEventListener('submit', e => {
   const f = e.target, msg = f && f.getAttribute && f.getAttribute('data-confirm-msg');
-  if (msg && !window.confirm(msg)) e.preventDefault();
+  if (!msg) return;
+  const n = f.id ? $$('input[type=checkbox][form="' + f.id + '"]:checked').length : 0;
+  if (!window.confirm(msg.replace('{n}', String(n)))) e.preventDefault();
 }, true);
 })();`;
