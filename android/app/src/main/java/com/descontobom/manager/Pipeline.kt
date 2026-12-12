@@ -192,20 +192,32 @@ class Pipeline(private val ctx: Context) {
                     // Igual ao modo por link: limpa o endereço (Amazon vira /dp/ASIN, tira rastreio) antes de ler a loja.
                     val resolved = if (UrlUtils.isMagaluShortLink(raw.url)) MagaluLinks.resolveShort(raw.url) ?: return else raw.url
                     val p = raw.copy(url = UrlUtils.sanitize(resolved) ?: resolved)
-                    if (!found.add(p.url)) return
+                    if (!found.add(p.url)) {
+                        PipelineState.log("${p.crawler}: oferta repetida nesta execução, ignorada: ${p.url.take(160)}")
+                        return
+                    }
                     if (UrlUtils.isMagaluAffiliatePage(p.url)) {
                         PipelineState.log("ignorado (link de divulgador da Magalu sem produto): ${p.url.take(90)}")
                         return
                     }
                     PipelineState.state.update { it.copy(promotions = it.promotions + 1) }
                     val host = UrlUtils.host(p.url)
-                    if (!LocalConfig.load(ctx).storeEnabled(host)) { skippedStores.merge(host, 1, Int::plus); return }
-                    if (synchronized(seen) { seen.isRecent(p.url, dedupeDays) }) return
+                    if (!LocalConfig.load(ctx).storeEnabled(host)) {
+                        skippedStores.merge(host, 1, Int::plus)
+                        PipelineState.log("${p.crawler}: oferta ignorada, loja desativada ($host): ${p.url.take(160)}")
+                        return
+                    }
+                    if (synchronized(seen) { seen.isRecent(p.url, dedupeDays) }) {
+                        PipelineState.log("${p.crawler}: oferta ignorada, URL já processada nos últimos $dedupeDays dias (pode ter falhado): ${p.url.take(160)}")
+                        return
+                    }
                     if (queued.incrementAndGet() > queueCap) {
                         queued.decrementAndGet()
+                        PipelineState.log("${p.crawler}: fila cheia (limite $queueCap); oferta não encaminhada: ${p.url.take(160)}")
                         crawlJob?.cancel()   // já há ofertas de sobra: para de rastrear
                         return
                     }
+                    PipelineState.log("${p.crawler}: oferta encaminhada para leitura da loja ($host): ${p.url.take(160)}")
                     candidates.send(local.storeFor(host)?.name ?: host, p)
                 }
 

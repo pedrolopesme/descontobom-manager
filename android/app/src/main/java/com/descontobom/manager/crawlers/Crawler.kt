@@ -58,7 +58,7 @@ internal abstract class HtmlAggregator : Crawler {
             log("$name: ${links.size} ofertas em $listing")
             // Cada oferta vira produto para as lojas assim que o link da loja é descoberto, sem esperar o resto.
             for (detail in links) {
-                if (!quota.addressAvailable(listing)) { log("$name: limite atingido para $listing nesta execução"); break }
+                if (!quota.addressAvailable(listing)) break
                 if (!quota.take(listing, detail)) continue
                 launch {
                     try {
@@ -75,6 +75,8 @@ internal abstract class HtmlAggregator : Crawler {
                     }
                 }
             }
+            if (!quota.sourceAvailable()) log("$name: limite da fonte (${config.maxOffersPerRun}) atingido nesta execução")
+            else if (!quota.addressAvailable(listing)) log("$name: limite do endereço (${config.addressLimits[listing]}) atingido nesta execução: $listing")
         }
     }
 }
@@ -146,7 +148,12 @@ internal abstract class JsonAggregator : Crawler {
                     val clean = UrlUtils.sanitize(link) ?: continue
                     if (quota.take(base, clean)) { count++; emit(Promotion(clean, origin, name)) }
                 }
-                if (!quota.addressAvailable(base) || !hasNext(root, items.size)) break
+                if (!quota.addressAvailable(base)) {
+                    if (!quota.sourceAvailable()) log("$name: limite da fonte (${config.maxOffersPerRun}) atingido nesta execução")
+                    else log("$name: limite do endereço (${config.addressLimits[base]}) atingido nesta execução: $base")
+                    break
+                }
+                if (!hasNext(root, items.size)) break
                 delay(config.callIntervalMs)
             }
         }
