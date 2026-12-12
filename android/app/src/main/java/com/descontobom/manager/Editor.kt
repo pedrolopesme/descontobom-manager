@@ -28,8 +28,9 @@ object Editor {
     /** Como no original: só reescreve a descrição se a original tiver conteúdo suficiente. */
     private const val MIN_DESCRIPTION = 300
 
-    suspend fun enrich(ctx: Context, p: Product, storeName: String, categories: List<SiteCategory> = emptyList()): Product {
+    suspend fun enrich(ctx: Context, p: Product, storeName: String, allCategories: List<SiteCategory> = emptyList()): Product {
         val s = AppSettings.load(ctx)
+        val categories = if (s.categoryEnabled) allCategories else emptyList()
         if (!(categories.isNotEmpty() || s.editorTags || s.editorDescription || s.editorSeoTitle || s.editorSeoDescription)) return p
         if (s.visionApiKey.isBlank()) {
             if (warnedNoKey.compareAndSet(false, true)) PipelineState.log("Editor IA ligado, mas falta a API Key do OpenRouter (Configurações > Vision Crawler Settings)")
