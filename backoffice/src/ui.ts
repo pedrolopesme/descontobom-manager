@@ -13,6 +13,27 @@ export const uiScript = String.raw`(() => {
   setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, kind === 'error' ? 5000 : 2200);
  }
 
+ // --- Limites da fonte: salva cada campo sem perder edições nos demais ---
+ document.addEventListener('submit', async e => {
+  const form = e.target;
+  if (!(form instanceof HTMLFormElement) || !form.hasAttribute('data-limit-form')) return;
+  e.preventDefault();
+  const button = $('button[type=submit], button:not([type])', form), status = $('.limit-status', form);
+  if (!button || button.disabled) return;
+  const input = $('input[type=number]', form), submitted = input && input.value;
+  button.disabled = true;
+  if (status) { status.textContent = 'Salvando…'; status.classList.remove('error'); }
+  try {
+   const response = await fetch(form.action, { method: 'POST', body: new FormData(form), credentials: 'same-origin', redirect: 'follow' });
+   if (!response.ok) throw new Error((await response.text()).slice(0, 200) || 'Não foi possível salvar.');
+   if (status) status.textContent = input && input.value !== submitted ? 'Alteração pendente' : 'Salvo';
+   toast('Limite salvo.');
+  } catch (error) {
+   if (status) { status.textContent = 'Erro ao salvar'; status.classList.add('error'); }
+   toast(error.message || 'Não foi possível salvar.', 'error');
+  } finally { button.disabled = false; }
+ });
+
  // --- Interruptores: salvam sem recarregar a página (a posição de rolagem e os blocos abertos são preservados) ---
  function recount(form, kind) {
   if (kind === 'store') {
