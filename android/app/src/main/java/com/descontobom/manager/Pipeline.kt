@@ -260,10 +260,19 @@ class Pipeline(private val ctx: Context) {
                             try {
                                 val useVision = current.storeFor(host)?.useVision == true
                                 if (useVision) PipelineState.log("Vision Crawler: ${storeName} (${promo.url.take(60)})")
-                                val p = if (useVision) VisionImport.fetch(ctx, promo) else ProductExtractor.extract(promo, cfg.settings)
+                                val fetched = if (useVision) VisionImport.fetch(ctx, promo) else ProductExtractor.extract(promo, cfg.settings)
+                                // Imagem: tenta as origens da loja (API, OpenGraph, print da tela) na ordem do Manager; a primeira que servir vence.
+                                var noImage = false
+                                val p = fetched?.let { f ->
+                                    val order = current.storeFor(host)?.imageSources ?: ImageSource.default
+                                    val pick = ImagePicker.choose(order, f, { VisionImport.screenshotOf(ctx, promo.url) }) { PipelineState.log(it) }
+                                    if (pick == null) { noImage = true; PipelineState.log("sem imagem em nenhuma origem habilitada (${order.joinToString { it.label }.ifBlank { "nenhuma" }}): ${promo.url.take(80)}"); null }
+                                    else { PipelineState.log("imagem: ${pick.first.label}"); f.copy(picture = pick.second) }
+                                }
                                 if (p == null) {
-                                    PipelineState.log("sem dados de produto: ${promo.url}")
-                                    PipelineState.item(promo.url) { it.copy(status = ItemStatus.Failed, detail = "sem dados de produto na página") }
+                                    val why = if (noImage) "sem imagem nas origens habilitadas da loja" else "sem dados de produto na página"
+                                    if (!noImage) PipelineState.log("sem dados de produto: ${promo.url}")
+                                    PipelineState.item(promo.url) { it.copy(status = ItemStatus.Failed, detail = why) }
                                     if (singleUrl == null) synchronized(seen) { seen.mark(promo.url) }
                                     oneDone()
                                 } else if (limit != null && extracted.incrementAndGet() > limit) {

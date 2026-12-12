@@ -39,7 +39,7 @@ object ProductExtractor {
             ?: UrlUtils.parsePrice(meta(doc, "product:price:amount") ?: meta(doc, "og:price:amount"))
             ?: ogPrice
         val high = amz?.fullPrice ?: offerPrice(offers, "highPrice")
-        if (name.isNullOrBlank() || picture.isNullOrBlank() || price == null || price <= 0.0) {
+        if (name.isNullOrBlank() || price == null || price <= 0.0) {   // sem imagem não descarta: o Pipeline tenta as outras origens da loja
             PipelineState.log(
                 "Descartado ${pageUrl.take(80)}: JSON-LD=${ld != null}, amazon=${amz != null}, nome=${!name.isNullOrBlank()}, " +
                     "imagem=${!picture.isNullOrBlank()}, preço=$price",
@@ -55,7 +55,8 @@ object ProductExtractor {
             name = name.trim().take(250),
             fullPrice = if (high != null && high > price) high else price,
             discountedPrice = price,
-            picture = picture,
+            picture = picture.orEmpty(),
+            imageOpenGraph = picture.orEmpty(),
             url = Affiliate.apply(canonical, domain, settings),
             originalUrl = originalUrl,
             description = (amz?.description ?: ld?.str("description") ?: meta(doc, "og:description")).orEmpty().trim().take(600),

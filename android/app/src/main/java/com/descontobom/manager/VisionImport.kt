@@ -61,9 +61,11 @@ object VisionImport {
         val amazonImage = amz?.image
         val imageUrl = amazonImage ?: meta?.image
         val okImage = imageUrl?.takeIf { Http.getImageBytes(it) != null }
-        if (imageUrl != null && okImage == null) PipelineState.log("Vision: a loja não deixa baixar ${imageUrl.take(80)}; usando o recorte do print")
-        val picture = okImage ?: VisionCrawler.cropMainImage(cap.files, data)?.let { "file://${it.absolutePath}" }.orEmpty()
-        PipelineState.log("Vision: foto ${if (okImage != null) (if (amazonImage != null) "da página da Amazon" else "do og:image (${meta?.bot})") else if (picture.isNotEmpty()) "recortada do print" else "NÃO encontrada"}; endereço final ${finalUrl.take(90)}")
+        if (imageUrl != null && okImage == null) PipelineState.log("Vision: a loja não deixa baixar ${imageUrl.take(80)}")
+        // As duas origens ficam no produto; quem escolhe é o Pipeline, pela ordem configurada na loja (Manager > Lojas).
+        val picture = okImage.orEmpty()
+        val screenshot = cap.files.firstOrNull()?.let { "file://${it.absolutePath}" }.orEmpty()   // print da primeira posição da tela
+        PipelineState.log("Vision: foto ${if (okImage != null) (if (amazonImage != null) "da página da Amazon" else "do og:image (${meta?.bot})") else "NÃO encontrada no HTML"}, print da tela=${screenshot.isNotEmpty()}; endereço final ${finalUrl.take(90)}")
 
         // Página de parceiro do ML: publica o endereço do produto (só o caminho do anúncio), não o da página do parceiro.
         val productUrl = (bot?.productUrl ?: productFromClick(cap.clickedUrl))?.let { UrlUtils.sanitize(it) }
@@ -92,7 +94,22 @@ object VisionImport {
             if (coupon.isBlank() && !amz.coupon.isNullOrBlank()) { coupon = amz.coupon; tags = Tagging.merge(tags, listOf(Tagging.COUPON)) }
             PipelineState.log("Vision: Amazon HTML: prime=${amz.prime}, frete grátis=${amz.freeShipping}, cupom='${amz.coupon.orEmpty().take(60)}', selos=${amz.badges}, descrição=${amz.details?.length ?: 0} caracteres (pela visão: ${product.description.length}); tags: ${tags.joinToString { it.slug }}")
         }
-        return product.copy(picture = picture, description = description, tags = tags, coupon = coupon, url = productUrl ?: promo.url, originalUrl = promo.url, storeDomain = host)
+        return product.copy(picture = picture, imageOpenGraph = picture, imageScreenshot = screenshot, description = description, tags = tags, coupon = coupon, url = productUrl ?: promo.url, originalUrl = promo.url, storeDomain = host)
+    }
+
+    /**
+     * Print da primeira posição da tela de [url], para lojas que usam a origem "Print da tela" sem passar pelo Vision Crawler.
+     * Usa o mesmo navegador (uma coleta por vez). Devolve file://..., ou null se o serviço de acessibilidade estiver desligado.
+     */
+    suspend fun screenshotOf(ctx: Context, url: String): String? {
+        if (!ChromeCapture.enabled()) {
+            PipelineState.log("Print da tela: serviço de acessibilidade desligado (Ajustes do Android > Acessibilidade > DescontoBom Spider)")
+            return null
+        }
+        if (browser.isLocked) PipelineState.log("Print da tela: aguardando o navegador: ${url.take(70)}")
+        val cap = browser.withLock { withTimeoutOrNull(BROWSER_TIMEOUT_MS) { ChromeCapture.capture(ctx, url, 1) } }
+        if (cap == null || cap.error != null) { PipelineState.log("Print da tela: sem print (${cap?.error ?: "tempo esgotado"})"); return null }
+        return cap.files.firstOrNull()?.let { "file://${it.absolutePath}" }
     }
 
     private fun isAmazon(host: String, originalUrl: String): Boolean {

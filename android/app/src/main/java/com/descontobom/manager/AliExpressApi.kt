@@ -84,6 +84,7 @@ object AliExpressApi {
             fullPrice = if (full > price) full else price,
             discountedPrice = price,
             picture = s("product_main_image_url"),
+            imageApi = s("product_main_image_url"),
             url = s("promotion_link").ifBlank { UrlUtils.sanitize(promo.url) ?: promo.url },   // link de afiliado
             originalUrl = promo.url,
             description = name.trim().take(600),

@@ -44,6 +44,10 @@ data class Product(
     val seoTitle: String = "",
     val seoDescription: String = "",
     val categoryIds: List<Int> = emptyList(),
+    /** Imagem de cada origem (vazio = a origem não trouxe); [picture] é a escolhida entre elas pela ordem da loja. */
+    val imageApi: String = "",
+    val imageOpenGraph: String = "",
+    val imageScreenshot: String = "",
 ) {
     val discountPercentage: Double
         get() = if (fullPrice > discountedPrice && fullPrice > 0) (fullPrice - discountedPrice) / fullPrice else 0.0

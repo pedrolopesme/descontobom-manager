@@ -131,6 +131,27 @@ export const uiScript = String.raw`(() => {
   if (e.target instanceof Element && e.target.classList.contains('list-filter')) $$('form[data-bulk]').forEach(bulkState);
  });
 
+ // Listas reordenáveis (origem da imagem da loja): as setas trocam a linha de lugar; a ordem do DOM é a ordem enviada.
+ function sortState(ol) {
+  const rows = $$(':scope > li', ol);
+  rows.forEach((li, i) => {
+   const n = $('.img-pos', li); if (n) n.textContent = String(i + 1);
+   const up = $('[data-move=up]', li), down = $('[data-move=down]', li);
+   if (up) up.disabled = i === 0;
+   if (down) down.disabled = i === rows.length - 1;
+  });
+ }
+ $$('[data-sortable]').forEach(sortState);
+ document.addEventListener('click', e => {
+  const b = e.target instanceof Element ? e.target.closest('[data-move]') : null;
+  if (!b) return;
+  const li = b.closest('li'), ol = li && li.parentElement;
+  if (!li || !ol || !ol.hasAttribute('data-sortable')) return;
+  if (b.getAttribute('data-move') === 'up' && li.previousElementSibling) ol.insertBefore(li, li.previousElementSibling);
+  else if (b.getAttribute('data-move') === 'down' && li.nextElementSibling) ol.insertBefore(li.nextElementSibling, li);
+  sortState(ol);
+ });
+
  document.addEventListener('submit', e => {
   const f = e.target, msg = f && f.getAttribute && f.getAttribute('data-confirm-msg');
   if (!msg) return;

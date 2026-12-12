@@ -139,6 +139,7 @@ object ShopeeApi {
             fullPrice = Math.round(full * 100) / 100.0,
             discountedPrice = price,
             picture = s("imageUrl"),
+            imageApi = s("imageUrl"),
             url = s("offerLink").ifBlank { UrlUtils.sanitize(url) ?: url },     // offerLink já é o link de afiliado
             originalUrl = promo.url,
             description = name.trim().take(600),
