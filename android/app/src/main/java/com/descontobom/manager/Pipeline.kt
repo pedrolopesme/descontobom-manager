@@ -172,7 +172,7 @@ class Pipeline(private val ctx: Context) {
             val skippedStores = java.util.concurrent.ConcurrentHashMap<String, Int>()
             val throttled = java.util.concurrent.ConcurrentHashMap<String, Int>()
             val throttle = Throttle(ctx)
-            val candidates = Channel<Promotion>(Channel.UNLIMITED)
+            val candidates = FairQueue<Promotion>()
             val ready = Channel<Product>(Channel.UNLIMITED)
 
             fun oneDone() {
@@ -202,7 +202,7 @@ class Pipeline(private val ctx: Context) {
                         crawlJob?.cancel()   // já há ofertas de sobra: para de rastrear
                         return
                     }
-                    candidates.send(p)
+                    candidates.send(local.storeFor(host)?.name ?: host, p)
                 }
 
                 crawlJob = launch {
@@ -212,7 +212,7 @@ class Pipeline(private val ctx: Context) {
                             val clean = target?.let { UrlUtils.sanitize(it) }
                             if (clean == null) { PipelineState.log("Link inválido"); return@launch }
                             queued.incrementAndGet()
-                            candidates.send(Promotion(clean, singleUrl, "manual"))
+                            candidates.send(UrlUtils.host(clean), Promotion(clean, singleUrl, "manual"))
                         } else coroutineScope {
                             for (crawler in Crawlers.all) {
                                 val src = local.sources.firstOrNull { it.name == crawler.name }
@@ -280,15 +280,18 @@ class Pipeline(private val ctx: Context) {
                             }
                             if (singleUrl == null) kotlinx.coroutines.delay(300)
                 }
-                val visionQueue = kotlinx.coroutines.channels.Channel<Promotion>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+                val visionQueue = FairQueue<Promotion>()   // também intercalada por loja (Amazon, ML, Amazon, ML...)
                 val readers = List(4) {
                     launch {
-                        for (promo in candidates) {
-                            if (LocalConfig.load(ctx).storeFor(UrlUtils.host(promo.url))?.useVision == true) visionQueue.send(promo) else handle(promo)
+                        while (true) {
+                            val promo = candidates.receive() ?: break
+                            val h = UrlUtils.host(promo.url)
+                            val st = LocalConfig.load(ctx).storeFor(h)
+                            if (st?.useVision == true) visionQueue.send(st.name, promo) else handle(promo)
                         }
                     }
                 }
-                val visionWorkers = List(3) { launch { for (promo in visionQueue) handle(promo) } }
+                val visionWorkers = List(3) { launch { while (true) handle(visionQueue.receive() ?: break) } }
 
                 // Publicação: um produto por vez, assim que ele fica pronto.
                 val publishJob = launch {
