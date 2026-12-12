@@ -41,6 +41,18 @@ class Publisher(private val site: String, private val apiKey: String, private va
         return list
     }
 
+    /** Carrega as categorias reais do catálogo para restringir as escolhas da IA. */
+    suspend fun loadCategories(): List<SiteCategory> {
+        val root = json.parseToJsonElement(Http.getOk("$site/api/categories").body) as? JsonArray ?: error("Lista de categorias inválida")
+        return root.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val id = obj.p("id")?.toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+            val name = obj.p("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val slug = obj.p("slug")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            SiteCategory(id, name, slug)
+        }.distinctBy { it.id }
+    }
+
     private fun JsonObject.p(k: String) = (get(k) as? JsonPrimitive)?.content
 
     /** Casa o host do produto com a loja cadastrada no site, também quando só muda o final (mercadolivre.com.br x mercadolivre.com). */
@@ -107,7 +119,7 @@ class Publisher(private val site: String, private val apiKey: String, private va
             put("tags", buildJsonArray { tags.forEach { add(JsonPrimitive(it.slug)) } })
             // Nomes das tags: o site cria as que ainda não existem (precisa do nome além do slug).
             put("tags_detail", buildJsonArray { tags.forEach { t -> add(buildJsonObject { put("name", t.name); put("slug", t.slug) }) } })
-            put("categories", buildJsonArray { })
+            put("categories", buildJsonArray { product.categoryIds.distinct().forEach { categoryId -> add(buildJsonObject { put("id", categoryId) }) } })
             putJsonObject("seo") {
                 put("title", product.seoTitle.ifBlank { UrlUtils.truncate(product.name, 50) })
                 put("description", product.seoDescription.ifBlank { UrlUtils.truncate(product.description.ifBlank { product.name }, 155) })

@@ -27,9 +27,9 @@ object Editor {
     /** Como no original: só reescreve a descrição se a original tiver conteúdo suficiente. */
     private const val MIN_DESCRIPTION = 300
 
-    suspend fun enrich(ctx: Context, p: Product, storeName: String): Product {
+    suspend fun enrich(ctx: Context, p: Product, storeName: String, categories: List<SiteCategory> = emptyList()): Product {
         val s = AppSettings.load(ctx)
-        if (!(s.editorTags || s.editorDescription || s.editorSeoTitle || s.editorSeoDescription)) return p
+        if (!(categories.isNotEmpty() || s.editorTags || s.editorDescription || s.editorSeoTitle || s.editorSeoDescription)) return p
         if (s.visionApiKey.isBlank()) {
             if (warnedNoKey.compareAndSet(false, true)) PipelineState.log("Editor IA ligado, mas falta a API Key do OpenRouter (Configurações > Vision Crawler Settings)")
             return p
@@ -37,15 +37,19 @@ object Editor {
         val base = preBuild(p, storeName)
         val model = s.editorModel
         return coroutineScope {
-            val tags = if (s.editorTags) async { gate.withPermit { aiTags(ctx, model, base) } } else null
+            val classification = if (s.editorTags || categories.isNotEmpty()) async {
+                gate.withPermit { classify(ctx, model, base, categories, s.editorTags) }
+            } else null
             val html = if (s.editorDescription) {
                 if (p.description.trim().length >= MIN_DESCRIPTION) async { gate.withPermit { htmlDescription(ctx, model, base) } }
                 else { PipelineState.log("Editor IA: descrição original curta demais (${p.description.trim().length} < $MIN_DESCRIPTION); mantida"); null }
             } else null
             val title = if (s.editorSeoTitle) async { gate.withPermit { oneLine(ctx, model, base + SEO_TITLE, "título SEO", 70) } } else null
             val desc = if (s.editorSeoDescription) async { gate.withPermit { oneLine(ctx, model, base + SEO_DESCRIPTION, "descrição SEO", 160) } } else null
+            val classified = classification?.await()
             p.copy(
-                tags = Tagging.merge(p.tags, tags?.await().orEmpty()),
+                tags = Tagging.merge(p.tags, classified?.tags.orEmpty()),
+                categoryIds = (p.categoryIds + classified?.categoryIds.orEmpty()).distinct(),
                 descriptionHtml = html?.await() ?: p.descriptionHtml,
                 seoTitle = title?.await() ?: p.seoTitle,
                 seoDescription = desc?.await() ?: p.seoDescription,
@@ -74,20 +78,6 @@ object Editor {
             if (extra.isNotEmpty()) append("#  Informações Adicionais:\n${extra.joinToString("") { "\t•\t$it\n" }}\n")
         }
     }
-
-    private val TAGS = """
-
-Com base nas informações acima, sugira uma ou mais tags para o produto descrito.
-As tags devem servir para destacar características do produto que servirão para melhora o mecanismo de busca.
-Utilize tags que sejam relevantes, genéricas e abrangentes para maximar o reaproveitamento de tags entre produtos da mesma categoria.
-Somente utilize tags com um alto grau de confiança e assertividade com o produto e sua categoria.
-O nome da tag deve sempre ser no singular, exceto caso não seja possível semanticamente.
-O nome da tag deve ser capitalizado, respeitando o padrão de capitalização de palavras do Português Brasileiro.
-
-O output deve ser um objeto JSON com um array de até 5 strings contendo as tags selecionadas. Exemplo:
-
-{ "response": [ "Tag",  "Tag" ] }
-"""
 
     private val DESCRIPTION = """
 
@@ -143,12 +133,38 @@ O output deve ser um objeto JSON com o campo "response" recebendo como valor o t
 
     // ---- execução -------------------------------------------------------------------------------------------------
 
-    private suspend fun aiTags(ctx: Context, model: String, base: String): List<Tag> {
-        val r = Llm.complete(ctx, model, base + TAGS, asJson = true, maxTokens = 400, label = "tags")
-        val resp = responseOf(r.text) as? JsonArray ?: run { PipelineState.log("Editor IA: tags sem resposta válida (${r.error ?: "formato"})"); return emptyList() }
-        return resp.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
-            .filter { it.length in 2..30 }.take(5)
+    internal data class Classification(val tags: List<Tag>, val categoryIds: List<Int>)
+
+    private suspend fun classify(ctx: Context, model: String, base: String, categories: List<SiteCategory>, generateTags: Boolean): Classification? {
+        val options = categories.joinToString("\n") { "- ${it.id}: ${it.name}" }
+        val prompt = buildString {
+            append(base)
+            if (categories.isNotEmpty()) {
+                append("\nClassifique o produto em até duas categorias da lista abaixo. Escolha apenas IDs existentes e apropriados; se não houver correspondência confiável, devolva uma lista vazia.\n")
+                append(options)
+            }
+            if (generateTags) append("\nSugira até 5 tags curtas, relevantes e reutilizáveis para o produto.")
+            append("\nResponda somente com JSON neste formato: {\"response\": {\"categories\": [1], \"tags\": [\"Tag\"]}}. Use arrays vazios quando não houver opção confiável.")
+        }
+        val result = Llm.complete(ctx, model, prompt, asJson = true, maxTokens = 400, label = "categorias e tags")
+        val parsed = parseClassification(result.text, categories, generateTags)
+        if (parsed == null) PipelineState.log("Editor IA: classificação sem resposta válida (${result.error ?: "formato"}); oferta seguirá sem novas categorias")
+        else if (categories.isNotEmpty()) PipelineState.log("Editor IA: categorias " + parsed.categoryIds.joinToString { id -> categories.first { it.id == id }.name }.ifEmpty { "nenhuma" })
+        return parsed
+    }
+
+    internal fun parseClassification(raw: String?, categories: List<SiteCategory>, includeTags: Boolean): Classification? {
+        val response = responseOf(raw) as? JsonObject ?: return null
+        if (categories.isNotEmpty() && response["categories"] !is JsonArray) return null
+        if (includeTags && response["tags"] !is JsonArray) return null
+        val validIds = categories.map { it.id }.toSet()
+        val ids = (response["categories"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.toIntOrNull() }
+            .filter { it in validIds }.distinct().take(2)
+        val tags = if (!includeTags) emptyList() else (response["tags"] as? JsonArray).orEmpty()
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }.filter { it.length in 2..30 }.take(5)
             .mapNotNull { name -> UrlUtils.slugify(name).takeIf { it.length >= 2 }?.let { Tag(name, it) } }
+        if (response["categories"] !is JsonArray && response["tags"] !is JsonArray) return null
+        return Classification(tags, ids)
     }
 
     private suspend fun htmlDescription(ctx: Context, model: String, base: String): String? {

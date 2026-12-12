@@ -43,6 +43,7 @@ data class Product(
     val descriptionHtml: String = "",
     val seoTitle: String = "",
     val seoDescription: String = "",
+    val categoryIds: List<Int> = emptyList(),
 ) {
     val discountPercentage: Double
         get() = if (fullPrice > discountedPrice && fullPrice > 0) (fullPrice - discountedPrice) / fullPrice else 0.0
@@ -50,3 +51,6 @@ data class Product(
 
 /** Loja cadastrada no site (GET /api/stores). */
 data class SiteStore(val id: Int, val name: String, val domain: String, val slug: String)
+
+/** Categoria existente no catálogo do site. */
+data class SiteCategory(val id: Int, val name: String, val slug: String)

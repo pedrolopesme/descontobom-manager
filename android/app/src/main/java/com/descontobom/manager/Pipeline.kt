@@ -161,6 +161,10 @@ class Pipeline(private val ctx: Context) {
                 app.siteApiKey.isBlank() -> { PipelineState.log("Sem chave da API do site: nada será publicado"); null }
                 else -> buildPublisher(app)
             }
+            val categories = if (publisher == null) emptyList() else try {
+                publisher.loadCategories().also { PipelineState.log("Categorias do site: ${it.size}") }
+            } catch (e: CancellationException) { throw e }
+              catch (e: Exception) { PipelineState.logError("não consegui ler as categorias do site", e); emptyList() }
             stage(if (limit != null) "Procurando $limit oferta nova" else "Buscando ofertas, lendo lojas e publicando")
             PipelineState.progress(null)
 
@@ -268,7 +272,7 @@ class Pipeline(private val ctx: Context) {
                                     if (limit == null) extracted.incrementAndGet()
                                     PipelineState.item(promo.url) { it.copy(name = p.name, price = p.discountedPrice, fullPrice = p.fullPrice, picture = p.picture.ifBlank { null }, status = ItemStatus.Read) }
                                     PipelineState.state.update { s -> s.copy(products = s.products + 1) }
-                                    ready.send(Editor.enrich(ctx, p, storeName))
+                                    ready.send(Editor.enrich(ctx, p, storeName, categories))
                                     if (limit != null && extracted.get() >= limit) crawlJob?.cancel()
                                 }
                             } catch (e: CancellationException) { throw e }
