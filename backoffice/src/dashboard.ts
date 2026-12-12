@@ -45,9 +45,9 @@ export async function publicationsDashboard(env: Env): Promise<string> {
 
   // --- Números grandes: hoje, total e por loja ---
   const today = DAYS - 1;
-  const big = `<div class="bn-grid"><div class="stat bn-total"><small>Publicadas hoje</small><strong>${fmt(total[today])}</strong><span>${fmt(sum(total))} nos últimos ${DAYS} dias</span></div>${ranked.map(([name, v], i) => {
+  const big = `<div class="bn-grid"><div class="stat bn-total"><small>Publicadas hoje</small><div class="bn-metrics"><strong>${fmt(total[today])}</strong><span class="bn-week">${fmt(sum(total))} em ${DAYS} dias</span></div></div>${ranked.map(([name, v], i) => {
     const color = i < SERIES.length ? SERIES[i] : OTHER;
-    return `<div class="stat"><small><i class="dot" style="background:${color}"></i>${esc(name)}</small><strong>${fmt(v[today])}</strong><span>${fmt(sum(v))} em ${DAYS} dias</span></div>`;
+    return `<div class="stat"><small><i class="dot" style="background:${color}"></i><span class="bn-name">${esc(name)}</span></small><div class="bn-metrics"><strong>${fmt(v[today])}</strong><span class="bn-week">${fmt(sum(v))} em ${DAYS} dias</span></div></div>`;
   }).join('')}</div>`;
 
   // --- Gráfico em linha (SVG) ---
@@ -87,12 +87,17 @@ export async function publicationsDashboard(env: Env): Promise<string> {
 }
 
 const css = `<style>
-.bn-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:14px;margin-bottom:22px}
-.bn-grid .stat{grid-column:auto!important}
-.bn-grid .stat small{display:flex;align-items:center;gap:7px}
-.bn-grid .stat span{display:block;font-size:12px;color:#82798e;margin-top:6px}
+.bn-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:9px;margin-bottom:20px}
+.bn-grid .stat{grid-column:auto!important;min-width:0;padding:12px 14px}
+.bn-grid .stat small{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:1.25}
+.bn-grid .bn-name{min-width:0;overflow-wrap:anywhere}
+.bn-metrics{display:flex;align-items:baseline;justify-content:space-between;gap:5px;margin-top:7px}
+.bn-grid .bn-metrics strong{font-size:23px;line-height:1.1;margin:0;letter-spacing:-.5px}
+.bn-grid .bn-week{font-size:11px;line-height:1.2;color:#82798e;text-align:right}
 .bn-total{background:linear-gradient(135deg,#6f31d7,#8d52ea);border-color:#6f31d7}
-.bn-grid .bn-total small,.bn-grid .bn-total span{color:#e6d9fb}.bn-total strong{color:#fff;font-size:34px}
+.bn-grid .bn-total small,.bn-grid .bn-total .bn-week{color:#eee5ff}.bn-grid .bn-total strong{color:#fff}
+@media(max-width:700px){.bn-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-bottom:16px}.bn-grid .stat{padding:10px}.bn-grid .stat small{font-size:11px;gap:5px}.bn-grid .dot{width:8px;height:8px}.bn-grid .bn-metrics strong{font-size:20px}.bn-grid .bn-week{font-size:10px}}
+@media(max-width:350px){.bn-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;flex:none}
 .dash{margin-bottom:26px}
 .legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin:0 0 10px;font-size:13px;color:#4d4560}
