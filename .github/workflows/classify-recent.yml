@@ -1,0 +1,45 @@
+name: Classificar ofertas recentes sem categoria
+on:
+  workflow_dispatch:
+    inputs:
+      start_utc:
+        description: 'Início UTC, inclusivo (ISO 8601)'
+        required: true
+        type: string
+      end_utc:
+        description: 'Fim UTC, exclusivo (ISO 8601)'
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: classify-recent-offers
+  cancel-in-progress: false
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Testar classificação e proteção contra alterações concorrentes
+        run: node --experimental-strip-types --test scripts/tests/classify-recent.test.mjs
+      - name: Classificar ofertas sem categoria
+        run: node --experimental-strip-types scripts/classify-recent.mjs
+        env:
+          CLOUDFLARE_ACCOUNT_ID: d2654747b2576ae31daac98b57328a90
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          SETTINGS_ENCRYPTION_KEY: ${{ secrets.SETTINGS_ENCRYPTION_KEY }}
+          RANGE_START: ${{ inputs.start_utc }}
+          RANGE_END: ${{ inputs.end_utc }}
+          REPORT_PATH: ${{ runner.temp }}/classificacao-ofertas.json
+      - name: Guardar relatório da execução
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: classificacao-ofertas
+          path: ${{ runner.temp }}/classificacao-ofertas.json
+          if-no-files-found: ignore
+          retention-days: 7
