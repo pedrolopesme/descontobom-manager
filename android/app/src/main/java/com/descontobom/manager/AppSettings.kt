@@ -38,6 +38,7 @@ data class AppSettings(
     val editorSeoTitle: Boolean = false,
     val editorSeoDescription: Boolean = false,
     val editorModel: String = DEFAULT_VISION_MODEL,
+    val categoryModel: String = "",
 ) {
     companion object {
         private const val FILE = "manager_settings"
@@ -73,6 +74,7 @@ data class AppSettings(
                 p.getBoolean("editorSeoTitle", false),
                 p.getBoolean("editorSeoDescription", false),
                 p.getString("editorModel", DEFAULT_VISION_MODEL)?.ifBlank { DEFAULT_VISION_MODEL } ?: DEFAULT_VISION_MODEL,
+                p.getString("categoryModel", "").orEmpty(),
             )
         }
 
@@ -91,6 +93,7 @@ data class AppSettings(
                 .putBoolean("editorTags", s.editorTags).putBoolean("editorDescription", s.editorDescription)
                 .putBoolean("editorSeoTitle", s.editorSeoTitle).putBoolean("editorSeoDescription", s.editorSeoDescription)
                 .putString("editorModel", s.editorModel.trim().ifBlank { DEFAULT_VISION_MODEL })
+                .putString("categoryModel", s.categoryModel.trim())
                 .putInt("vt_openChrome", s.visionTimings.coerced().openChromeMs).putInt("vt_settleMin", s.visionTimings.coerced().settleMinMs)
                 .putInt("vt_settleQuiet", s.visionTimings.coerced().settleQuietMs).putInt("vt_settleMax", s.visionTimings.coerced().settleMaxMs)
                 .putInt("vt_scroll", s.visionTimings.coerced().scrollMs).putInt("vt_urlBar", s.visionTimings.coerced().urlBarMs)

@@ -49,7 +49,7 @@ class Publisher(private val site: String, private val apiKey: String, private va
             val id = obj.p("id")?.toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
             val name = obj.p("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val slug = obj.p("slug")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            SiteCategory(id, name, slug)
+            SiteCategory(id, name, slug, obj.p("description").orEmpty())
         }.distinctBy { it.id }
     }
 

@@ -9,6 +9,7 @@ import { editorScript } from './editor';
 import { uiScript } from './ui';
 import { uploadImage } from './upload';
 import { publications } from './publications';
+import { categories } from './categories';
 import { publicationsDashboard } from './dashboard';
 import { channels, channelsScript } from './channels';
 import { dispatch, cleanSendData } from './dispatch';
@@ -57,6 +58,7 @@ export default { async fetch(request: Request, env: Env): Promise<Response> {
   if (url.pathname === '/canais.js' && request.method === 'GET') return new Response(channelsScript, {headers:{'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
   if (url.pathname === '/canais' || url.pathname.startsWith('/canais/')) return await channels(request,env,headers);
   if (url.pathname === '/imagem/upload') return await uploadImage(request,env);
+  if (url.pathname === '/categorias' || url.pathname.startsWith('/categorias/')) return await categories(request,env,headers);
   if (url.pathname === '/publicacoes' || url.pathname.startsWith('/publicacoes/')) return await publications(request,env,headers);
   if (url.pathname === '/lojas/toggle-all' && request.method === 'POST') {
    if (request.headers.get('Origin') !== url.origin) return new Response('Origem inválida',{status:403});

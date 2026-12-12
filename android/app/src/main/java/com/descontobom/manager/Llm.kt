@@ -40,6 +40,37 @@ object Llm {
         return attempt(ctx, model, prompt, false, budget * 2, label, timeoutMs)
     }
 
+    /** A API de decisões usa uma pergunta sim/não por categoria, permitindo múltiplas categorias. */
+    suspend fun decideCategories(ctx: Context, model: String, state: String, categories: List<SiteCategory>): Result = withContext(Dispatchers.IO) {
+        val key = AppSettings.load(ctx).visionApiKey
+        if (key.isBlank()) return@withContext Result(null, "falta a API Key do OpenRouter")
+        val start = System.currentTimeMillis()
+        try {
+            val body = buildJsonObject {
+                put("model", model)
+                put("state", state.take(12000))
+                putJsonObject("questions") {
+                    categories.forEach { category ->
+                        putJsonObject("category_${category.id}") {
+                            put("type", "noul")
+                            put("instructions", "Este produto pertence à categoria ${category.name}? " + category.description.take(2000))
+                        }
+                    }
+                }
+            }.toString()
+            val req = Request.Builder().url("https://openrouter.ai/api/alpha/decisions")
+                .header("Authorization", "Bearer $key").header("X-Title", "DescontoBom Spider")
+                .post(body.toRequestBody("application/json".toMediaType())).build()
+            val (code, text) = Http.client.newCall(req).execute().use { it.code to it.body?.string().orEmpty() }
+            if (code !in 200..299) return@withContext Result(null, "OpenRouter HTTP $code: ${text.take(160).replace("\n", " ")}")
+            val root = json.parseToJsonElement(text).jsonObject
+            val cost = (root["usage"] as? JsonObject)?.get("cost")?.jsonPrimitive?.doubleOrNull
+            PipelineState.log("Editor IA: categorias · $model" + (cost?.let { " · US$ " + "%.6f".format(it) } ?: "") + " · ${(System.currentTimeMillis()-start)/1000.0} s")
+            Result(text, null)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+          catch (e: Exception) { Result(null, "${e.javaClass.simpleName}: ${e.message}") }
+    }
+
     private suspend fun attempt(
         ctx: Context, model: String, prompt: String, asJson: Boolean, maxTokens: Int, label: String, timeoutMs: Long,
     ): Result = withContext(Dispatchers.IO) {

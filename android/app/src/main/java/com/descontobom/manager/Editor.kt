@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import org.jsoup.Jsoup
 import org.jsoup.safety.Safelist
 import java.util.concurrent.atomic.AtomicBoolean
@@ -37,9 +38,12 @@ object Editor {
         val base = preBuild(p, storeName)
         val model = s.editorModel
         return coroutineScope {
-            val classification = if (s.editorTags || categories.isNotEmpty()) async {
-                gate.withPermit { classify(ctx, model, base, categories, s.editorTags) }
+            val categoryModel = s.categoryModel.ifBlank { model }
+            val combined = categoryModel == model && !isDecisionModel(categoryModel)
+            val classification = if ((combined && (s.editorTags || categories.isNotEmpty())) || (!combined && categories.isNotEmpty())) async {
+                gate.withPermit { if (isDecisionModel(categoryModel)) classifyDecision(ctx, categoryModel, base, categories) else classify(ctx, categoryModel, base, categories, combined && s.editorTags) }
             } else null
+            val tagClassification = if (!combined && s.editorTags) async { gate.withPermit { classify(ctx, model, base, emptyList(), true) } } else null
             val html = if (s.editorDescription) {
                 if (p.description.trim().length >= MIN_DESCRIPTION) async { gate.withPermit { htmlDescription(ctx, model, base) } }
                 else { PipelineState.log("Editor IA: descrição original curta demais (${p.description.trim().length} < $MIN_DESCRIPTION); mantida"); null }
@@ -48,7 +52,7 @@ object Editor {
             val desc = if (s.editorSeoDescription) async { gate.withPermit { oneLine(ctx, model, base + SEO_DESCRIPTION, "descrição SEO", 160) } } else null
             val classified = classification?.await()
             p.copy(
-                tags = Tagging.merge(p.tags, classified?.tags.orEmpty()),
+                tags = Tagging.merge(p.tags, classified?.tags.orEmpty() + tagClassification?.await()?.tags.orEmpty()),
                 categoryIds = (p.categoryIds + classified?.categoryIds.orEmpty()).distinct(),
                 descriptionHtml = html?.await() ?: p.descriptionHtml,
                 seoTitle = title?.await() ?: p.seoTitle,
@@ -135,8 +139,31 @@ O output deve ser um objeto JSON com o campo "response" recebendo como valor o t
 
     internal data class Classification(val tags: List<Tag>, val categoryIds: List<Int>)
 
+    internal fun isDecisionModel(model: String): Boolean = model.removePrefix("~").startsWith("typesafe/jev", ignoreCase = true)
+
+    private suspend fun classifyDecision(ctx: Context, model: String, base: String, categories: List<SiteCategory>): Classification? {
+        val result = Llm.decideCategories(ctx, model, base, categories)
+        val parsed = parseDecisionCategories(result.text, categories)
+        if (parsed == null) PipelineState.log("Editor IA: categorias sem resposta válida (${result.error ?: "formato"}); oferta seguirá sem novas categorias")
+        else PipelineState.log("Editor IA: categorias " + parsed.joinToString { id -> categories.first { it.id == id }.name }.ifEmpty { "nenhuma acima do limiar" })
+        return parsed?.let { Classification(emptyList(), it) }
+    }
+
+    /** Limiar provisório: validar com exemplos revisados antes de interpretá-lo como precisão. */
+    internal fun parseDecisionCategories(raw: String?, categories: List<SiteCategory>): List<Int>? {
+        val root = runCatching { json.parseToJsonElement(raw ?: return null) as? JsonObject }.getOrNull() ?: return null
+        val answers = root["answers"] as? JsonObject ?: return null
+        val scores = categories.map { category ->
+            val answer = answers["category_${category.id}"] as? JsonObject ?: return null
+            val score = (answer["noul"] as? JsonPrimitive)?.doubleOrNull ?: return null
+            if (!score.isFinite() || score !in 0.0..1.0) return null
+            category.id to score
+        }
+        return scores.filter { it.second >= 0.8 }.sortedByDescending { it.second }.take(2).map { it.first }
+    }
+
     private suspend fun classify(ctx: Context, model: String, base: String, categories: List<SiteCategory>, generateTags: Boolean): Classification? {
-        val options = categories.joinToString("\n") { "- ${it.id}: ${it.name}" }
+        val options = categories.joinToString("\n") { "- ${it.id}: ${it.name}" + if (it.description.isNotBlank()) " — ${it.description}" else "" }
         val prompt = buildString {
             append(base)
             if (categories.isNotEmpty()) {

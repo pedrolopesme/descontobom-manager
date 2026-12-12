@@ -53,4 +53,4 @@ data class Product(
 data class SiteStore(val id: Int, val name: String, val domain: String, val slug: String)
 
 /** Categoria existente no catálogo do site. */
-data class SiteCategory(val id: Int, val name: String, val slug: String)
+data class SiteCategory(val id: Int, val name: String, val slug: String, val description: String = "")
