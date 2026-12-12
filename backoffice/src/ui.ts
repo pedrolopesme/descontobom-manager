@@ -24,7 +24,7 @@ export const uiScript = String.raw`(() => {
   button.disabled = true;
   if (status) { status.textContent = 'Salvando…'; status.classList.remove('error'); }
   try {
-   const response = await fetch(form.action, { method: 'POST', body: new FormData(form), credentials: 'same-origin', redirect: 'follow' });
+   const response = await fetch(form.getAttribute('action'), { method: 'POST', body: new FormData(form), credentials: 'same-origin', redirect: 'follow' });
    if (!response.ok) throw new Error((await response.text()).slice(0, 200) || 'Não foi possível salvar.');
    if (status) status.textContent = input && input.value !== submitted ? 'Alteração pendente' : 'Salvo';
    toast('Limite salvo.');

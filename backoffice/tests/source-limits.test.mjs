@@ -21,3 +21,12 @@ test('salva cada limite independentemente e verifica se o endereço pertence à 
  f.set('url','https://outro');assert.equal((await manageSource(request(f),e)).status,404);f.set('url','https://one');f.set('limit_value','-1');assert.equal((await manageSource(request(f),e)).status,400);assert.equal(writes.length,1);
  f.set('action','source_limit');f.set('source_limit','20');assert.equal((await manageSource(request(f),e)).status,303);assert.equal(writes.length,2);assert.deepEqual(writes[1].args,['teste',20]);
 });
+test('formulário envia para /enderecos mesmo com campo action no formulário',async()=>{
+ const {uiScript}=await import(uri(await read('ui')));const start=uiScript.indexOf(" // --- Limites da fonte:");const end=uiScript.indexOf(' // --- Interruptores:',start);assert.ok(start>=0&&end>start);
+ let submit,requested;const document={addEventListener(type,fn){if(type==='submit')submit=fn}};
+ class FakeForm{constructor(){this.action={value:'address_limit'};this.status={textContent:'',classList:{remove(){},add(){}}};this.button={disabled:false};this.input={value:'2'}}hasAttribute(v){return v==='data-limit-form'}getAttribute(v){return v==='action'?'/enderecos':null}}
+ const form=new FakeForm();const select=(s,f)=>s.startsWith('button')?f.button:s==='.limit-status'?f.status:f.input;
+ const fetch=async(url)=>{requested=url;return {ok:true}};class FakeFormData{constructor(f){this.form=f}}
+ new Function('document','HTMLFormElement','$','fetch','FormData','toast',uiScript.slice(start,end))(document,FakeForm,select,fetch,FakeFormData,()=>{});
+ let prevented=false;await submit({target:form,preventDefault(){prevented=true}});assert.equal(requested,'/enderecos');assert.equal(prevented,true);assert.equal(form.status.textContent,'Salvo');assert.equal(form.button.disabled,false);
+});
