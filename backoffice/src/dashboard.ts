@@ -96,7 +96,7 @@ const css = `<style>
 .bn-grid .bn-week{font-size:11px;line-height:1.2;color:#82798e;text-align:right}
 .bn-total{background:linear-gradient(135deg,#6f31d7,#8d52ea);border-color:#6f31d7}
 .bn-grid .bn-total small,.bn-grid .bn-total .bn-week{color:#eee5ff}.bn-grid .bn-total strong{color:#fff}
-@media(max-width:700px){.bn-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-bottom:16px}.bn-grid .stat{padding:10px}.bn-grid .stat small{font-size:11px;gap:5px}.bn-grid .dot{width:8px;height:8px}.bn-grid .bn-metrics strong{font-size:20px}.bn-grid .bn-week{font-size:10px}}
+@media(max-width:700px){.bn-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-bottom:16px}.bn-grid .stat{padding:9px 8px}.bn-grid .stat small{font-size:10.5px;gap:4px}.bn-grid .dot{width:8px;height:8px}.bn-grid .bn-metrics strong{font-size:20px}.bn-grid .bn-week{font-size:10px}}
 @media(max-width:350px){.bn-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;flex:none}
 .dash{margin-bottom:26px}
