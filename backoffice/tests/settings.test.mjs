@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import ts from 'typescript';
+const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2022}}).outputText;
+const uri=s=>'data:text/javascript;base64,'+Buffer.from(s).toString('base64');
+const admin=compile(await readFile(new URL('../src/admin.ts',import.meta.url),'utf8'));
+const source=(await readFile(new URL('../src/settings.ts',import.meta.url),'utf8')).replace("'./admin'",JSON.stringify(uri(admin)));
+const {settings}=await import(uri(compile(source)));
+test('salvar configurações em uma área preserva os valores da outra',async()=>{
+const values=new Map(Object.entries({editorModel:'test/editor',editorTags:'1',editorDescription:'1',editorSeoTitle:'1',editorSeoDescription:'1',categoryModel:'typesafe/jev-1.14',categoryEnabled:'1',siteUrl:'https://descontobom.com',firebaseBucket:'test',visionModel:'test/vision',visionImageMaxPx:'1280',visionBrowser:'chrome',openChromeMs:'10000',settleMinMs:'1500',settleQuietMs:'2000',settleMaxMs:'20000',scrollMs:'1200',urlBarMs:'700',aiTimeoutMs:'120000'}));
+const db={prepare(sql){return {sql,args:[],bind(...args){this.args=args;return this},async all(){return {results:[...values].map(([key,value])=>({key,value}))}}}},async batch(statements){for(const s of statements){assert.match(s.sql,/INSERT INTO app_settings/);values.set(s.args[0],s.args[1])}}};
+const env={DB:db};
+const get=path=>settings(new Request('https://manager.example'+path),env,{});
+const post=(path,form)=>settings(new Request('https://manager.example'+path,{method:'POST',headers:{Origin:'https://manager.example'},body:form}),env,{});
+const publication=await (await get('/publicacoes/configuracoes')).text();assert.match(publication,/Editor de IA/);assert.match(publication,/Classificação de categorias/);assert.doesNotMatch(publication,/Vision Crawler/);
+const app=await (await get('/spiders/configuracoes')).text();assert.match(app,/Vision Crawler/);assert.doesNotMatch(app,/Classificação de categorias/);
+const pubForm=new FormData();pubForm.set('editorModel','new/model');pubForm.set('categoryModel','typesafe/jev-1.14');pubForm.set('categoryEnabled','1');pubForm.set('editorTags','1');
+const pubResponse=await post('/publicacoes/configuracoes',pubForm);assert.equal(pubResponse.status,303);assert.equal(values.get('visionModel'),'test/vision');assert.equal(values.get('editorModel'),'new/model');
+const appForm=new FormData();for(const [key,value] of Object.entries({siteUrl:'https://descontobom.com',firebaseBucket:'test',visionModel:'changed/vision',visionImageMaxPx:'1280',visionBrowser:'chrome',openChromeMs:'10',settleMinMs:'1.5',settleQuietMs:'2',settleMaxMs:'20',scrollMs:'1.2',urlBarMs:'0.7',aiTimeoutMs:'120'}))appForm.set(key,value);
+const appResponse=await post('/spiders/configuracoes',appForm);assert.equal(appResponse.status,303);assert.equal(values.get('editorModel'),'new/model');assert.equal(values.get('categoryEnabled'),'1');assert.equal(values.get('editorTags'),'1');assert.equal(values.get('visionModel'),'changed/vision');
+});

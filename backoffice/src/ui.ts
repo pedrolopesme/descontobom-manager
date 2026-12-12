@@ -57,7 +57,7 @@ export const uiScript = String.raw`(() => {
 
  // --- Alterações não salvas: avisa antes de sair de um formulário editado ---
  let dirty = false;
- for (const f of $$('form[action="/configuracoes"], form[action$="/editar"]')) {
+ for (const f of $$('form[action="/configuracoes"], form[action="/spiders/configuracoes"], form[action="/publicacoes/configuracoes"], form[action$="/editar"]')) {
   f.addEventListener('input', () => { dirty = true; });
   f.addEventListener('submit', () => { dirty = false; });
  }

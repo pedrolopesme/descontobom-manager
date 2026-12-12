@@ -47,7 +47,7 @@ export default { async fetch(request: Request, env: Env): Promise<Response> {
  try {
   if (url.pathname === '/spiders' || url.pathname === '/spiders/toggle' || url.pathname === '/spiders/key' || url.pathname === '/spiders/delete' || url.pathname === '/spiders/control') return await spiders(request,env,headers);
   if (url.pathname === '/logs' || url.pathname === '/spiders/logs') return await logsPage(request,env,headers);
-  if (url.pathname === '/configuracoes' || url.pathname === '/spiders/configuracoes') return await settings(request,env,headers);
+  if (url.pathname === '/configuracoes' || url.pathname === '/spiders/configuracoes' || url.pathname === '/publicacoes/configuracoes') return await settings(request,env,headers);
   if (url.pathname === '/loja') return await storeSettings(request,env,headers);
   if (url.pathname === '/enderecos') return await manageSource(request,env);
   if ((url.pathname === '/fontes' || url.pathname === '/fonte') && request.method === 'GET') return await sourcesPage(request,env,headers);
