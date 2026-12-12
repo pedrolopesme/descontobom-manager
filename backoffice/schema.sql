@@ -137,3 +137,7 @@ CREATE TABLE IF NOT EXISTS deleted_sources (name TEXT PRIMARY KEY);
 DELETE FROM custom_source_urls WHERE EXISTS (SELECT 1 FROM deleted_source_urls d WHERE d.source=custom_source_urls.source AND d.url=custom_source_urls.url) OR source IN (SELECT name FROM deleted_sources);
 DELETE FROM source_urls WHERE EXISTS (SELECT 1 FROM deleted_source_urls d WHERE d.source=source_urls.source AND d.url=source_urls.url) OR source IN (SELECT name FROM deleted_sources);
 DELETE FROM sources WHERE name IN (SELECT name FROM deleted_sources);
+
+-- Limites de ofertas identificadas por execução da Spider (zero = sem limite).
+CREATE TABLE IF NOT EXISTS source_limits (source TEXT PRIMARY KEY REFERENCES sources(name) ON DELETE CASCADE, max_offers INTEGER NOT NULL DEFAULT 0 CHECK(max_offers BETWEEN 0 AND 100000));
+CREATE TABLE IF NOT EXISTS source_url_limits (source TEXT NOT NULL, url TEXT NOT NULL, max_offers INTEGER NOT NULL DEFAULT 0 CHECK(max_offers BETWEEN 0 AND 100000), PRIMARY KEY(source,url), FOREIGN KEY(source,url) REFERENCES source_urls(source,url) ON DELETE CASCADE);

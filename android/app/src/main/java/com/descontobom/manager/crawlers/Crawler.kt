@@ -41,28 +41,31 @@ private const val MAX_DETAILS_PER_LISTING = 25
 internal abstract class HtmlAggregator : Crawler {
     abstract fun detailLinks(listingHtml: String, baseUrl: String): List<String>
     abstract suspend fun storeUrlFromDetail(detailUrl: String, detailHtml: String): String?
+    internal open suspend fun fetchBody(url: String): String = Http.getOk(url).body
 
     override suspend fun crawl(config: CrawlerConfig, log: (String) -> Unit, emit: suspend (Promotion) -> Unit): Unit = coroutineScope {
-        val visited = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val quota = CrawlQuota(config.maxOffersPerRun, config.addressLimits)
         val http = Semaphore(3)   // no máximo 3 requisições ao agregador ao mesmo tempo
-        for (listing in config.urls) launch {
+        for (listing in config.urls) {
+            if (!quota.sourceAvailable()) { log("$name: limite da fonte atingido nesta execução"); break }
             val links = try {
-                http.withPermit { detailLinks(Http.getOk(listing).body, listing) }.distinct().take(MAX_DETAILS_PER_LISTING)
+                http.withPermit { detailLinks(fetchBody(listing), listing) }.distinct().take(MAX_DETAILS_PER_LISTING)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 log("$name: falha na listagem $listing: ${e.message}")
-                return@launch
+                continue
             }
             log("$name: ${links.size} ofertas em $listing")
             // Cada oferta vira produto para as lojas assim que o link da loja é descoberto, sem esperar o resto.
             for (detail in links) {
-                if (!visited.add(detail)) continue
+                if (!quota.addressAvailable(listing)) { log("$name: limite atingido para $listing nesta execução"); break }
+                if (!quota.take(listing, detail)) continue
                 launch {
                     try {
                         val storeUrl = http.withPermit {
                             delay(config.callIntervalMs)
-                            val page = Http.getOk(detail)
-                            storeUrlFromDetail(detail, page.body)
+                            val page = fetchBody(detail)
+                            storeUrlFromDetail(detail, page)
                         } ?: return@launch
                         val clean = UrlUtils.sanitize(storeUrl) ?: return@launch
                         emit(Promotion(clean, detail, name))
@@ -119,16 +122,19 @@ internal object Pelando : HtmlAggregator() {
 internal abstract class JsonAggregator : Crawler {
     abstract fun pageUrl(base: String, page: Int): String
     abstract fun items(root: JsonElement): List<Pair<String, String>>   // (link da loja, URL de origem)
+    internal open suspend fun fetchBody(url: String): String = Http.getOk(url).body
     open fun hasNext(root: JsonElement, itemCount: Int): Boolean = false
 
     override suspend fun crawl(config: CrawlerConfig, log: (String) -> Unit, emit: suspend (Promotion) -> Unit) {
-        val seen = HashSet<String>()
+        val quota = CrawlQuota(config.maxOffersPerRun, config.addressLimits)
         var count = 0
         for (base in config.urls) {
+            if (!quota.sourceAvailable()) { log("$name: limite da fonte atingido nesta execução"); break }
             for (page in 1..config.maxPages) {
+                if (!quota.addressAvailable(base)) { log("$name: limite atingido para $base nesta execução"); break }
                 val url = pageUrl(base, page)
                 val root = try {
-                    lenientJson.parseToJsonElement(Http.getOk(url).body)
+                    lenientJson.parseToJsonElement(fetchBody(url))
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
                     log("$name: falha em $url: ${e.message}")
@@ -136,10 +142,11 @@ internal abstract class JsonAggregator : Crawler {
                 }
                 val items = items(root)
                 for ((link, origin) in items) {
+                    if (!quota.addressAvailable(base)) break
                     val clean = UrlUtils.sanitize(link) ?: continue
-                    if (seen.add(clean)) { count++; emit(Promotion(clean, origin, name)) }
+                    if (quota.take(base, clean)) { count++; emit(Promotion(clean, origin, name)) }
                 }
-                if (!hasNext(root, items.size)) break
+                if (!quota.addressAvailable(base) || !hasNext(root, items.size)) break
                 delay(config.callIntervalMs)
             }
         }

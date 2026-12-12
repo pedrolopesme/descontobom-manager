@@ -17,6 +17,8 @@ data class CrawlerConfig(
     val urls: List<String> = emptyList(),
     @SerialName("call_interval_ms") val callIntervalMs: Long = 1000,
     @SerialName("max_pages") val maxPages: Int = 10,
+    val maxOffersPerRun: Int = 0,
+    val addressLimits: Map<String, Int> = emptyMap(),
 )
 
 /** Link de oferta encontrado num site agregador. */

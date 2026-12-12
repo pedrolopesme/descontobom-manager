@@ -223,7 +223,7 @@ class Pipeline(private val ctx: Context) {
                                 if (src == null || !src.enabled) { PipelineState.log("${crawler.name}: desativado"); continue }
                                 if (src.activeUrls.isEmpty()) { PipelineState.log("${crawler.name}: nenhum endereço ativo"); continue }
                                 val base = cfg.crawlers.firstOrNull { it.name == crawler.name }
-                                val c = CrawlerConfig(crawler.name, true, src.activeUrls, base?.callIntervalMs ?: 1000, base?.maxPages ?: 10)
+                                val c = CrawlerConfig(crawler.name, true, src.activeUrls, base?.callIntervalMs ?: 1000, base?.maxPages ?: 10, src.maxOffers, src.urls.associate { it.url to it.maxOffers })
                                 launch {
                                     try {
                                         crawler.crawl(c, { PipelineState.log(it) }) { accept(it) }

@@ -1,0 +1,16 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import ts from 'typescript';
+const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2022}}).outputText;
+const uri=s=>'data:text/javascript;base64,'+Buffer.from(s).toString('base64');
+const read=async name=>compile(await readFile(new URL('../src/'+name+'.ts',import.meta.url),'utf8'));
+const admin=uri(await read('admin')),images=uri(await read('image-sources'));
+const code=(await read('store-settings')).replace("'./admin'",JSON.stringify(admin)).replace("'./image-sources'",JSON.stringify(images));
+const {manageSource}=await import(uri(code));
+function env(){let writes=[];const db={prepare(sql){return {sql,args:[],bind(...args){this.args=args;return this},async first(){if(sql.includes('SELECT name FROM sources'))return {name:'teste'};if(sql.includes('count(*)'))return {n:JSON.parse(this.args[0]).filter(x=>['https://one','https://two'].includes(x.url)).length};return null}}},async batch(stmts){writes.push(stmts.map(s=>({sql:s.sql,args:s.args})))}};return {DB:db,writes}}
+function form(general='7',urls=['https://one','https://two'],limits=['2','0']){const f=new FormData();f.set('source','teste');f.set('action','limits');f.set('source_limit',general);urls.forEach(x=>f.append('limit_url',x));limits.forEach(x=>f.append('limit_value',x));return f}
+function request(data,origin='https://manager.example'){return new Request('https://manager.example/enderecos',{method:'POST',headers:{Origin:origin},body:data})}
+test('salva limites da fonte e endereços na mesma operação',async()=>{const e=env(),r=await manageSource(request(form()),e);assert.equal(r.status,303);assert.match(r.headers.get('Location'),/r=limits/);assert.equal(e.writes.length,1);assert.equal(e.writes[0][0].args[1],7);assert.deepEqual(JSON.parse(e.writes[0][1].args[0]),[{url:'https://one',max:2},{url:'https://two',max:0}])});
+test('rejeita números inválidos, endereços alheios e origem diferente sem gravar',async()=>{const e=env();assert.equal((await manageSource(request(form('-1')),e)).status,400);assert.equal((await manageSource(request(form('1',['https://outro'],['1'])),e)).status,409);assert.equal((await manageSource(request(form(),'https://evil.example'),e)).status,403);assert.equal(e.writes.length,0)});
+test('zero indica ausência de limite sem apagar configurações de endereços',async()=>{const e=env(),r=await manageSource(request(form('0',['https://one'],['5'])),e);assert.equal(r.status,303);assert.equal(e.writes[0][0].args[1],0);assert.equal(JSON.parse(e.writes[0][1].args[0])[0].max,5)});

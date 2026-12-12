@@ -1,8 +1,8 @@
 import { adminify } from './admin';
 
 interface Env { DB: D1Database }
-type Source = { name: string; enabled: number; total: number; active: number; custom: number };
-type Address = { url: string; enabled: number; custom: number };
+type Source = { name: string; enabled: number; total: number; active: number; custom: number; max_offers: number };
+type Address = { url: string; enabled: number; custom: number; max_offers: number };
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -17,6 +17,7 @@ const STYLE = `<style>
 .src-head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
 .src-bulk{display:flex;gap:8px;padding-bottom:10px;flex-wrap:wrap}
 .src-add{display:flex;gap:8px;padding:14px 0 0;border-top:1px solid #f0edf3;margin-top:4px}.src-add input{flex:1;min-width:0;padding:10px;border:1px solid #dcd6e3;border-radius:8px;font:inherit}
+.source-limit-form{display:flex;align-items:end;gap:12px;flex-wrap:wrap}.source-limit-form label,.address-limit{font-size:12px;font-weight:650;color:#45394f}.source-limit-form input,.address-limit input{display:block;width:130px;margin-top:5px;padding:8px;border:1px solid #dcd6e3;border-radius:8px;font:inherit}.address-limit input{width:90px}.address-controls{display:flex;gap:10px;align-items:end;flex-wrap:wrap}@media(max-width:600px){.address-controls{width:100%;justify-content:flex-end}.address-limit input{width:85px}}
 .src-danger{border-color:#f1d2d2}.src-danger h2{color:#a42727}
 .list-filter{display:block;width:100%;max-width:380px;margin:4px 0 10px;padding:10px;border:1px solid #dcd6e3;border-radius:8px;font:inherit}
 .back{display:inline-block;margin-bottom:14px}
@@ -46,17 +47,19 @@ function flash(r: string) {
   let msg = '', ok = true;
   if (a) { const [n, dup, bad] = [+a[1], +a[2], +a[3]]; const parts = [plural(n, 'endereço adicionado', 'endereços adicionados')]; if (dup) parts.push(`${dup} já existia${dup === 1 ? '' : 'm'}`); if (bad) parts.push(plural(bad, 'inválido', 'inválidos')); msg = parts.join(' · '); ok = n > 0; }
   else if (d) msg = plural(+d[1], 'endereço removido', 'endereços removidos');
+  else if (r === 'limits') msg = 'Limites salvos.';
   return msg ? `<div class="success src-flash${ok ? '' : ' warn'}" role="status">${msg}</div>` : '';
 }
 
 function detailPage(s: Source, addresses: Address[], result = '') {
   const hidden = (action: string, extra = '') => `<input type="hidden" name="source" value="${esc(s.name)}"><input type="hidden" name="action" value="${action}">${extra}`;
-  const items = addresses.map(a => `<div class="row"><label class="pick"><input type="checkbox" name="url" value="${esc(a.url)}" form="bulk-delete" aria-label="Selecionar ${esc(a.url)}"><span class="muted">${esc(a.url)}${a.custom ? ' <span class="badge">personalizado</span>' : ''}</span></label><div style="display:flex;gap:8px;align-items:center">${toggleForm('url', a.url, a.enabled, `<input type="hidden" name="source" value="${esc(s.name)}">`)}<form method="post" action="/enderecos" data-confirm-msg="Remover este endereço?">${hidden('delete', `<input type="hidden" name="url" value="${esc(a.url)}">`)}<button class="danger" aria-label="Remover ${esc(a.url)}">Remover</button></form></div></div>`).join('');
+  const items = addresses.map(a => `<div class="row"><label class="pick"><input type="checkbox" name="url" value="${esc(a.url)}" form="bulk-delete" aria-label="Selecionar ${esc(a.url)}"><span class="muted">${esc(a.url)}${a.custom ? ' <span class="badge">personalizado</span>' : ''}</span></label><div class="address-controls"><label class="address-limit">Máx. por execução<input type="hidden" name="limit_url" value="${esc(a.url)}" form="source-limits"><input type="number" name="limit_value" min="0" max="100000" step="1" value="${a.max_offers}" form="source-limits" required aria-label="Máximo por execução: ${esc(a.url)}"></label>${toggleForm('url', a.url, a.enabled, `<input type="hidden" name="source" value="${esc(s.name)}">`)}<form method="post" action="/enderecos" data-confirm-msg="Remover este endereço?">${hidden('delete', `<input type="hidden" name="url" value="${esc(a.url)}">`)}<button class="danger" aria-label="Remover ${esc(a.url)}">Remover</button></form></div></div>`).join('');
   const body = `<a class="back" href="/fontes">← Voltar para fontes</a>
 <div class="page-heading"><div><div class="page-kicker">Fonte de ofertas</div><h1>${esc(s.name)}</h1><p>Gerencie o estado e os endereços que as Spiders leem nesta fonte.</p></div></div>
-${flash(result)}<div class="notice">As Spiders conectadas recebem estas configurações ao sincronizar com o Manager.</div>
+${flash(result)}<div class="notice">As alterações de limites passam a valer na próxima execução do crawler.</div>
 <section class="src-stats" aria-label="Resumo"><div class="card src-stat"><small>Situação</small><strong>${s.enabled ? 'Ativa' : 'Desativada'}</strong></div><div class="card src-stat"><small>Endereços ativos</small><strong>${s.active} / ${s.total}</strong></div><div class="card src-stat"><small>Personalizados</small><strong>${s.custom}</strong></div></section>
 <section class="panel src-section"><div class="src-head"><div><h2>Fonte ativa</h2><p class="sub" style="margin-bottom:0">Desativada, nenhum endereço desta fonte é lido, mesmo os ativos.</p></div>${toggleForm('source', s.name, s.enabled)}</div></section>
+<section class="panel src-section"><h2>Limites por execução</h2><p class="sub">Conta ofertas únicas identificadas antes dos filtros. O limite geral considera todos os endereços; o específico considera apenas aquele endereço. Zero significa sem limite. Os contadores recomeçam a cada execução.</p><form id="source-limits" class="source-limit-form" method="post" action="/enderecos">${hidden('limits')}<label>Máximo da fonte<input name="source_limit" type="number" min="0" max="100000" step="1" value="${s.max_offers}" required></label><button>Salvar limites</button></form></section>
 <section class="panel source src-section"><h2>Endereços</h2><p class="sub">Ative, desative ou remova endereços, um a um ou em lote. Para adicionar vários, cole um por linha. Remover não pode ser desfeito.</p><div class="url-list"><div class="src-bulk"><form method="post" action="/enderecos">${hidden('all')}<button>Ativar todos</button></form><form method="post" action="/enderecos">${hidden('none')}<button>Desativar todos</button></form></div><form id="bulk-delete" class="src-bulkbar" method="post" action="/enderecos" data-bulk data-confirm-msg="Remover {n} endereço(s) selecionado(s)? Essa ação não pode ser desfeita.">${hidden('delete_many')}<label><input type="checkbox" data-select-all="bulk-delete" aria-label="Selecionar todos os endereços visíveis"> Selecionar todos</label><button class="danger" disabled>Remover selecionados (<span data-bulk-count>0</span>)</button></form>${items || '<div class="muted" style="padding:12px 0">Nenhum endereço cadastrado.</div>'}<form class="src-add" method="post" action="/enderecos">${hidden('add_many')}<textarea name="urls" placeholder="Novos endereços, um por linha (https://…)" required aria-label="Novos endereços" rows="3"></textarea><button>Adicionar</button></form></div></section>
 <section class="panel src-section src-danger"><h2>Excluir fonte</h2><p class="sub">Apaga a fonte e seus ${plural(s.total, 'endereço', 'endereços')}. Essa ação não pode ser desfeita.</p><form method="post" action="/enderecos" data-confirm-msg="Excluir a fonte ${esc(s.name)} e todos os seus ${s.total} endereços? Essa ação não pode ser desfeita.">${hidden('delete_source')}<button class="danger">Excluir fonte</button></form></section>`;
   return shell(s.name, body);
@@ -64,7 +67,7 @@ ${flash(result)}<div class="notice">As Spiders conectadas recebem estas configur
 
 export async function sourcesPage(request: Request, env: Env, headers: Record<string, string>): Promise<Response> {
   const url = new URL(request.url);
-  const stats = `SELECT s.name,s.enabled,(SELECT COUNT(*) FROM source_urls u WHERE u.source=s.name) AS total,(SELECT COUNT(*) FROM source_urls u WHERE u.source=s.name AND u.enabled=1) AS active,(SELECT COUNT(*) FROM custom_source_urls c WHERE c.source=s.name) AS custom FROM sources s`;
+  const stats = `SELECT s.name,s.enabled,COALESCE((SELECT max_offers FROM source_limits l WHERE l.source=s.name),0) AS max_offers,(SELECT COUNT(*) FROM source_urls u WHERE u.source=s.name) AS total,(SELECT COUNT(*) FROM source_urls u WHERE u.source=s.name AND u.enabled=1) AS active,(SELECT COUNT(*) FROM custom_source_urls c WHERE c.source=s.name) AS custom FROM sources s`;
   if (url.pathname === '/fontes') {
     const rows = await env.DB.prepare(`${stats} ORDER BY s.name`).all<Source>();
     return new Response(listPage(rows.results), { headers });
@@ -72,6 +75,6 @@ export async function sourcesPage(request: Request, env: Env, headers: Record<st
   const name = url.searchParams.get('source') || '';
   const source = name ? await env.DB.prepare(`${stats} WHERE s.name=?`).bind(name).first<Source>() : null;
   if (!source) return new Response(shell('Fonte não encontrada', `<a class="back" href="/fontes">← Voltar para fontes</a><div class="card empty-state"><strong>Fonte não encontrada.</strong><p>Ela pode ter sido excluída.</p></div>`), { status: 404, headers });
-  const rows = await env.DB.prepare('SELECT u.url,u.enabled,EXISTS(SELECT 1 FROM custom_source_urls c WHERE c.source=u.source AND c.url=u.url) AS custom FROM source_urls u WHERE u.source=? ORDER BY u.url').bind(name).all<Address>();
+  const rows = await env.DB.prepare('SELECT u.url,u.enabled,COALESCE(l.max_offers,0) AS max_offers,EXISTS(SELECT 1 FROM custom_source_urls c WHERE c.source=u.source AND c.url=u.url) AS custom FROM source_urls u LEFT JOIN source_url_limits l ON l.source=u.source AND l.url=u.url WHERE u.source=? ORDER BY u.url').bind(name).all<Address>();
   return new Response(detailPage(source, rows.results, url.searchParams.get('r') || ''), { headers });
 }

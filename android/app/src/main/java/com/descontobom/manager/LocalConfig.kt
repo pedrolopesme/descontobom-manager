@@ -7,11 +7,11 @@ import kotlinx.serialization.json.Json
 
 /** Um endereço de listagem de um site de desconto. [custom] = adicionado à mão (pode ser removido). */
 @Serializable
-data class SourceUrl(val url: String, val enabled: Boolean = true, val custom: Boolean = false)
+data class SourceUrl(val url: String, val enabled: Boolean = true, val custom: Boolean = false, val maxOffers: Int = 0)
 
 /** Um site de desconto (crawler) e seus endereços. */
 @Serializable
-data class SourceEntry(val name: String, val enabled: Boolean = true, val urls: List<SourceUrl> = emptyList()) {
+data class SourceEntry(val name: String, val enabled: Boolean = true, val urls: List<SourceUrl> = emptyList(), val maxOffers: Int = 0) {
     val activeUrls get() = urls.filter { it.enabled }.map { it.url }
 }
 
@@ -93,7 +93,7 @@ data class LocalConfig(val sources: List<SourceEntry> = emptyList(), val stores:
             val sources = base.sources.map { b ->
                 val s = saved.sources.firstOrNull { it.name == b.name } ?: return@map b
                 val known = s.urls.map { it.url }.toSet()
-                b.copy(enabled = s.enabled, urls = s.urls + b.urls.filter { it.url !in known })
+                b.copy(enabled = s.enabled, urls = s.urls + b.urls.filter { it.url !in known }, maxOffers = s.maxOffers)
             }
             val stores = base.stores.map { b -> saved.stores.firstOrNull { it.domain == b.domain }?.let { b.copy(enabled = it.enabled, maxProducts = it.maxProducts, windowMinutes = it.windowMinutes, visionMode = it.visionMode, imageSources = it.imageSources) } ?: b }
             return LocalConfig(sources, stores)
