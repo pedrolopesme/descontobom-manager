@@ -20,7 +20,7 @@ const STYLE = `<style>
 .src-danger{border-color:#f1d2d2}.src-danger h2{color:#a42727}
 .list-filter{display:block;width:100%;max-width:380px;margin:4px 0 10px;padding:10px;border:1px solid #dcd6e3;border-radius:8px;font:inherit}
 .back{display:inline-block;margin-bottom:14px}
-.src-bulkbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:6px 0 12px}.src-bulkbar label{display:flex;gap:8px;align-items:center;font-size:13px;font-weight:600;cursor:pointer}
+.src-bulkbar button{gap:0!important}.src-bulkbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:6px 0 12px}.src-bulkbar label{display:flex;gap:8px;align-items:center;font-size:13px;font-weight:600;cursor:pointer}
 .pick{display:flex;gap:12px;align-items:center;flex:1;min-width:0;cursor:pointer}input[type=checkbox]{width:17px;height:17px;accent-color:#7732e3;flex:none;cursor:pointer}
 .src-add textarea{flex:1;min-width:0;padding:10px;border:1px solid #dcd6e3;border-radius:8px;font:inherit;resize:vertical;min-height:84px}.src-add{align-items:flex-start;flex-wrap:wrap}.src-add button{align-self:flex-start}
 .src-flash{border-radius:10px;padding:12px 15px;margin-bottom:20px;font-size:13px;background:#e9f7ee;border:1px solid #c6e8d1;color:#1f6b3a}.src-flash.warn{background:#fff6e5;border-color:#f3dfb2;color:#8a5a00}

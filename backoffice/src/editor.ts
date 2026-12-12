@@ -49,4 +49,53 @@ export const editorScript = String.raw`(() => {
  const input=document.querySelector('#picture-url'), preview=document.querySelector('#picture-preview'), empty=document.querySelector('#picture-empty'), file=document.querySelector('#picture-file'), upload=document.querySelector('#picture-upload'), message=document.querySelector('#picture-message');
  if(input && preview){const refresh=()=>{const v=input.value.trim();try{const u=new URL(v);if(!['http:','https:'].includes(u.protocol))throw Error();preview.src=u.href;preview.hidden=false;empty.hidden=true}catch{preview.hidden=true;empty.hidden=false}};input.addEventListener('input',refresh);preview.addEventListener('error',()=>{preview.hidden=true;empty.hidden=false;empty.textContent='Não foi possível carregar a imagem.'});refresh();}
  if(upload && file){upload.addEventListener('click',async()=>{if(!file.files.length){message.textContent='Escolha uma imagem primeiro.';return}upload.disabled=true;message.textContent='Enviando imagem…';try{const data=new FormData();data.append('image',file.files[0]);const response=await fetch('/imagem/upload',{method:'POST',body:data});const result=await response.json();if(!response.ok)throw Error(result.error||'Falha ao enviar imagem.');input.value=result.url;input.dispatchEvent(new Event('input'));message.textContent='Imagem enviada. Salve a oferta para aplicar.';file.value=''}catch(e){message.textContent=e.message||'Falha ao enviar imagem.'}finally{upload.disabled=false}})}
+ // --- Lista: filtros que se aplicam ao mudar, imagens quebradas e aviso já exibido ---
+ document.querySelectorAll('select[data-autosubmit]').forEach(el=>el.addEventListener('change',()=>{if(el.form.requestSubmit)el.form.requestSubmit();else el.form.submit()}));
+ document.querySelectorAll('img.pub-img').forEach(img=>{const broken=()=>img.classList.add('broken');if(img.complete&&!img.naturalWidth)broken();else img.addEventListener('error',broken)});
+ if(/[?&]r=/.test(location.search)){const u=new URL(location.href);u.searchParams.delete('r');history.replaceState(null,'',u.pathname+u.search+u.hash)}
+
+ // --- Edição: prévia ao vivo, contadores, desconto, checklist e alterações não salvas ---
+ const ed=document.querySelector('#ed-form');
+ if(ed){
+  const q=s=>document.querySelector(s), field=n=>ed.querySelector('[name="'+n+'"]');
+  const money=n=>'R$ '+n.toFixed(2).replace('.',',').replace(/\B(?=(\d{3})+(?!\d))/g,'.');
+  const validUrl=v=>{try{const u=new URL(v);return u.protocol==='http:'||u.protocol==='https:'}catch(e){return false}};
+  const name=field('name'), price=field('price'), full=field('full_price'), pic=q('#picture-url'), seoT=field('seo_title'), seoD=field('seo_description'), desc=q('#description-source'), box=q('#rich-editor'), newTags=q('#new-tags');
+  const plainDesc=()=>{const html=box&&!box.hidden?box.innerHTML:(desc?desc.value:'');const d=new DOMParser().parseFromString(html,'text/html').body;return (d.textContent||'').replace(/\s+/g,' ').trim()};
+  const snapshot=()=>new URLSearchParams(new FormData(ed)).toString()+'|'+(box?box.innerHTML:'');
+  let initial=null;
+  function update(){
+   const p=parseFloat(price.value), f=parseFloat(full.value), pct=f>p&&p>0?Math.round((f-p)/f*100):0, bad=f>0&&p>0&&f<p;
+   full.setCustomValidity(bad?'O preço original deve ser zero ou maior que o preço da oferta.':'');
+   const hint=q('#ed-discount');
+   if(hint){hint.className='hint'+(bad?' bad':'');hint.textContent=!(p>0)?'Informe o preço da oferta.':bad?'O preço original está menor que o da oferta.':pct?'Desconto de '+pct+'% · economia de '+money(f-p)+'.':'Sem desconto exibido: o preço original é zero ou igual ao da oferta.'}
+   const nm=name.value.trim();
+   q('#pv-name').textContent=nm||'Sem nome';
+   q('#pv-price').textContent=p>0?money(p):'—';
+   q('#pv-full').textContent=pct?money(f):'';
+   const pp=q('#pv-pct');pp.textContent=pct?'-'+pct+'%':'';pp.hidden=!pct;
+   const img=q('#pv-img'), u=pic.value.trim();if(validUrl(u)){if(img.getAttribute('src')!==u)img.src=u;img.hidden=false}else img.hidden=true;
+   document.querySelectorAll('[data-count-for]').forEach(c=>{const el=field(c.dataset.countFor);if(!el)return;const n=el.value.length,rec=+c.dataset.rec;c.textContent=n+' / '+rec+(c.dataset.countFor==='name'?'':' recomendados');c.classList.toggle('over',n>rec)});
+   const text=plainDesc();
+   q('#serp-title').textContent=seoT.value.trim()||nm||'Título da oferta';
+   q('#serp-desc').textContent=seoD.value.trim()||text.slice(0,160)||'Sem descrição.';
+   const cats=ed.querySelectorAll('input[name=category]:checked').length, all=ed.querySelectorAll('input[name=category]').length;
+   const tc=q('#tax-count');if(tc)tc.textContent=cats;
+   const cs=q('#cat-summary');if(cs)cs.textContent='('+cats+' de '+all+' selecionadas)';
+   const added=(newTags?newTags.value:'').split(',').map(x=>x.trim()).filter(Boolean);
+   const prev=q('#new-tags-preview');if(prev){prev.textContent='';added.forEach(t=>{const s=document.createElement('span');s.className='chip';s.textContent=t;prev.appendChild(s)})}
+   const kept=Array.from(ed.querySelectorAll('input[name=remove_tag]')).filter(x=>!x.checked).length;
+   const checks={picture:validUrl(u)&&!(img.dataset.broken==='1'),discount:pct>0,description:text.length>=40,seo:seoT.value.length<=60&&seoD.value.length<=160,category:cats>0,tags:kept+added.length>0};
+   let ok=0;document.querySelectorAll('#ed-checklist [data-check]').forEach(li=>{const v=!!checks[li.dataset.check];li.classList.toggle('ok',v);if(v)ok++});
+   const sum=q('#check-summary');if(sum)sum.textContent=ok+'/6';
+   if(initial!==null){const dirty=snapshot()!==initial, bar=q('#ed-savebar');bar.classList.toggle('dirty',dirty);q('#ed-dirty').textContent=dirty?'Alterações não salvas':'Nenhuma alteração'}
+  }
+  const pvImg=q('#pv-img');pvImg.addEventListener('error',()=>{pvImg.dataset.broken='1';pvImg.hidden=true;update()});pvImg.addEventListener('load',()=>{if(pvImg.dataset.broken){delete pvImg.dataset.broken;update()}});
+  ed.addEventListener('input',update);ed.addEventListener('change',update);
+  const filter=q('#cat-filter');
+  if(filter)filter.addEventListener('input',()=>{const v=filter.value.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().trim();ed.querySelectorAll('.taxonomy-checks label').forEach(l=>{l.hidden=!!v&&!l.textContent.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().includes(v)})});
+  update();
+  setTimeout(()=>{initial=snapshot();update()},0);
+  document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key==='s'){e.preventDefault();if(ed.requestSubmit)ed.requestSubmit();else ed.submit()}});
+ }
 })();`;

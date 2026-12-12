@@ -110,8 +110,9 @@ export const uiScript = String.raw`(() => {
  if (/[?&]salvo=1/.test(location.search)) { const u = new URL(location.href); u.searchParams.delete('salvo'); history.replaceState(null, '', u); }
 // --- Seleção em massa: checkboxes ligados a um formulário (atributo form) com contador e botão que só vale com itens marcados ---
  function bulkState(f) {
-  const boxes = $$('input[type=checkbox][form="' + f.id + '"]'), shown = boxes.filter(b => { const r = b.closest('.row'); return !r || !r.hidden; });
-  const n = boxes.filter(b => b.checked).length, all = $('input[data-select-all="' + f.id + '"]'), count = $('[data-bulk-count]', f), btn = $('button', f);
+  const fid = f.getAttribute('id'); // f.id pode ser sombreado por campos com name="id"
+  const boxes = $$('input[type=checkbox][form="' + fid + '"]'), shown = boxes.filter(b => { const r = b.closest('.row'); return !r || !r.hidden; });
+  const n = boxes.filter(b => b.checked).length, all = $('input[data-select-all="' + fid + '"]'), count = $('[data-bulk-count]', f), btn = $('button', f);
   if (count) count.textContent = String(n);
   if (btn && !btn.dataset.label) btn.disabled = n === 0;
   if (all) { const sel = shown.filter(b => b.checked).length; all.checked = shown.length > 0 && sel === shown.length; all.indeterminate = sel > 0 && sel < shown.length; }
@@ -133,7 +134,7 @@ export const uiScript = String.raw`(() => {
  document.addEventListener('submit', e => {
   const f = e.target, msg = f && f.getAttribute && f.getAttribute('data-confirm-msg');
   if (!msg) return;
-  const n = f.id ? $$('input[type=checkbox][form="' + f.id + '"]:checked').length : 0;
+  const n = f.getAttribute('id') ? $$('input[type=checkbox][form="' + f.getAttribute('id') + '"]:checked').length : 0;
   if (!window.confirm(msg.replace('{n}', String(n)))) e.preventDefault();
 }, true);
 })();`;
