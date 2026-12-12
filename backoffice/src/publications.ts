@@ -1,5 +1,5 @@
 import { adminify } from './admin';
-import { reclassify } from './classify';
+import { reclassify, optimizeDescription } from './classify';
 
 interface Env { CATALOG_DB: D1Database; DB: D1Database; SETTINGS_ENCRYPTION_KEY?: string }
 type Row = { product_id: string; id: number; slug: string; name: string; discounted_price: number; full_price: number; picture: string; url: string; store_name: string; publish_on: string; html_description: string; seo_title: string; seo_description: string };
@@ -212,7 +212,7 @@ ${saved ? '<div class="flash success" role="status">Alterações salvas. Podem l
 </section>
 
 <section class="editor-panel" id="panel-publication" role="tabpanel" aria-labelledby="tab-publication"><h2>Descrição</h2><p>Texto exibido na página da oferta. Ao colar, a formatação externa é removida.</p>
-<label class="f" for="description-source" style="margin:0">Descrição</label><div id="editor-toolbar" class="editor-toolbar" role="toolbar" aria-label="Formatação da descrição" hidden><button type="button" data-command="bold" title="Negrito"><strong>N</strong></button><button type="button" data-command="italic" title="Itálico"><em>I</em></button><button type="button" data-command="underline" title="Sublinhado"><u>S</u></button><button type="button" data-command="formatBlock" data-value="h2">Título</button><button type="button" data-command="formatBlock" data-value="p">Parágrafo</button><button type="button" data-command="insertUnorderedList">• Lista</button><button type="button" data-command="insertOrderedList">1. Lista</button><button type="button" data-command="createLink">Link</button><button type="button" data-command="removeFormat">Limpar</button></div><div id="rich-editor" class="rich-editor" contenteditable="true" role="textbox" aria-label="Descrição da oferta" aria-multiline="true" hidden></div><textarea id="description-source" name="description" maxlength="50000">${esc(row.html_description)}</textarea>
+<div class="ai-box"><button type="button" id="optimize-description" data-id="${id}">✦ Otimizar descrição com IA</button><button type="button" id="undo-description-optimization" class="soft" hidden>Desfazer otimização</button><span id="optimize-description-status" role="status" aria-live="polite">Usa o texto atual e o modelo do editor. Revise antes de salvar.</span></div><label class="f" for="description-source" style="margin:0">Descrição</label><div id="editor-toolbar" class="editor-toolbar" role="toolbar" aria-label="Formatação da descrição" hidden><button type="button" data-command="bold" title="Negrito"><strong>N</strong></button><button type="button" data-command="italic" title="Itálico"><em>I</em></button><button type="button" data-command="underline" title="Sublinhado"><u>S</u></button><button type="button" data-command="formatBlock" data-value="h2">Título</button><button type="button" data-command="formatBlock" data-value="p">Parágrafo</button><button type="button" data-command="insertUnorderedList">• Lista</button><button type="button" data-command="insertOrderedList">1. Lista</button><button type="button" data-command="createLink">Link</button><button type="button" data-command="removeFormat">Limpar</button></div><div id="rich-editor" class="rich-editor" contenteditable="true" role="textbox" aria-label="Descrição da oferta" aria-multiline="true" hidden></div><textarea id="description-source" name="description" maxlength="50000">${esc(row.html_description)}</textarea>
 </section>
 
 <section class="editor-panel" id="panel-seo" role="tabpanel" aria-labelledby="tab-seo"><h2>SEO</h2><p>Como a oferta aparece no Google. Em branco, o site usa o nome da oferta.</p>
@@ -255,10 +255,11 @@ export async function publications(request: Request, env: Env, headers: Record<s
     return redirect(withParam(safeBack(String(data.get('de') || '')), 'r', 'off.' + n));
   }
 
-  const match = path.match(/^\/publicacoes\/(\d+)(?:\/(editar|desativar|reclassificar))?$/);
+  const match = path.match(/^\/publicacoes\/(\d+)(?:\/(editar|desativar|reclassificar|otimizar-descricao))?$/);
   if (!match) return new Response('Não encontrado', { status: 404, headers });
   const id = Number(match[1]);
   if (match[2] === 'reclassificar') return reclassify(request, env, id);
+  if (match[2] === 'otimizar-descricao') return optimizeDescription(request, env, id);
   const row = await db.prepare(`SELECT pb.id,cl.product_id,cl.slug,p.name,p.discounted_price,p.full_price,p.picture,p.url,s.name AS store_name,pb.publish_on,pb.html_description,pb.seo_title,pb.seo_description FROM publishings pb JOIN catalog_latest cl ON cl.product_id=pb.product_id AND cl.publishing_id=pb.id JOIN products p ON p.id=cl.product_id LEFT JOIN stores s ON s.id=cl.store_id WHERE pb.id=? AND pb.deleted_at IS NULL AND p.deleted_at IS NULL`).bind(id).first<Row>();
   if (!row) return new Response(wrap('Oferta não encontrada', `<a class="back-link" href="/publicacoes">← Publicações</a><div class="card empty-state"><strong>Oferta não encontrada</strong><p>Ela pode ter sido desativada ou substituída por uma publicação mais recente.</p></div>`), { status: 404, headers });
   const back = safeBack(url.searchParams.get('de'));

@@ -1,7 +1,7 @@
 export const editorScript = String.raw`(() => {
  const source=document.querySelector('#description-source'), box=document.querySelector('#rich-editor'), toolbar=document.querySelector('#editor-toolbar');
  if(source && box && toolbar){
-  const allowed=new Set(['P','BR','STRONG','B','EM','I','U','S','UL','OL','LI','H2','H3','H4','BLOCKQUOTE','A','DIV','SPAN']);
+  const allowed=new Set(['P','BR','STRONG','B','EM','I','U','S','UL','OL','LI','H2','H3','H4','DL','DT','DD','BLOCKQUOTE','A','DIV','SPAN']);
   function clean(html){const doc=new DOMParser().parseFromString(html,'text/html'); function visit(node){for(const child of [...node.childNodes]) {if(child.nodeType!==1) continue; if(['SCRIPT','STYLE','IFRAME','OBJECT','SVG','MATH'].includes(child.tagName)){child.remove();continue} visit(child); if(!allowed.has(child.tagName)){child.replaceWith(...child.childNodes);continue} for(const attr of [...child.attributes]) if(attr.name!=='href'||child.tagName!=='A') child.removeAttribute(attr.name); if(child.tagName==='A' && !/^(https?:|mailto:)/i.test(child.getAttribute('href')||'')) child.removeAttribute('href'); }} visit(doc.body);return doc.body.innerHTML;}
   box.innerHTML=clean(source.value); box.hidden=false; toolbar.hidden=false; source.hidden=true;
   let changed=false; box.addEventListener('input',()=>{changed=true});
@@ -9,6 +9,28 @@ export const editorScript = String.raw`(() => {
   toolbar.addEventListener('mousedown',e=>{if(e.target.closest('button'))e.preventDefault()});
   toolbar.addEventListener('click',e=>{const button=e.target.closest('button');if(!button)return;const cmd=button.dataset.command; box.focus(); if(cmd==='createLink'){const link=prompt('Endereço do link (https://...)');if(!link)return;try{const u=new URL(link);if(!['http:','https:'].includes(u.protocol))throw Error();document.execCommand(cmd,false,u.href)}catch{alert('Informe um endereço HTTP ou HTTPS válido.');return}}else if(cmd==='formatBlock')document.execCommand(cmd,false,button.dataset.value);else document.execCommand(cmd,false,null);changed=true});
   source.form.addEventListener('submit',()=>{if(changed)source.value=clean(box.innerHTML)});
+  const optimize=document.querySelector('#optimize-description'), status=document.querySelector('#optimize-description-status'), undo=document.querySelector('#undo-description-optimization');
+  if(optimize && status && undo){
+   let previous=null;
+   const update=html=>{box.innerHTML=clean(html);box.dispatchEvent(new Event('input',{bubbles:true}))};
+   undo.addEventListener('click',()=>{if(previous===null)return;update(previous);previous=null;undo.hidden=true;status.textContent='O texto anterior foi restaurado. Salve a oferta para aplicar.'});
+   optimize.addEventListener('click',async()=>{
+    const snapshot=box.innerHTML, text=box.innerText.trim(),name=source.form.querySelector('input[name=name]')?.value||'';
+    if(!text){status.textContent='Escreva uma descrição antes de otimizá-la.';return}
+    if(text.length>50000){status.textContent='A descrição deve ter até 50.000 caracteres.';return}
+    optimize.disabled=true;undo.disabled=true;status.textContent='Otimizando descrição com IA…';
+    try{
+     const response=await fetch('/publicacoes/'+encodeURIComponent(optimize.dataset.id)+'/otimizar-descricao',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({description:text,name})});
+     const result=await response.json();if(!response.ok)throw Error(result.error||'Não foi possível otimizar a descrição.');
+     if(box.innerHTML!==snapshot||(source.form.querySelector('input[name=name]')?.value||'')!==name)throw Error('Você alterou a descrição ou o nome durante a consulta. Suas edições foram mantidas; tente novamente.');
+     if(typeof result.html!=='string'||!result.html.trim())throw Error('A IA não retornou uma descrição válida.');
+     const safe=clean(result.html),parsed=new DOMParser().parseFromString(safe,'text/html');
+     if(!parsed.body.textContent.trim()||safe.length>50000)throw Error('A IA retornou uma descrição vazia ou longa demais.');
+     previous=snapshot;update(safe);undo.hidden=false;status.textContent='Descrição otimizada. Revise e clique em Salvar alterações.';
+    }catch(e){status.textContent=e.message||'Não foi possível otimizar a descrição.'}finally{optimize.disabled=false;undo.disabled=false}
+   });
+  }
+
  }
  const tabs=document.querySelector('.editor-tabs');
  if(tabs){
