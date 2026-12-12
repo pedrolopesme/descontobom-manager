@@ -36,6 +36,9 @@ export const uiScript = String.raw`(() => {
 
  // --- Interruptores: salvam sem recarregar a página (a posição de rolagem e os blocos abertos são preservados) ---
  function recount(form, kind) {
+  const sw = $('.switch', form), holder = form.closest('[data-state]');
+  if (sw && holder) holder.setAttribute('data-state', sw.classList.contains('on') ? 'on' : 'off');
+  refreshCounts();
   if (kind === 'store') {
    const panel = form.closest('.panel'), sub = panel && $('.sub', panel);
    if (!sub) return;
@@ -135,7 +138,7 @@ export const uiScript = String.raw`(() => {
   const boxes = $$('input[type=checkbox][form="' + fid + '"]'), shown = boxes.filter(b => { const r = b.closest('.row'); return !r || !r.hidden; });
   const n = boxes.filter(b => b.checked).length, all = $('input[data-select-all="' + fid + '"]'), count = $('[data-bulk-count]', f), btn = $('button', f);
   if (count) count.textContent = String(n);
-  if (btn && !btn.dataset.label) btn.disabled = n === 0;
+  $$('button', f).forEach(b => { if (!b.dataset.label) b.disabled = n === 0; });
   if (all) { const sel = shown.filter(b => b.checked).length; all.checked = shown.length > 0 && sel === shown.length; all.indeterminate = sel > 0 && sel < shown.length; }
  }
  $$('form[data-bulk]').forEach(bulkState);
@@ -150,6 +153,48 @@ export const uiScript = String.raw`(() => {
  });
  document.addEventListener('input', e => {
   if (e.target instanceof Element && e.target.classList.contains('list-filter')) $$('form[data-bulk]').forEach(bulkState);
+ });
+
+ // --- Contadores ligados a interruptores: [data-count-on=id] e [data-bar=id] contam os .switch.on dentro de #id ---
+ function refreshCounts() {
+  $$('[data-count-on]').forEach(el => { const s = document.getElementById(el.getAttribute('data-count-on')); if (s) el.textContent = String($$('.switch.on', s).length); });
+  $$('[data-bar]').forEach(el => { const s = document.getElementById(el.getAttribute('data-bar')); if (!s) return; const all = $$('.switch', s).length, on = $$('.switch.on', s).length; el.style.width = (all ? Math.round(on / all * 100) : 0) + '%'; });
+ }
+
+ // --- Busca e filtro por situação em listas (#id > .row com data-state="on|off" e data-custom) ---
+ function applyFilter(id) {
+  const list = document.getElementById(id); if (!list) return;
+  const q = $('[data-filter-q="' + id + '"]'), st = $('[data-filter-state="' + id + '"][aria-pressed="true"]');
+  const term = plain(q ? q.value.trim() : ''), mode = st ? st.getAttribute('data-value') : 'all';
+  const rows = $$(':scope > .row', list); let shown = 0;
+  for (const r of rows) {
+   const okState = mode === 'all' || (mode === 'custom' ? r.getAttribute('data-custom') === '1' : r.getAttribute('data-state') === mode);
+   const hit = okState && (!term || plain(r.textContent).includes(term));
+   r.hidden = !hit;
+   if (hit) shown++; else { const c = $('input[type=checkbox]', r); if (c) c.checked = false; }   // nada escondido fica selecionado
+  }
+  const count = $('[data-filter-count="' + id + '"]'); if (count) count.textContent = shown === rows.length ? rows.length + ' no total' : shown + ' de ' + rows.length;
+  const none = $('[data-filter-none="' + id + '"]'); if (none) none.hidden = shown > 0 || rows.length === 0;
+  $$('form[data-bulk]').forEach(bulkState);
+ }
+ document.addEventListener('input', e => { const id = e.target instanceof Element && e.target.getAttribute('data-filter-q'); if (id) applyFilter(id); });
+ document.addEventListener('keydown', e => { const t = e.target; if (e.key === 'Escape' && t instanceof HTMLInputElement && t.hasAttribute('data-filter-q') && t.value) { t.value = ''; applyFilter(t.getAttribute('data-filter-q')); } });
+ document.addEventListener('click', e => {
+  const b = e.target instanceof Element ? e.target.closest('[data-filter-state]') : null;
+  if (!b) return;
+  const id = b.getAttribute('data-filter-state');
+  $$('[data-filter-state="' + id + '"]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  applyFilter(id);
+ });
+ $$('[data-filter-q]').forEach(i => applyFilter(i.getAttribute('data-filter-q')));
+
+ // --- Conta as linhas de um textarea (ex.: endereços a adicionar) ---
+ document.addEventListener('input', e => {
+  const t = e.target;
+  if (!(t instanceof HTMLTextAreaElement) || !t.hasAttribute('data-count-lines')) return;
+  const out = document.getElementById(t.getAttribute('data-count-lines')); if (!out) return;
+  const n = t.value.split(/\s+/).filter(Boolean).length;
+  out.textContent = n ? n + (n === 1 ? ' endereço' : ' endereços') + (n > 300 ? ' (máximo 300 por vez)' : '') : '';
  });
 
  // Listas reordenáveis (origem da imagem da loja): as setas trocam a linha de lugar; a ordem do DOM é a ordem enviada.
@@ -174,7 +219,7 @@ export const uiScript = String.raw`(() => {
  });
 
  document.addEventListener('submit', e => {
-  const f = e.target, msg = f && f.getAttribute && f.getAttribute('data-confirm-msg');
+  const f = e.target, sub = e.submitter, msg = (sub && sub.getAttribute('data-confirm-msg')) || (f && f.getAttribute && f.getAttribute('data-confirm-msg'));
   if (!msg) return;
   const n = f.getAttribute('id') ? $$('input[type=checkbox][form="' + f.getAttribute('id') + '"]:checked').length : 0;
   if (!window.confirm(msg.replace('{n}', String(n)))) e.preventDefault();
