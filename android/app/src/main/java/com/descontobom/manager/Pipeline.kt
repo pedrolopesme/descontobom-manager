@@ -187,10 +187,22 @@ class Pipeline(private val ctx: Context) {
             coroutineScope {
                 var crawlJob: Job? = null
 
+                suspend fun resolveStoreLink(url: String): String? = when {
+                    AmazonLinks.handles(url) -> {
+                        if (!LocalConfig.load(ctx).storeEnabled("amazon.com.br")) {
+                            skippedStores.merge("amazon.com.br", 1, Int::plus)
+                            PipelineState.log("Amazon: link ignorado, loja desativada no Manager")
+                            null
+                        } else AmazonLinks.resolve(url)
+                    }
+                    UrlUtils.isMagaluShortLink(url) -> MagaluLinks.resolveShort(url)
+                    else -> url
+                }
+
                 // Recebe cada link de loja assim que um crawler o descobre.
                 suspend fun accept(raw: Promotion) {
                     // Igual ao modo por link: limpa o endereço (Amazon vira /dp/ASIN, tira rastreio) antes de ler a loja.
-                    val resolved = if (UrlUtils.isMagaluShortLink(raw.url)) MagaluLinks.resolveShort(raw.url) ?: return else raw.url
+                    val resolved = resolveStoreLink(raw.url) ?: return
                     val p = raw.copy(url = UrlUtils.sanitize(resolved) ?: resolved)
                     if (!found.add(p.url)) {
                         PipelineState.log("${p.crawler}: oferta repetida nesta execução, ignorada: ${p.url.take(160)}")
@@ -224,7 +236,7 @@ class Pipeline(private val ctx: Context) {
                 crawlJob = launch {
                     try {
                         if (singleUrl != null) {
-                            val target = if (UrlUtils.isMagaluShortLink(singleUrl)) MagaluLinks.resolveShort(singleUrl) else singleUrl
+                            val target = resolveStoreLink(singleUrl)
                             val clean = target?.let { UrlUtils.sanitize(it) }
                             if (clean == null) { PipelineState.log("Link inválido"); return@launch }
                             queued.incrementAndGet()

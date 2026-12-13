@@ -52,6 +52,9 @@ object UrlUtils {
         if (uri.scheme != "http" && uri.scheme != "https") return null
         val host = uri.host?.lowercase() ?: return null
 
+        // Os encurtadores podem precisar da consulta para resolver o destino correto.
+        if (AmazonLinks.handles(url)) return "${uri.scheme}://${uri.rawAuthority}${uri.rawPath.orEmpty()}${uri.rawQuery?.let { "?$it" }.orEmpty()}"
+
         if (host.endsWith("amazon.com.br") || host.endsWith("amazon.com")) {
             val asin = Regex("/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})").find(uri.path.orEmpty())?.groupValues?.get(1)
             return if (asin != null) "https://www.amazon.com.br/dp/$asin" else null
