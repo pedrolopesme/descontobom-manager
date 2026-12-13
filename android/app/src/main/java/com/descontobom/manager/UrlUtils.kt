@@ -57,6 +57,12 @@ object UrlUtils {
             return if (asin != null) "https://www.amazon.com.br/dp/$asin" else null
         }
         if (host.endsWith("mercadolivre.com.br") || host.endsWith("mercadolivre.com")) {
+            // Em /social/ a consulta identifica a oferta exibida. Não é só rastreamento:
+            // remover ref e os demais parâmetros pode abrir a lista geral do parceiro.
+            if (isMercadoLivrePartnerPage(url)) {
+                val query = uri.rawQuery?.let { "?$it" }.orEmpty()
+                return "${uri.scheme}://${uri.rawAuthority}${uri.rawPath.orEmpty()}$query"
+            }
             // O anúncio vem no parâmetro (pdp_filters=item_id:MLB… ou wid=MLB…): mantém só ele.
             val keep = uri.rawQuery?.split("&")?.filter { it.startsWith("pdp_filters=") || it.startsWith("wid=") }.orEmpty()
             val q = if (keep.isEmpty()) "" else "?" + keep.joinToString("&")
