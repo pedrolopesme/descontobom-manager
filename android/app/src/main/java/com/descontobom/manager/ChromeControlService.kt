@@ -151,6 +151,17 @@ class ChromeControlService : AccessibilityService() {
         for (id in listOf("$FIREFOX:id/mozac_browser_toolbar_edit_url_view", "$FIREFOX:id/mozac_browser_toolbar_url_view", "$FIREFOX:id/url_bar_title")) {
             root.findAccessibilityNodeInfosByViewId(id)?.firstOrNull()?.let { return it }
         }
+        root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }?.let { return it }
+        // O Firefox recente usa IDs sem prefixo de pacote na barra Compose.
+        // Retorna o nó de texto, não seu ancestral clicável, para não perder a URL.
+        var composeBox: AccessibilityNodeInfo? = null
+        fun findComposeBox(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || composeBox != null || depth > 60 || n.className?.toString() == "android.webkit.WebView") return
+            if (BrowserAddress.isFirefoxUrlBox(n.viewIdResourceName)) { composeBox = n; return }
+            for (i in 0 until n.childCount) findComposeBox(n.getChild(i), depth + 1)
+        }
+        findComposeBox(root, 0)
+        composeBox?.let { return it }
         // A barra do Firefox não tem id (é Compose). Ela fica FORA da WebView da página: procura o campo editável ali
         // (modo de edição) ou o texto clicável com cara de endereço (modo normal). Nunca desce na WebView.
         var editable: AccessibilityNodeInfo? = null
@@ -162,10 +173,7 @@ class ChromeControlService : AccessibilityService() {
             if (n.isEditable) { editable = n; return }
             val label = (n.text ?: n.contentDescription)?.toString().orEmpty()
             if (urlLike == null && label.length < 200 && domain.containsMatchIn(label)) {
-                var c: AccessibilityNodeInfo? = n
-                var hops = 0
-                while (c != null && !c.isClickable && hops < 5) { c = c.parent; hops++ }
-                urlLike = if (c != null && c.isClickable) c else n
+                urlLike = n
             }
             for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
         }
@@ -205,10 +213,15 @@ class ChromeControlService : AccessibilityService() {
             val node = urlBar()
             val shown = node?.text?.toString()?.trim().orEmpty()
             PipelineState.log("Chrome: barra (tentativa $attempt) = '${shown.take(120)}', dica=${node?.isShowingHintText}")
-            if (shown.isNotBlank() && node?.isShowingHintText != true && !shown.contains(' ')) { text = shown; break }
+            if (node?.isShowingHintText != true && BrowserAddress.normalize(shown) != null) { text = shown; break }
         }
-        if (text.isBlank()) return null
-        return if (text.startsWith("http")) text else "https://$text"
+        val result = BrowserAddress.normalize(text)
+        // A barra pode estar em edição com o teclado aberto; feche-a antes de capturar a página.
+        if (rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.isEditable == true) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            delay(300)
+        }
+        return result
     }
 
     /**
