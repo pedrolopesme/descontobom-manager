@@ -1,6 +1,7 @@
 // Painel da página inicial: ofertas publicadas por loja nos últimos 7 dias (fuso de São Paulo).
 // Tudo é renderizado no servidor (SVG + CSS): o CSP do backoffice não permite scripts inline.
-interface Env { CATALOG_DB: D1Database }
+import { localParts, parseList, validTime } from './dispatch';
+interface Env { CATALOG_DB: D1Database; DB: D1Database }
 type Row = { d: string; s: string; c: number };
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -20,13 +21,19 @@ const nice = (max: number) => {
 };
 const fmt = (n: number) => n.toLocaleString('pt-BR');
 
-export async function publicationsDashboard(env: Env): Promise<string> {
-  const todayBrt = Date.now() - BRT_OFFSET_MS;
+export async function publicationsDashboard(env: Env, now = new Date()): Promise<string> {
+  const todayBrt = now.getTime() - BRT_OFFSET_MS;
   const days = Array.from({ length: DAYS }, (_, i) => ymd(todayBrt - (DAYS - 1 - i) * 86400_000));
-  const { results } = await env.CATALOG_DB.prepare(
-    `SELECT date(publish_on,'-3 hours') AS d, COALESCE(NULLIF(store_name,''),'Sem loja') AS s, COUNT(*) AS c
-     FROM publishings WHERE publish_on >= ? GROUP BY d, s`
-  ).bind(days[0]).all<Row>();
+  const [daily, hourlyRows] = await Promise.all([
+    env.CATALOG_DB.prepare(`SELECT date(publish_on,'-3 hours') AS d, COALESCE(NULLIF(store_name,''),'Sem loja') AS s, COUNT(*) AS c
+     FROM publishings WHERE publish_on >= ? GROUP BY d, s`).bind(days[0]).all<Row>(),
+    env.CATALOG_DB.prepare(`SELECT CAST(strftime('%H',publish_on,'-3 hours') AS INTEGER) AS hour, COUNT(*) AS c
+     FROM publishings WHERE publish_on >= ? AND publish_on < ? AND date(publish_on,'-3 hours') = ? GROUP BY hour ORDER BY hour`)
+      .bind(days[DAYS-1], ymd(todayBrt + 2 * 86400_000), days[DAYS-1]).all<{hour:number;c:number}>(),
+  ]);
+  const { results } = daily;
+  const hours = Array(24).fill(0) as number[];
+  for (const row of hourlyRows.results) if (Number.isInteger(row.hour) && row.hour >= 0 && row.hour < 24) hours[row.hour] = row.c;
 
   const byStore = new Map<string, number[]>();
   for (const r of results) {
@@ -83,7 +90,15 @@ export async function publicationsDashboard(env: Env): Promise<string> {
   const table = `<details class="dash-table"><summary>Ver como tabela</summary><div class="tbl-wrap"><table><thead><tr><th>Loja</th>${days.map(d => `<th>${label(d)}</th>`).join('')}<th>Total</th></tr></thead><tbody>${ranked.map(([n, v]) => `<tr><th>${esc(n)}</th>${v.map(c => `<td>${fmt(c)}</td>`).join('')}<td><strong>${fmt(sum(v))}</strong></td></tr>`).join('')}<tr class="sum"><th>Total</th>${total.map(c => `<td>${fmt(c)}</td>`).join('')}<td><strong>${fmt(sum(total))}</strong></td></tr></tbody></table></div></details>`;
 
   const empty = sum(total) === 0 ? '<p class="muted">Nenhuma oferta publicada nos últimos 7 dias.</p>' : '';
-  return `${css}${big}<section class="panel dash"><h2>Ofertas publicadas por loja</h2><p class="sub">Últimos ${DAYS} dias · horário de Brasília · passe o mouse sobre o gráfico para ver cada dia.</p>${empty}<div class="legend">${legend}</div>${svg}${table}</section>`;
+  const HW=760, HH=300, HL=45, HR=12, HT=18, HB=34, hpw=HW-HL-HR, hph=HH-HT-HB;
+  const scale=nice(Math.max(1,...hours));
+  const hy=(v:number)=>HT+hph-(hph*v)/scale.top;
+  const hgrid=Array.from({length:Math.floor(scale.top/scale.step)+1},(_,i)=>i*scale.step).map(v=>`<line x1="${HL}" x2="${HW-HR}" y1="${hy(v)}" y2="${hy(v)}" class="g"/><text x="${HL-8}" y="${hy(v)+4}" class="ax" text-anchor="end">${fmt(v)}</text>`).join('');
+  const barStep=hpw/24;
+  const bars=hours.map((n,i)=>{const bx=HL+i*barStep+2,bw=Math.max(2,barStep-4),base=HT+hph,bh=base-hy(n);return `<g><title>${String(i).padStart(2,'0')}:00–${String(i).padStart(2,'0')}:59 · ${fmt(n)} ofertas</title><rect x="${bx}" y="${hy(n)}" width="${bw}" height="${bh}" rx="3" class="hour-bar"/><rect x="${bx}" y="${HT}" width="${bw}" height="${hph}" fill="transparent"/>${i%3===0?`<text x="${bx+bw/2}" y="${HH-10}" text-anchor="middle" class="ax">${String(i).padStart(2,'0')}h</text>`:''}</g>`}).join('');
+  const hourlyTable=`<details class="dash-table"><summary>Ver horários como tabela</summary><div class="tbl-wrap"><table><thead><tr><th>Hora</th><th>Ofertas</th></tr></thead><tbody>${hours.map((n,i)=>`<tr><th>${String(i).padStart(2,'0')}:00</th><td>${fmt(n)}</td></tr>`).join('')}</tbody></table></div></details>`;
+  const hourly=`<section class="panel dash"><h2>Publicações por hora</h2><p class="sub">Hoje · horário de Brasília</p><svg viewBox="0 0 ${HW} ${HH}" role="img" aria-label="Ofertas publicadas por hora hoje" class="line-chart">${hgrid}${bars}</svg>${hourlyTable}</section>`;
+  return `${css}${big}<div class="dashboard-charts"><section class="panel dash"><h2>Ofertas publicadas por loja</h2><p class="sub">Últimos ${DAYS} dias · horário de Brasília · passe o mouse sobre o gráfico para ver cada dia.</p>${empty}<div class="legend">${legend}</div>${svg}${table}</section>${hourly}</div>`;
 }
 
 const css = `<style>
@@ -99,7 +114,7 @@ const css = `<style>
 @media(max-width:700px){.bn-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-bottom:16px}.bn-grid .stat{padding:9px 8px}.bn-grid .stat small{font-size:10.5px;gap:4px}.bn-grid .dot{width:8px;height:8px}.bn-grid .bn-metrics strong{font-size:20px}.bn-grid .bn-week{font-size:10px}}
 @media(max-width:350px){.bn-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;flex:none}
-.dash{margin-bottom:26px}
+.dashboard-charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.dashboard-charts .dash{margin:0;min-width:0}.hour-bar{fill:#7a38db}.dash{margin-bottom:26px}@media(max-width:900px){.dashboard-charts{grid-template-columns:1fr}}
 .legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin:0 0 10px;font-size:13px;color:#4d4560}
 .lg{display:inline-flex;align-items:center;gap:7px}
 .line-chart{width:100%;height:auto;display:block;overflow:visible}
@@ -116,3 +131,18 @@ const css = `<style>
 .dash-table th,.dash-table td{padding:7px 10px;text-align:right;border-top:1px solid #f0edf3;white-space:nowrap}.dash-table th:first-child{text-align:left}
 .dash-table thead th{color:#82798e;font-weight:600;border-top:0}.dash-table .sum th,.dash-table .sum td{border-top:2px solid #e1dbe9}
 </style>`;
+
+
+type SendSchedule = { id:number; channel_id:number; name:string; channel_name:string; days:string; times:string };
+export async function todayChannelSchedules(env:Env,now=new Date()):Promise<string>{
+  const p=localParts(now);
+  const [rows, runs]=await Promise.all([env.DB.prepare('SELECT s.id,s.name,s.channel_id,s.days,s.times,c.name AS channel_name FROM send_schedules s JOIN channels c ON c.id=s.channel_id WHERE s.enabled=1 AND c.enabled=1 ORDER BY s.id').all<SendSchedule>(),env.DB.prepare('SELECT schedule_id,slot FROM schedule_runs WHERE slot LIKE ?').bind(p.date+'T%').all<{schedule_id:number;slot:string}>()]);
+  const completed=new Set(runs.results.map(r=>`${r.schedule_id}:${r.slot}`));
+  const slots=new Map<string,SendSchedule[]>();
+  for(const row of rows.results){if(!parseList(row.days).map(Number).includes(p.dow))continue;for(const time of new Set(parseList(row.times).filter(validTime))){if(!slots.has(time))slots.set(time,[]);slots.get(time)!.push(row)}}
+  const ordered=[...slots.entries()].sort(([a],[b])=>a.localeCompare(b));
+  const next=ordered.find(([time,items])=>time>=p.hhmm && items.some(i=>!completed.has(`${i.id}:${p.date}T${time}`)))?.[0];
+  const list=ordered.map(([time,items])=>`<div class="today-slot${time===next?' is-next':''}"><time>${esc(time)}</time><div class="today-content">${items.map(i=>`<a href="/canais/${i.channel_id}">${esc(i.channel_name)}</a> <span class="today-label">· ${esc(i.name)}</span>`).join('<br>')}</div>${time===next?'<span class="today-next">Próximo</span>':time<p.hhmm?'<span class="today-label">Horário passado</span>':''}</div>`).join('');
+  const nextLabel=next?`Próximo horário: <strong>${esc(next)}</strong>`:'Nenhum próximo envio hoje';
+  return `<style>.today-panel{margin-top:16px;margin-bottom:20px}.today-header{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}.today-header h2{margin:0}.today-slots{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px;margin-top:12px}.today-slot{display:flex;gap:12px;align-items:flex-start;padding:11px;border:1px solid #eee8f4;border-radius:10px}.today-slot.is-next{background:#f6f0ff;border-color:#dac7fa}.today-slot time{font-weight:750;color:#652bc0}.today-content{flex:1;font-size:13px;min-width:0;overflow-wrap:anywhere}.today-content a{color:#5429a7;font-weight:650}.today-label{color:#82798e;font-size:12px}.today-next{color:#6332ad;font-size:11px;font-weight:700}.today-summary{color:#716a7c;font-size:13px}</style><section class="panel today-panel"><div class="today-header"><div><h2>Envios de hoje</h2><p class="sub">Agendamentos ativos por canal · horário de Brasília</p></div><div class="today-summary">${nextLabel} · <a href="/canais">Gerenciar canais →</a></div></div>${list?`<div class="today-slots">${list}</div>`:'<p class="muted">Nenhum envio agendado para hoje.</p>'}</section>`;
+}
