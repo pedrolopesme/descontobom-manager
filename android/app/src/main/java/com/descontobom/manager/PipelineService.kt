@@ -3,49 +3,101 @@ package com.descontobom.manager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 
-/** Mantém o pipeline vivo com a tela apagada (serviço em primeiro plano + wake lock). */
+/** Sessão visível de monitoramento e execução, iniciada pelo usuário ao abrir a Spider. */
 class PipelineService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var job: Job? = null
+    @Volatile private var job: Job? = null
+    private var monitor: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var connection = "Conectando ao Manager…"
 
     override fun onCreate() { super.onCreate(); SpiderLogs.start(applicationContext) }
-
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            job?.cancel()
-            return START_NOT_STICKY
-        }
-        if (job?.isActive == true) return START_NOT_STICKY
-
         createChannel()
-        startForeground(1, notification("Rodando…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "descontobom:pipeline").apply { acquire(60 * 60 * 1000L) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+            startForeground(1, notification(connection), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        else startForeground(1, notification(connection))
+        startMonitor()
+        when (intent?.action) {
+            ACTION_STOP -> stopPipeline()
+            ACTION_MONITOR -> Unit
+            null -> if (intent != null) startPipeline(intent)
+            else -> startPipeline(intent)
+        }
+        return START_STICKY
+    }
 
-        job = scope.launch {
+    private fun refreshNotification() {
+        val text = if (job?.isActive == true) "Crawlers em execução" else connection
+        getSystemService(NotificationManager::class.java).notify(1, notification(text))
+    }
+
+    @Synchronized private fun startMonitor() {
+        if (monitor?.isActive == true) return
+        monitor = scope.launch {
+            var previousError: String? = null
+            var lastSync = 0L
+            while (true) {
+                if (SpiderClient.key(applicationContext).isBlank()) {
+                    connection = "Configure a chave da Spider"
+                } else {
+                    val running = job?.isActive == true || PipelineState.state.value.running
+                    val result = SpiderClient.pollControl(applicationContext, running) { action ->
+                        when (action) {
+                            "start" -> { startPipeline(Intent(applicationContext, PipelineService::class.java)); true }
+                            "stop" -> { stopPipeline(); true }
+                            else -> false
+                        }
+                    }
+                    val error = result.exceptionOrNull()?.message
+                    if (error != previousError) {
+                        if (error != null) PipelineState.log("Spider: conexão com Manager falhou: $error")
+                        else if (previousError != null) PipelineState.log("Spider: conexão com Manager restabelecida")
+                        previousError = error
+                    }
+                    connection = if (error == null) "Conectada · aguardando agendamento" else "Sem conexão com o Manager · tentando novamente"
+                    if (!running && System.currentTimeMillis() - lastSync >= 5 * 60_000L) {
+                        lastSync = System.currentTimeMillis()
+                        SpiderClient.sync(applicationContext).onFailure { PipelineState.log("Spider: ${it.message}") }
+                    }
+                }
+                refreshNotification()
+                delay(15_000L)
+            }
+        }
+    }
+
+    @Synchronized private fun stopPipeline() { job?.cancel() }
+
+    @Synchronized private fun startPipeline(intent: Intent) {
+        if (job?.isActive == true) return
+        // LAZY garante que o job esteja registrado antes de executar e receber outro comando.
+        val next = scope.launch(start = CoroutineStart.LAZY) {
             try {
+                wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
+                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "descontobom:pipeline").apply { acquire(60 * 60 * 1000L) }
                 val authorization = SpiderClient.sync(applicationContext)
                 if (authorization.isFailure) {
                     val message = authorization.exceptionOrNull()?.message ?: "Não foi possível autorizar a Spider."
@@ -54,11 +106,11 @@ class PipelineService : Service() {
                 } else coroutineScope {
                     val pipeline = launch {
                         Pipeline(applicationContext).run(
-                            singleUrl = intent?.getStringExtra(EXTRA_URL)?.takeIf { it.isNotBlank() },
-                            limit = intent?.getIntExtra(EXTRA_LIMIT, 0)?.takeIf { it > 0 },
+                            singleUrl = intent.getStringExtra(EXTRA_URL)?.takeIf { it.isNotBlank() },
+                            limit = intent.getIntExtra(EXTRA_LIMIT, 0).takeIf { it > 0 },
                         )
                     }
-                    val monitor = launch {
+                    val sync = launch {
                         while (pipeline.isActive) {
                             delay(15_000L)
                             val previous = LocalConfig.load(applicationContext)
@@ -72,38 +124,19 @@ class PipelineService : Service() {
                             if (previous.stores != current.stores) PipelineState.log("Spider: configurações de lojas atualizadas do Manager.")
                         }
                     }
-                    val control = launch {
-                        while (pipeline.isActive) {
-                            delay(15_000L)
-                            var stopRequested = false
-                            SpiderClient.pollControl(applicationContext, true) { action ->
-                                when (action) {
-                                    "stop" -> { stopRequested = true; true }
-                                    "start" -> true // Já está em execução.
-                                    else -> false
-                                }
-                            }
-                            if (stopRequested) {
-                                PipelineState.log("Spider: parada solicitada pelo Manager.")
-                                pipeline.cancel()
-                                break
-                            }
-                        }
-                    }
                     pipeline.join()
-                    control.cancel()
-                    monitor.cancel()
+                    sync.cancel()
                 }
             } finally {
-                withContext(NonCancellable) {
-                    SpiderClient.pollControl(applicationContext, false) { false }
-                }
                 wakeLock?.takeIf { it.isHeld }?.release()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                wakeLock = null
+                // O monitor continua ativo mesmo se o navegador permanecer em primeiro plano.
+                getSystemService(NotificationManager::class.java).notify(1, notification(connection))
             }
         }
-        return START_NOT_STICKY
+        job = next
+        next.start()
+        refreshNotification()
     }
 
     override fun onDestroy() {
@@ -113,19 +146,15 @@ class PipelineService : Service() {
     }
 
     private fun createChannel() {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Execução", NotificationManager.IMPORTANCE_LOW))
+        getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, "Spider conectada", NotificationManager.IMPORTANCE_LOW))
     }
-
-    private fun notification(text: String): Notification =
-        NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("DescontoBom Spider")
-            .setContentText(text)
-            .setOngoing(true)
-            .build()
-
+    private fun notification(text: String): Notification {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        return NotificationCompat.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle("DescontoBom Spider").setContentText(text).setContentIntent(open).setOngoing(true).build()
+    }
     companion object {
+        const val ACTION_MONITOR = "com.descontobom.manager.MONITOR"
         const val ACTION_STOP = "com.descontobom.manager.STOP"
         const val EXTRA_URL = "url"
         const val EXTRA_LIMIT = "limit"

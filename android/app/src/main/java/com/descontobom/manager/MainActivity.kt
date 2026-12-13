@@ -122,6 +122,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SpiderLogs.start(applicationContext)
+        ContextCompat.startForegroundService(this, Intent(this, PipelineService::class.java).setAction(PipelineService.ACTION_MONITOR))
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         enableEdgeToEdge()
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -131,20 +135,6 @@ class MainActivity : ComponentActivity() {
                         result.onFailure { PipelineState.log("Spider: ${it.message}") }
                     }
                     delay(5 * 60 * 1000L)
-                }
-            }
-        }
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                while (true) {
-                    SpiderClient.pollControl(this@MainActivity, PipelineState.state.value.running) { action ->
-                        when (action) {
-                            "start" -> { if (!PipelineState.state.value.running) launch(); true }
-                            "stop" -> { if (PipelineState.state.value.running) stop(); true }
-                            else -> false
-                        }
-                    }
-                    delay(15_000L)
                 }
             }
         }
