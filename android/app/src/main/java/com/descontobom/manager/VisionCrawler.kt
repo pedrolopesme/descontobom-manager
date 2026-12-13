@@ -101,7 +101,8 @@ Formato:
   "specs": {"característica": "valor"},
   "badges": ["Oficial", "Frete grátis", "..."],
   "tags": ["Tag", "Tag"],
-  "main_image": {"screen": 1, "left": 0, "top": 0, "right": 1000, "bottom": 1000}
+  "main_image": {"screen": 1, "left": 0, "top": 0, "right": 1000, "bottom": 1000},
+  "price_area": {"screen": 1, "left": 0, "top": 0, "right": 1000, "bottom": 1000}
 }
 
 coupon: só se a página mostra um cupom de desconto (um selo "Cupom", "Aplicar cupom", código ou "R$ X OFF com cupom"). Em "description" escreva o benefício e a condição (ex.: "10% OFF acima de R$ 100"); em "code", o código se estiver visível.
@@ -110,6 +111,7 @@ Amazon: em badges inclua "Prime" se houver o selo/logo Prime ou "Entrega GRÁTIS
 description: copie o texto da descrição do produto que estiver visível, sem resumir e sem inventar.
 tags: de 0 a 5 tags em português para ajudar a busca do site: relevantes, genéricas e abrangentes, para serem reaproveitadas entre produtos da mesma categoria (ex.: "Fritadeira", "Eletroportátil"). Só use tags com alto grau de certeza; no singular, com a primeira letra de cada palavra maiúscula, no padrão do português do Brasil.
 main_image: retângulo da foto principal do PRODUTO: a foto grande da galeria, normalmente no topo da página, no print 1. Ignore vídeos, miniaturas, banners, avisos do navegador (ex.: barra de tradução) e fotos de pessoas; se o primeiro item da galeria for vídeo, use a primeira foto do produto sozinho. "screen" é o número do print (1, 2 ou 3). left/top/right/bottom são coordenadas normalizadas de 0 a 1000 dentro desse print (0,0 = canto superior esquerdo; 1000,1000 = canto inferior direito); o retângulo deve conter só a foto. Use null se a foto principal não estiver visível.
+price_area: retângulo apertado contendo o preço atual destacado do produto, no mesmo print da foto principal. Não inclua barras de navegador, sistema, abas, menus, botões ou outros produtos. Use as mesmas coordenadas de 0 a 1000 e informe screen. Se o preço não estiver visível no mesmo print, use null.
 """.trim()
 
     /** Reduz o print (lado maior = [maxPx]) e devolve JPEG em base64: menos pixels = menos tokens = mais barato. */
@@ -232,6 +234,33 @@ main_image: retângulo da foto principal do PRODUTO: a foto grande da galeria, n
                 PipelineState.log("Vision: foto principal recortada ${crop.width}x${crop.height} de ${src.name} (${f.length() / 1024} KB)")
             }
         }.getOrNull()
+    }
+
+    /** Recorta somente a união da foto principal e do preço no mesmo print. */
+    suspend fun cropOffer(files: List<File>, data: JsonObject): File? = withContext(Dispatchers.IO) {
+        fun box(name: String): OfferCropBounds.Box? {
+            val obj = data[name] as? JsonObject ?: return null
+            fun value(key: String): Int? = (obj[key] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it >= 0 && it <= 1000 }?.toInt()
+            return OfferCropBounds.Box(value("screen") ?: return null, value("left") ?: return null, value("top") ?: return null, value("right") ?: return null, value("bottom") ?: return null)
+        }
+        try {
+            val bounds = OfferCropBounds.combined(box("main_image") ?: return@withContext null, box("price_area") ?: return@withContext null)
+                ?: return@withContext null
+            val src = files.getOrNull(bounds.screen - 1) ?: return@withContext null
+            val bmp = BitmapFactory.decodeFile(src.path) ?: return@withContext null
+            val l = bounds.left * bmp.width / 1000; val t = bounds.top * bmp.height / 1000
+            val r = bounds.right * bmp.width / 1000; val b = bounds.bottom * bmp.height / 1000
+            if (r - l < 80 || b - t < 80) return@withContext null
+            val crop = Bitmap.createBitmap(bmp, l, t, r - l, b - t)
+            File(src.parentFile, src.nameWithoutExtension + "-oferta.jpg").also { file ->
+                file.outputStream().use { crop.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                PipelineState.log("Vision: print da oferta recortado ${crop.width}x${crop.height}, com produto e preço")
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            PipelineState.log("Vision: não foi possível recortar produto e preço: ${e.message}")
+            null
+        }
     }
 
     /**

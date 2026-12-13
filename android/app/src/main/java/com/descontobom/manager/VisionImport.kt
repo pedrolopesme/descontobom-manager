@@ -74,7 +74,8 @@ object VisionImport {
         if (imageUrl != null && okImage == null) PipelineState.log("Vision: a loja não deixa baixar ${imageUrl.take(80)}")
         // As duas origens ficam no produto; quem escolhe é o Pipeline, pela ordem configurada na loja (Manager > Lojas).
         val picture = okImage.orEmpty()
-        val screenshot = cap.files.firstOrNull()?.let { "file://${it.absolutePath}" }.orEmpty()   // print da primeira posição da tela
+        val screenshot = VisionCrawler.cropOffer(cap.files, data)?.let { "file://${it.absolutePath}" }.orEmpty()
+        if (screenshot.isEmpty()) PipelineState.log("Vision: print não usado: foto e preço não foram identificados com segurança no mesmo quadro")
         PipelineState.log("Vision: foto ${if (okImage != null) (if (amazonImage != null) "da página da Amazon" else "do og:image (${meta?.bot})") else "NÃO encontrada no HTML"}, print da tela=${screenshot.isNotEmpty()}; endereço final ${finalUrl.take(90)}")
 
         // Amazon: a descrição também vem da página (itens de #feature-bullets), como no extrator comum.
@@ -112,7 +113,11 @@ object VisionImport {
         if (browser.isLocked) PipelineState.log("Print da tela: aguardando o navegador: ${url.take(70)}")
         val cap = browser.withLock { withTimeoutOrNull(BROWSER_TIMEOUT_MS) { ChromeCapture.capture(ctx, url, 1) } }
         if (cap == null || cap.error != null) { PipelineState.log("Print da tela: sem print (${cap?.error ?: "tempo esgotado"})"); return null }
-        return cap.files.firstOrNull()?.let { "file://${it.absolutePath}" }
+        val analysis = VisionCrawler.extract(ctx, cap.files).data ?: run { PipelineState.log("Print da tela: não foi possível identificar produto e preço"); return null }
+        if ((analysis["is_product_page"] as? JsonPrimitive)?.booleanOrNull == false) return null
+        return VisionCrawler.cropOffer(cap.files, analysis)?.let { "file://${it.absolutePath}" }.also {
+            if (it == null) PipelineState.log("Print da tela: foto e preço não foram identificados com segurança no mesmo quadro")
+        }
     }
 
     private fun isAmazon(host: String, originalUrl: String): Boolean {
