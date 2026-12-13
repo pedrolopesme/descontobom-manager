@@ -36,6 +36,18 @@ object ChromeCapture {
         try {
             val t0 = SystemClock.elapsedRealtime()
             openAndSettle(svc, url, t)?.let { return Result(emptyList(), it) }
+            val partnerPage = followText != null && (followAlways || svc.collectText().contains(followText, ignoreCase = true))
+            var clickedUrl: String? = null
+            if (followText != null && partnerPage) {
+                PipelineState.log("Navegador: página de parceiro; procurando '$followText' antes de ler o produto")
+                val after = followButton(ctx, svc, followText, t)
+                if (after == null || VisionImport.productFromClick(after) == null || after.contains("account-verification", ignoreCase = true)) {
+                    PipelineState.log("Navegador: não foi possível abrir a página do produto; oferta ignorada")
+                    return Result(emptyList(), "Não foi possível abrir o produto pela página de parceiro", partner = true)
+                }
+                clickedUrl = after
+                PipelineState.log("Navegador: produto aberto; capturando a página ${after.take(100)}")
+            }
             PipelineState.log("Chrome: página assentou em ${(SystemClock.elapsedRealtime() - t0) / 1000.0} s, tirando print")
 
             // 3) prints, rolando a página entre eles
@@ -57,23 +69,12 @@ object ChromeCapture {
             }
             // O Chrome esconde a barra de endereço quando a página rola: sobe um pouco para ela voltar antes de ler a URL.
             svc.scrollUp(); delay(t.scrollMs.toLong())
-            // O botão só interessa se a página for mesmo de parceiro: confere pelo texto que está na tela (ou já se sabe pelo robô HTTP).
-            val partnerPage = followText != null && (followAlways || svc.collectText().contains(followText, ignoreCase = true))
-            if (followText != null) PipelineState.log("Navegador: página de parceiro (botão '$followText' na tela) = $partnerPage")
-            if (followText != null && partnerPage) {
-                // Botão da página (ex.: "Ir para produto" nas páginas de parceiro do ML): sobe ao topo, acha o botão com o modelo
-                // de visão num print novo, toca nele e lê para onde levou. Acessibilidade (texto do botão) como plano B.
-                repeat(3) { svc.scrollUp(); delay(t.scrollMs.toLong()) }
-                val after = followButton(ctx, svc, followText, t)
-                PipelineState.log("Navegador: depois do toque: ${after?.take(160)}")
-                return Result(files, null, clickedUrl = after, partner = true)
-            }
             if (wantSource) {
-                val src = viewSource(ctx, svc, url, t)
-                return Result(files, null, src?.get("og:url"), src)
+                val src = viewSource(ctx, svc, clickedUrl ?: url, t)
+                return Result(files, null, src?.get("og:url") ?: clickedUrl, src, clickedUrl = clickedUrl, partner = partnerPage)
             }
             val pageUrl = svc.readUrl(t.urlBarMs.toLong())
-            return Result(files, null, pageUrl)
+            return Result(files, null, pageUrl, clickedUrl = clickedUrl, partner = partnerPage)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
