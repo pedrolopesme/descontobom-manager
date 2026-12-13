@@ -84,7 +84,7 @@ class Publisher(private val site: String, private val apiKey: String, private va
         lastSlug = slug
 
         // A CDN da loja não pode ser servida pelo site: copia a imagem para o Firebase Storage.
-        val picture = if (product.picture.isBlank()) "" else {
+        val pictures = if (product.picture.isBlank()) null else {
             onStep(ItemStatus.Uploading)
             val storage = images ?: return "sem credencial do Firebase nas Configurações: não dá para copiar a imagem"
             try { storage.mirror(id, product.picture) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -113,7 +113,10 @@ class Publisher(private val site: String, private val apiKey: String, private va
                 put("id", store.id); put("name", store.name); put("domain", store.domain); put("slug", store.slug)
             }
             putJsonArray("images") {
-                add(buildJsonObject { put("name", "$id.jpg"); put("url", picture) })
+                pictures?.let { variants ->
+                    add(buildJsonObject { put("name", "thumb"); put("url", variants.thumb) })
+                    add(buildJsonObject { put("name", "cover"); put("url", variants.cover) })
+                }
             }
             put("video", "")
             put("tags", buildJsonArray { tags.forEach { add(JsonPrimitive(it.slug)) } })
@@ -123,7 +126,7 @@ class Publisher(private val site: String, private val apiKey: String, private va
             putJsonObject("seo") {
                 put("title", product.seoTitle.ifBlank { UrlUtils.truncate(product.name, 50) })
                 put("description", product.seoDescription.ifBlank { UrlUtils.truncate(product.description.ifBlank { product.name }, 155) })
-                put("picture", picture)
+                put("picture", pictures?.cover.orEmpty())
                 put("rating", product.rating)
                 put("rating_count", product.ratingCount)
             }

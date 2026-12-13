@@ -1,6 +1,10 @@
 package com.descontobom.manager
 
 import android.util.Base64
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -61,25 +65,65 @@ class ImageStorage(serviceAccountJson: String, private val bucket: String) {
         }
     }
 
-    /** Baixa [imageUrl] e envia para promotions/[productId]/. Devolve a URL pública do Firebase. */
-    suspend fun mirror(productId: String, imageUrl: String): String {
+    data class Variants(val thumb: String, val cover: String)
+
+    /** Gera arquivos independentes por publicação para não invalidar imagens já armazenadas em cache. */
+    suspend fun mirror(productId: String, imageUrl: String): Variants {
         val (bytes, type) = download(imageUrl)
-        val ext = when {
-            type.contains("png") -> "png"
-            type.contains("webp") -> "webp"
-            else -> "jpg"
+        val suffix = UUID.randomUUID().toString()
+        val variants = try { withContext(Dispatchers.Default) { makeVariants(bytes) } }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            val extension = when (type.lowercase()) {
+                "image/jpeg", "image/jpg" -> "jpg"
+                "image/png" -> "png"
+                "image/webp" -> "webp"
+                "image/avif" -> "avif"
+                "image/gif" -> "gif"
+                else -> throw e
+            }
+            PipelineState.log("  imagem: formato não convertido; usando original ($type)")
+            val original = upload("promotions/$productId/$suffix-original.$extension", bytes, type)
+            return Variants(original, original)
         }
-        val objectPath = "promotions/$productId/$productId.$ext"
+        val cover = upload("promotions/$productId/$suffix-cover.webp", variants.second)
+        val thumb = upload("promotions/$productId/$suffix-thumb.webp", variants.first)
+        return Variants(thumb, cover)
+    }
+
+    private fun makeVariants(bytes: ByteArray): Pair<ByteArray, ByteArray> {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "imagem em formato não suportado" }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1000) sample *= 2
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: error("não foi possível decodificar a imagem")
+        try {
+            fun encode(max: Int, quality: Int): ByteArray {
+                val factor = minOf(1.0, max.toDouble() / maxOf(bitmap.width, bitmap.height))
+                val scaled = if (factor < 1.0) Bitmap.createScaledBitmap(bitmap, maxOf(1, (bitmap.width * factor).toInt()), maxOf(1, (bitmap.height * factor).toInt()), true) else bitmap
+                try {
+                    val out = ByteArrayOutputStream()
+                    @Suppress("DEPRECATION")
+                    val format = if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.WEBP
+                    check(scaled.compress(format, quality, out)) { "não foi possível converter a imagem" }
+                    return out.toByteArray()
+                } finally { if (scaled !== bitmap) scaled.recycle() }
+            }
+            return encode(400, 78) to encode(1000, 85)
+        } finally { bitmap.recycle() }
+    }
+
+    private suspend fun upload(objectPath: String, bytes: ByteArray, type: String = "image/webp"): String {
         val dl = UUID.randomUUID().toString()
         val meta = """{"name":"$objectPath","contentType":"$type","metadata":{"firebaseStorageDownloadTokens":"$dl"}}"""
         val multipart = MultipartBody.Builder().setType("multipart/related".toMediaType())
             .addPart(meta.toRequestBody("application/json; charset=UTF-8".toMediaType()))
-            .addPart(bytes.toRequestBody(type.toMediaType()))
-            .build()
+            .addPart(bytes.toRequestBody(type.toMediaType())).build()
         val auth = accessToken()
         withContext(Dispatchers.IO) {
-            val req = Request.Builder()
-                .url("https://storage.googleapis.com/upload/storage/v1/b/$bucket/o?uploadType=multipart")
+            val req = Request.Builder().url("https://storage.googleapis.com/upload/storage/v1/b/$bucket/o?uploadType=multipart")
                 .header("Authorization", "Bearer $auth").post(multipart).build()
             Http.client.newCall(req).execute().use { r ->
                 val text = r.body?.string().orEmpty()
