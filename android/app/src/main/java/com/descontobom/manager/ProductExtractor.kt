@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.Json
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 
 /**
  * Lê nome, preço, imagem e nota de qualquer página de produto usando JSON-LD (schema.org/Product),
@@ -128,10 +129,23 @@ internal object AmazonPage {
     private fun first(doc: Document, vararg selectors: String): String? =
         selectors.firstNotNullOfOrNull { sel -> doc.selectFirst(sel)?.text()?.trim()?.takeIf { it.isNotEmpty() } }
 
+    /** "(R$ 0,03 / milímetro)": o preço por unidade vem num span.a-price seguido de um texto que começa com "/". */
+    internal fun isUnitPrice(offscreen: Element): Boolean {
+        val box = offscreen.closest("span.a-price") ?: return false
+        fun slash(n: org.jsoup.nodes.Node?) = (n as? org.jsoup.nodes.TextNode)?.text()?.trim()?.startsWith("/") == true
+        return slash(box.nextSibling()) || slash(box.parent()?.nextSibling()) || box.closest(".pricePerUnit, [class*=unitPrice]") != null
+    }
+
+    /** Primeiro preço dos seletores que não seja preço por unidade. */
+    private fun firstPrice(doc: Document, vararg selectors: String): String? =
+        selectors.firstNotNullOfOrNull { sel ->
+            doc.select(sel).firstOrNull { !isUnitPrice(it) && it.text().isNotBlank() }?.text()?.trim()
+        }
+
     fun read(doc: Document): Data {
         val name = first(doc, "#productTitle", "#title span")
         var price = UrlUtils.parsePrice(
-            first(
+            firstPrice(
                 doc,
                 "#corePriceDisplay_desktop_feature_div span.priceToPay span.a-offscreen",
                 "span.priceToPay span.a-offscreen",
@@ -141,7 +155,7 @@ internal object AmazonPage {
         )
         // Alternativas: qualquer "R$ ..." em a-offscreen, parte inteira + centavos, ou o JSON embutido.
         if (price == null) {
-            price = doc.select("span.a-offscreen").map { it.text() }.firstOrNull { it.contains("R$") }
+            price = doc.select("span.a-offscreen").filterNot { isUnitPrice(it) }.map { it.text() }.firstOrNull { it.contains("R$") }
                 ?.let { UrlUtils.parsePrice(it) }
         }
         if (price == null) {

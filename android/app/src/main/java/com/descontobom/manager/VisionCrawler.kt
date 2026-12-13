@@ -74,7 +74,7 @@ Regras:
 - Use só o que está visível nos prints. Não invente. Campo desconhecido = null.
 - Números com ponto decimal e sem símbolo de moeda (R$ 1.234,56 -> 1234.56).
 - Os prints se sobrepõem: una as informações e não repita itens.
-- "price_current" é o menor preço que o comprador paga pela condição mais simples e destacada; liste TODOS os preços vistos em "prices", cada um com a condição (ex.: "no Pix com cupom", "sem cupom, outros métodos", "parcelado").
+- "price_current" é o preço total que o comprador paga pelo produto na condição mais simples e destacada (na Amazon, a opção "Compra única"). NUNCA use preço por unidade ou medida (ex.: "R$ 0,03 / ml", "/ kg", "/ unidade", "/ 100 g"), valor de parcela nem preço de assinatura recorrente ("Assine e Poupe"); esses entram em "prices" com a condição, mas não em price_current; liste TODOS os preços vistos em "prices", cada um com a condição (ex.: "no Pix com cupom", "sem cupom, outros métodos", "parcelado").
 - Se a página não for de produto (captcha, login, erro, página inicial), use is_product_page=false e explique em page_issues.
 
 Formato:

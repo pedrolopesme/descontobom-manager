@@ -19,7 +19,7 @@ import org.jsoup.Jsoup
  * ([browser]); o robô HTTP, o modelo de visão e o download da imagem rodam em paralelo com as outras ofertas.
  */
 object VisionImport {
-    private val browser = Mutex()
+    internal val browser = Mutex()
     private const val SCREENS = 3
     /** Teto para uma coleta no navegador; passou disso a vez é liberada para a próxima URL. */
     private const val BROWSER_TIMEOUT_MS = 150_000L
@@ -98,7 +98,18 @@ object VisionImport {
             if (coupon.isBlank() && !amz.coupon.isNullOrBlank()) { coupon = amz.coupon; tags = Tagging.merge(tags, listOf(Tagging.COUPON)) }
             PipelineState.log("Vision: Amazon HTML: prime=${amz.prime}, frete grátis=${amz.freeShipping}, cupom='${amz.coupon.orEmpty().take(60)}', selos=${amz.badges}, descrição=${amz.details?.length ?: 0} caracteres (pela visão: ${product.description.length}); tags: ${tags.joinToString { it.slug }}")
         }
-        return product.copy(picture = picture, imageOpenGraph = picture, imageScreenshot = screenshot, description = description, tags = tags, coupon = coupon, url = productUrl ?: promo.url, originalUrl = promo.url, storeDomain = host)
+        // Amazon: se a visão leu um valor absurdo perto do preço do HTML (ex.: preço por unidade "R$ 0,03 / ml"), vale o do HTML.
+        var price = product.discountedPrice
+        var full = product.fullPrice
+        val htmlPrice = amz?.price
+        if (htmlPrice != null && htmlPrice >= 1.0) {
+            if (price < htmlPrice * 0.1) {
+                PipelineState.log("Vision: preço lido R$ $price é muito menor que o do HTML (R$ $htmlPrice); usando o do HTML")
+                price = htmlPrice
+                full = (amz.fullPrice ?: full).takeIf { it > price } ?: price
+            } else if (kotlin.math.abs(price - htmlPrice) > 0.01) PipelineState.log("Vision: preço da visão R$ $price difere do HTML R$ $htmlPrice (mantido o da visão)")
+        }
+        return product.copy(discountedPrice = price, fullPrice = full, picture = picture, imageOpenGraph = picture, imageScreenshot = screenshot, description = description, tags = tags, coupon = coupon, url = productUrl ?: promo.url, originalUrl = promo.url, storeDomain = host)
     }
 
     /**

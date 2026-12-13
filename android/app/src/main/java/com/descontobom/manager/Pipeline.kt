@@ -284,7 +284,10 @@ class Pipeline(private val ctx: Context) {
                             try {
                                 val useVision = current.storeFor(host)?.useVision == true
                                 if (useVision) PipelineState.log("Vision Crawler: ${storeName} (${promo.url.take(60)})")
-                                val fetched = if (useVision) VisionImport.fetch(ctx, promo) else ProductExtractor.extract(promo, cfg.settings)
+                                val fetched = (if (useVision) VisionImport.fetch(ctx, promo) else ProductExtractor.extract(promo, cfg.settings))?.let { f ->
+                                    if (priceLooksValid(f)) f
+                                    else { PipelineState.log("preço suspeito (R$ ${f.discountedPrice} de R$ ${f.fullPrice}); oferta não publicada: ${promo.url.take(80)}"); null }
+                                }
                                 // Imagem: tenta as origens da loja (API, OpenGraph, print da tela) na ordem do Manager; a primeira que servir vence.
                                 var noImage = false
                                 val p = fetched?.let { f ->
@@ -375,4 +378,14 @@ class Pipeline(private val ctx: Context) {
             PipelineState.state.update { it.copy(running = false, stage = if (it.stage.startsWith("Concl")) it.stage else "Parado") }
         }
     }
+}
+
+
+/**
+ * Trava contra leitura errada de preço (ex.: preço por unidade "R$ 0,03 / ml" no lugar do preço do produto):
+ * abaixo de R$ 1 ou com 95% de desconto ou mais, a oferta não é publicada.
+ */
+internal fun priceLooksValid(p: Product): Boolean {
+    if (p.discountedPrice < 1.0) return false
+    return !(p.fullPrice > p.discountedPrice && p.discountedPrice < p.fullPrice * 0.05)
 }

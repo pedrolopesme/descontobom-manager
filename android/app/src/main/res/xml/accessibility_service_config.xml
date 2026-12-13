@@ -7,5 +7,5 @@
     android:canTakeScreenshot="true"
     android:canPerformGestures="true"
     android:notificationTimeout="200"
-    android:packageNames="com.android.chrome,org.mozilla.firefox"
+    android:packageNames="com.android.chrome,org.mozilla.firefox,com.whatsapp,com.whatsapp.w4b"
     android:description="@string/accessibility_service_description" />

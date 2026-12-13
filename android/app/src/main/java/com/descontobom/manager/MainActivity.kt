@@ -167,16 +167,18 @@ class MainActivity : ComponentActivity() {
                     onRunAll = { launch() },
                     onRunOne = { launch(limit = 1) },
                     onRunUrl = { launch(url = it) },
+                    onRunWhatsApp = { launch(whatsappTest = true) },
                     onStop = { stop() },
                 )
             }
         }
     }
 
-    private fun launch(url: String? = null, limit: Int? = null) {
+    private fun launch(url: String? = null, limit: Int? = null, whatsappTest: Boolean = false) {
         val intent = Intent(this, PipelineService::class.java).apply {
             if (url != null) putExtra(PipelineService.EXTRA_URL, url)
             if (limit != null) putExtra(PipelineService.EXTRA_LIMIT, limit)
+            if (whatsappTest) putExtra(PipelineService.EXTRA_WHATSAPP_TEST, true)
         }
         if (Build.VERSION.SDK_INT >= 33) {
             pendingStart = intent
@@ -214,6 +216,7 @@ private fun HomeScreen(
     onRunAll: () -> Unit,
     onRunOne: () -> Unit,
     onRunUrl: (String) -> Unit,
+    onRunWhatsApp: () -> Unit,
     onStop: () -> Unit,
 ) {
     val state by PipelineState.state.collectAsStateWithLifecycle()
@@ -300,6 +303,7 @@ private fun HomeScreen(
                             OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Link do produto") },
                                 singleLine = true, enabled = !state.running, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
                             Button(onClick = { onRunUrl(url.trim()) }, enabled = !state.running && url.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Publicar oferta") }
+                            FilledTonalButton(onClick = onRunWhatsApp, enabled = !state.running, modifier = Modifier.fillMaxWidth()) { Text("Teste: enviar oferta no WhatsApp (grupo DescontoBomTeste)") }
                             if (state.running) OutlinedButton(onClick = onStop, modifier = Modifier.fillMaxWidth()) { Text("Parar execução") }
                         }
                     }

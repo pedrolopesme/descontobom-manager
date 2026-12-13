@@ -98,6 +98,12 @@ class PipelineService : Service() {
             try {
                 wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
                     .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "descontobom:pipeline").apply { acquire(60 * 60 * 1000L) }
+                if (intent?.getBooleanExtra(EXTRA_WHATSAPP_TEST, false) == true) {
+                    PipelineState.state.update { it.copy(running = true, stage = "Teste do WhatsApp", progress = null) }
+                    try { WhatsAppTest.run(applicationContext) }
+                    finally { PipelineState.state.update { it.copy(running = false, stage = "Parado") } }
+                    return@launch
+                }
                 val authorization = SpiderClient.sync(applicationContext)
                 if (authorization.isFailure) {
                     val message = authorization.exceptionOrNull()?.message ?: "Não foi possível autorizar a Spider."
@@ -158,6 +164,7 @@ class PipelineService : Service() {
         const val ACTION_STOP = "com.descontobom.manager.STOP"
         const val EXTRA_URL = "url"
         const val EXTRA_LIMIT = "limit"
+        const val EXTRA_WHATSAPP_TEST = "whatsapp_test"
         private const val CHANNEL = "pipeline"
     }
 }

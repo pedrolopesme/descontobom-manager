@@ -67,7 +67,7 @@ data class LocalConfig(val sources: List<SourceEntry> = emptyList(), val stores:
 
         /** Lojas que o site já conhece (GET /api/stores). */
         val knownStores = listOf(
-            StoreEntry("Amazon", "amazon.com.br", aliases = listOf("amzn.to", "a.co", "link.amazon", "amzlinks.in")),
+            StoreEntry("Amazon", "amazon.com.br", aliases = listOf("amzn.to", "a.co", "link.amazon", "amzlinks.in"), visionByDefault = true) /* o preço pelo HTML confundia o preço por unidade */,
             StoreEntry("AliExpress", "aliexpress.com"),
             StoreEntry("Casas Bahia", "casasbahia.com.br"),
             StoreEntry("Nike", "nike.com.br"),

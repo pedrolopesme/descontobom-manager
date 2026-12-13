@@ -120,6 +120,21 @@ class ChromeControlService : AccessibilityService() {
 
     suspend fun tapAt(x: Float, y: Float): Boolean = tap(x, y)
 
+    /**
+     * Escreve [text] no campo que está com o foco: primeiro colando (dispara os eventos de entrada que páginas React como o
+     * WhatsApp Web esperam), depois por ACTION_SET_TEXT. Devolve se alguma das duas pegou.
+     */
+    fun typeIntoFocused(text: String): Boolean {
+        val node = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("descontobom", text))
+        if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) { PipelineState.log("Navegador: texto colado (${text.length} caracteres)"); return true }
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        PipelineState.log("Navegador: SET_TEXT = $ok (${text.length} caracteres)")
+        return ok
+    }
+
     private suspend fun tap(x: Float, y: Float): Boolean = suspendCancellableCoroutine { cont ->
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 60)).build()
@@ -142,6 +157,33 @@ class ChromeControlService : AccessibilityService() {
         val y = b.bottom - b.height() * 0.125f
         PipelineState.log("Navegador: teclado em ${b.toShortString()}; tocando no Enter em (${x.toInt()}, ${y.toInt()})")
         return tap(x, y)
+    }
+
+    /**
+     * Área da página na tela (sem a barra de status, a barra de endereço e a de navegação), em pixels do print.
+     * Vem da view da página (WebView); se o navegador não a expuser, calcula pela base da barra de endereço. Null se não achar nada.
+     */
+    fun pageRect(): Rect? {
+        val root = rootInActiveWindow ?: return null
+        var best: Rect? = null
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 30) return
+            if (n.className?.toString() == "android.webkit.WebView") {
+                val r = Rect().also { n.getBoundsInScreen(it) }
+                val cur = best
+                if (r.width() > 0 && r.height() > 0 && (cur == null || r.height() > cur.height())) best = r
+                return   // não desce na página
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        best?.let { return it }
+        val bar = urlBar() ?: return null
+        val b = Rect().also { bar.getBoundsInScreen(it) }
+        val dm = resources.displayMetrics
+        // A barra de endereço é uma pílula dentro da barra de ferramentas: a página começa um pouco abaixo dela.
+        val top = b.bottom + (10 * dm.density).toInt()
+        return if (top < dm.heightPixels) Rect(0, top, dm.widthPixels, dm.heightPixels) else null
     }
 
     private fun urlBar(): AccessibilityNodeInfo? {

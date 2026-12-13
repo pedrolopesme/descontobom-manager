@@ -2,6 +2,8 @@ package com.descontobom.manager
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Rect
 import android.net.Uri
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
@@ -21,6 +23,8 @@ object ChromeCapture {
         val clickedUrl: String? = null,
         /** A tela era uma página de parceiro (botão "Ir para produto"). */
         val partner: Boolean = false,
+        /** Print da primeira posição da tela já recortado só na página (sem status, endereço e navegação); null se não deu para saber onde ela está. */
+        val pageShot: File? = null,
     )
 
     fun enabled() = ChromeControlService.instance != null
@@ -53,12 +57,14 @@ object ChromeCapture {
             // 3) prints, rolando a página entre eles
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
             val files = mutableListOf<File>()
+            var pageShot: File? = null
             for (i in 1..screens) {
                 if (i > 1) {
                     val ok = svc.scrollDown()
                     PipelineState.log("Chrome: rolagem $i/$screens ${if (ok) "ok" else "cancelada"}")
                     delay(t.scrollMs.toLong())   // deixa a rolagem terminar e o conteúdo carregar; o print tem limite de ~1 por segundo
                 }
+                val pageArea = if (i == 1) svc.pageRect() else null   // antes de rolar: a barra de endereço ainda está visível
                 val bmp = svc.screenshot()
                 val file = withContext(Dispatchers.IO) {
                     val dir = File(ctx.filesDir, "captures").apply { mkdirs() }
@@ -66,15 +72,16 @@ object ChromeCapture {
                 }
                 PipelineState.log("Chrome: print $i/$screens (${bmp.width}x${bmp.height}, ${file.length() / 1024} KB) ${file.name}")
                 files += file
+                if (i == 1) pageShot = withContext(Dispatchers.IO) { cropToPage(bmp, pageArea, File(file.parentFile, "chrome-$stamp-1-page.jpg")) }
             }
             // O Chrome esconde a barra de endereço quando a página rola: sobe um pouco para ela voltar antes de ler a URL.
             svc.scrollUp(); delay(t.scrollMs.toLong())
             if (wantSource) {
                 val src = viewSource(ctx, svc, clickedUrl ?: url, t)
-                return Result(files, null, src?.get("og:url") ?: clickedUrl, src, clickedUrl = clickedUrl, partner = partnerPage)
+                return Result(files, null, src?.get("og:url") ?: clickedUrl, src, clickedUrl = clickedUrl, partner = partnerPage, pageShot = pageShot)
             }
             val pageUrl = svc.readUrl(t.urlBarMs.toLong())
-            return Result(files, null, pageUrl, clickedUrl = clickedUrl, partner = partnerPage)
+            return Result(files, null, pageUrl, clickedUrl = clickedUrl, partner = partnerPage, pageShot = pageShot)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -84,6 +91,18 @@ object ChromeCapture {
             // Volta para o Manager (melhor esforço: o Android pode bloquear abrir tela vindo do segundo plano).
             runCatching { svc.startActivity(Intent(svc, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) }
         }
+    }
+
+    /** Recorta [bmp] na área da página; sem a área (ou se ela for pequena demais) não há como tirar o navegador do print e devolve null. */
+    private fun cropToPage(bmp: Bitmap, area: Rect?, out: File): File? {
+        if (area == null) { PipelineState.log("Chrome: não achei a área da página; sem print recortado"); return null }
+        val l = area.left.coerceIn(0, bmp.width - 1); val t = area.top.coerceIn(0, bmp.height - 1)
+        val r = area.right.coerceIn(l + 1, bmp.width); val b = area.bottom.coerceIn(t + 1, bmp.height)
+        if (r - l < 200 || b - t < 200) { PipelineState.log("Chrome: área da página pequena demais (${r - l}x${b - t}); sem print recortado"); return null }
+        val crop = Bitmap.createBitmap(bmp, l, t, r - l, b - t)
+        out.outputStream().use { crop.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        PipelineState.log("Chrome: print da página recortado ${crop.width}x${crop.height} (sem status/endereço/navegação) ${out.name}")
+        return out
     }
 
     /** Abre [url] no Chrome e espera ele ficar na frente e a página assentar. Devolve a mensagem de erro, ou null se deu certo. */
