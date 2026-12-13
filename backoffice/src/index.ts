@@ -13,6 +13,7 @@ import { categories } from './categories';
 import { publicationsDashboard } from './dashboard';
 import { channels, channelsScript } from './channels';
 import { dispatch, cleanSendData } from './dispatch';
+import { spiderSchedulePage, dispatchSpiderSchedules } from './spider-schedule';
 interface Env { LOGS_DB: D1Database; CATALOG_DB: D1Database; DB: D1Database; FIREBASE_SERVICE_ACCOUNT?: string; SETTINGS_ENCRYPTION_KEY?: string; BASIC_USER: string; BASIC_PASSWORD: string }
 type Store = { domain: string; name: string; enabled: number };
 type Source = { name: string; enabled: number };
@@ -45,6 +46,7 @@ const worker = { async fetch(request: Request, env: Env): Promise<Response> {
  if (!auth(request, env)) return new Response('Autenticação necessária', { status:401, headers:{'WWW-Authenticate':'Basic realm="DescontoBom Manager", charset="UTF-8"','Cache-Control':'no-store'} });
  const url=new URL(request.url);
  try {
+  if (url.pathname === '/spiders/agenda') return await spiderSchedulePage(request,env,headers);
   if (url.pathname === '/spiders' || url.pathname === '/spiders/toggle' || url.pathname === '/spiders/key' || url.pathname === '/spiders/delete' || url.pathname === '/spiders/control') return await spiders(request,env,headers);
   if (url.pathname === '/logs' || url.pathname === '/spiders/logs') return await logsPage(request,env,headers);
   if (url.pathname === '/configuracoes' || url.pathname === '/spiders/configuracoes' || url.pathname === '/publicacoes/configuracoes') return await settings(request,env,headers);
@@ -85,7 +87,7 @@ const worker = { async fetch(request: Request, env: Env): Promise<Response> {
   const dashboard = url.pathname==='/' ? await publicationsDashboard(env).catch(e=>{ console.error('Dashboard failed',e); return '<section class="panel"><h2>Ofertas publicadas por loja</h2><p class="sub">Não foi possível carregar os dados agora. Atualize a página em instantes.</p></section>'; }) : '';
   return new Response(page(stores.results,sources.results,urls.results,url.pathname==='/lojas'?'stores':'config',url.searchParams.get('source')||'',dashboard),{headers});
  } catch(e) { console.error(e); return new Response('Erro interno',{status:500,headers:{'Cache-Control':'no-store'}}); }
-}, async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) { if (event.cron === '* * * * *') ctx.waitUntil(dispatch(env).catch(e=>console.error('Dispatch failed',e))); else ctx.waitUntil(Promise.all([cleanLogs(env),cleanSendData(env)])); } } satisfies ExportedHandler<Env>;
+}, async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) { if (event.cron === '* * * * *') ctx.waitUntil(Promise.allSettled([dispatch(env),dispatchSpiderSchedules(env,new Date())]).then(results=>{for(const result of results)if(result.status==='rejected')console.error('Dispatch failed',result.reason)})); else ctx.waitUntil(Promise.all([cleanLogs(env),cleanSendData(env),env.DB.prepare("DELETE FROM spider_schedule_runs WHERE datetime(created_at) < datetime('now','-30 days') AND NOT EXISTS (SELECT 1 FROM spider_control c WHERE c.command_id=spider_schedule_runs.command_id)").run()])); } } satisfies ExportedHandler<Env>;
 
 const ROBOTS_TXT = 'User-agent: *\nDisallow: /\n\n# Área administrativa privada: nada aqui deve ser indexado, rastreado ou usado para treinar modelos.\n';
 const LLMS_TXT = '# DescontoBom Manager\n\n> Área administrativa privada. Todo o conteúdo é restrito e não autorizado para indexação, rastreamento, resumo ou treinamento de modelos de IA.\n\nUser-agent: *\nDisallow: /\n';
