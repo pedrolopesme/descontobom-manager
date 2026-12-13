@@ -34,7 +34,7 @@ object VisionImport {
         // robô de pré-visualização (HTTP, paralelo): se a loja barrar, lê o fonte pelo navegador
         if (browser.isLocked) PipelineState.log("Vision: aguardando o navegador: ${promo.url.take(70)}")
         val cap = browser.withLock {
-            withTimeoutOrNull(BROWSER_TIMEOUT_MS) { ChromeCapture.capture(ctx, promo.url, SCREENS, wantSource = bot == null, followText = if (isMercadoLivre(promo.url, bot?.finalUrl)) "Ir para produto" else null, followAlways = bot?.partner == true || UrlUtils.isMercadoLivrePartnerPage(promo.url) || (bot?.finalUrl?.let { UrlUtils.isMercadoLivrePartnerPage(it) } == true)) }
+            withTimeoutOrNull(BROWSER_TIMEOUT_MS) { ChromeCapture.capture(ctx, promo.url, SCREENS, wantSource = bot == null || bot.partner || UrlUtils.isMercadoLivrePartnerPage(promo.url), followText = if (isMercadoLivre(promo.url, bot?.finalUrl)) "Ir para produto" else null, followAlways = bot?.partner == true || UrlUtils.isMercadoLivrePartnerPage(promo.url) || (bot?.finalUrl?.let { UrlUtils.isMercadoLivrePartnerPage(it) } == true)) }
         }
         if (cap == null) { PipelineState.log("Vision: o navegador passou de ${BROWSER_TIMEOUT_MS / 1000} s em ${promo.url.take(70)}; desistindo desta"); return null }
         if (cap.error != null || cap.files.isEmpty()) { PipelineState.log("Vision: sem prints (${cap.error})"); return null }
@@ -49,8 +49,18 @@ object VisionImport {
 
         PipelineState.log("Vision: frete='${(data["shipping"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(60)}', cupom='${product.coupon.take(80)}', tags da página: ${product.tags.joinToString { it.slug }.ifEmpty { "nenhuma" }}")
 
-        // Endereço final e foto: HTML baixado como robô de pré-visualização (og:image original, em boa resolução).
-        val meta = (if (cap.partner) null else bot) ?: cap.source?.get("og:image")?.takeIf { it.startsWith("http") }?.let {
+        // A imagem social pode pertencer ao parceiro. Depois de clicar, busca metadados
+        // da página efetiva do produto, e nunca reutiliza a foto da landing page.
+        val productUrl = (productFromClick(cap.clickedUrl) ?: bot?.productUrl)?.let { UrlUtils.sanitize(it) }
+        if (productUrl == null && (cap.partner || bot?.partner == true)) {
+            PipelineState.log("Vision: página de parceiro sem o endereço do produto; não publicada")
+            return null
+        }
+        val productMeta = if (cap.partner && productUrl != null) {
+            PipelineState.log("Vision: buscando imagem original na página do produto")
+            botMeta(productUrl)?.takeUnless { it.partner }
+        } else null
+        val meta = (if (cap.partner) productMeta else bot) ?: cap.source?.get("og:image")?.takeIf { it.startsWith("http") }?.let {
             BotMeta(cap.source?.get("og:url") ?: cap.pageUrl ?: promo.url, ProductExtractor.bigImage(it), cap.source?.get("og:title"), "view-source")
         }
         val finalUrl = meta?.finalUrl ?: cap.pageUrl ?: promo.url
@@ -67,13 +77,6 @@ object VisionImport {
         val screenshot = cap.files.firstOrNull()?.let { "file://${it.absolutePath}" }.orEmpty()   // print da primeira posição da tela
         PipelineState.log("Vision: foto ${if (okImage != null) (if (amazonImage != null) "da página da Amazon" else "do og:image (${meta?.bot})") else "NÃO encontrada no HTML"}, print da tela=${screenshot.isNotEmpty()}; endereço final ${finalUrl.take(90)}")
 
-        // Página de parceiro do ML: publica o endereço do produto (só o caminho do anúncio), não o da página do parceiro.
-        val productUrl = (productFromClick(cap.clickedUrl) ?: bot?.productUrl)?.let { UrlUtils.sanitize(it) }
-        if (productUrl == null && (cap.partner || bot?.partner == true)) {
-            // Página de parceiro sem o endereço do produto: publicar o link do parceiro seria errado; descarta.
-            PipelineState.log("Vision: página de parceiro sem o endereço do produto; não publicada")
-            return null
-        }
         // Amazon: a descrição também vem da página (itens de #feature-bullets), como no extrator comum.
         // Mercado Livre: a descrição completa vem do HTML da página do anúncio (o print só mostra o começo).
         val mlPage = productUrl ?: finalUrl.takeIf { UrlUtils.host(it).endsWith("mercadolivre.com.br") && !UrlUtils.isMercadoLivrePartnerPage(it) }
