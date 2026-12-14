@@ -1,3 +1,4 @@
+import { telegramWebhook, telegramQueue, telegramSourcePage } from './telegram-source';
 import { logStreamScript } from './log-stream';
 import { ingest, logsPage, cleanLogs } from './logs';
 import { spiders, spiderApi, spiderControl } from './spiders';
@@ -43,9 +44,12 @@ const worker = { async fetch(request: Request, env: Env): Promise<Response> {
  if (new URL(request.url).pathname === '/api/spider/logs') { try { return await ingest(request,env); } catch(e) { console.error('Log ingestion failed',e); return Response.json({error:'Serviço indisponível'},{status:503,headers:{'Cache-Control':'no-store'}}); } }
  if (new URL(request.url).pathname === '/api/spider/control') { try { return await spiderControl(request,env); } catch(e) { console.error('Spider control failed',e); return Response.json({error:'Serviço indisponível'},{status:503,headers:{'Cache-Control':'no-store'}}); } }
  if (new URL(request.url).pathname === '/api/spider/config') { try { return await spiderApi(request,env); } catch(e) { console.error('Spider API failed',e); return Response.json({error:'Serviço indisponível'},{status:503,headers:{'Cache-Control':'no-store'}}); } }
+ if (new URL(request.url).pathname === '/api/telegram/source') return telegramWebhook(request,env);
+ if (new URL(request.url).pathname === '/api/spider/telegram-queue') return telegramQueue(request,env);
  if (!auth(request, env)) return new Response('Autenticação necessária', { status:401, headers:{'WWW-Authenticate':'Basic realm="DescontoBom Manager", charset="UTF-8"','Cache-Control':'no-store'} });
  const url=new URL(request.url);
  try {
+  if (url.pathname === '/fontes/telegram') return telegramSourcePage(request,env,headers);
   if (url.pathname === '/spiders/agenda') return await spiderSchedulePage(request,env,headers);
   if (url.pathname === '/spiders/detalhes' || url.pathname === '/spiders/nome' || url.pathname === '/spiders' || url.pathname === '/spiders/toggle' || url.pathname === '/spiders/key' || url.pathname === '/spiders/delete' || url.pathname === '/spiders/control') return await spiders(request,env,headers);
   if (url.pathname === '/logs' || url.pathname === '/spiders/logs') return await logsPage(request,env,headers);

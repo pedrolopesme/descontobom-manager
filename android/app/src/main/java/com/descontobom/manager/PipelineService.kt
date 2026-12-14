@@ -78,6 +78,16 @@ class PipelineService : Service() {
                         previousError = error
                     }
                     connection = if (error == null) "Conectada · aguardando agendamento" else "Sem conexão com o Manager · tentando novamente"
+                    if (error == null && job?.isActive != true && !PipelineState.state.value.running) {
+                        try {
+                            val item = TelegramQueue.claim(applicationContext)
+                            if (item != null) {
+                                PipelineState.log("Telegram: processando link da fila: ${item.url.take(150)}")
+                                startPipeline(Intent(applicationContext, PipelineService::class.java).putExtra(EXTRA_URL,item.url).putExtra("telegram_id",item.id).putExtra("telegram_token",item.token))
+                            }
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                          catch (e: Exception) { PipelineState.log("Telegram: fila indisponível: ${e.message}") }
+                    }
                     if (!running && System.currentTimeMillis() - lastSync >= 5 * 60_000L) {
                         lastSync = System.currentTimeMillis()
                         SpiderClient.sync(applicationContext).onFailure { PipelineState.log("Spider: ${it.message}") }
@@ -132,6 +142,18 @@ class PipelineService : Service() {
                     }
                     pipeline.join()
                     sync.cancel()
+                    val telegramId = intent.getLongExtra("telegram_id", 0)
+                    val telegramToken = intent.getStringExtra("telegram_token").orEmpty()
+                    if (telegramId > 0 && telegramToken.isNotBlank() && pipeline.isCompleted && !pipeline.isCancelled) {
+                        val result = PipelineState.state.value.items.lastOrNull()
+                        val success = result?.status == ItemStatus.Done
+                        val item = TelegramQueue.Item(telegramId, intent.getStringExtra(EXTRA_URL).orEmpty(), telegramToken)
+                        try {
+                            TelegramQueue.finish(applicationContext, item, success, result?.detail ?: "Produto não foi publicado", result?.siteUrl)
+                            PipelineState.log("Telegram: item ${if (success) "publicado" else "falhou"}")
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                          catch (e: Exception) { PipelineState.log("Telegram: não foi possível confirmar o item: ${e.message}") }
+                    }
                 }
             } finally {
                 wakeLock?.takeIf { it.isHeld }?.release()

@@ -117,7 +117,7 @@ function listPage(sources: Source[]) {
   const body = `<div class="page-heading"><div><div class="page-kicker">Gerenciamento</div><h1>Fontes de ofertas</h1><p>Sites de onde as Spiders tiram as ofertas. Ligue ou desligue cada fonte e abra uma para cuidar dos endereços.</p></div></div>
 <section class="src-stats" aria-label="Resumo"><div class="src-stat"><small>Fontes ativas</small><strong><span data-count-on="src-grid">${active}</span> <em>de ${sources.length}</em></strong><div class="bar"><i data-bar="src-grid" style="width:${pct(active, sources.length)}%"></i></div></div><div class="src-stat"><small>Endereços ativos</small><strong>${fmt(on)} <em>de ${fmt(total)}</em></strong><div class="bar"><i style="width:${pct(on, total)}%"></i></div></div><div class="src-stat"><small>Personalizados</small><strong>${fmt(custom)}</strong><span class="muted">adicionados à mão</span></div></section>
 <div class="notice">As Spiders conectadas recebem estas configurações na próxima sincronização com o Manager.</div>
-${cards ? `<div class="src-grid" id="src-grid">${cards}</div>` : '<div class="card empty-state"><strong>Nenhuma fonte cadastrada.</strong><p>As fontes vêm do aplicativo e aparecem aqui após o próximo deploy.</p></div>'}`;
+<div class="src-grid" id="src-grid">${cards}<article class="src-card"><div class="src-card-top"><div><a class="src-name" href="/fontes/telegram">Telegram</a><div class="src-card-meta"><span class="chip">Grupo privado</span></div></div></div><p class="muted">Receba links enviados ao grupo e acompanhe a fila de processamento.</p><div class="src-card-foot"><span></span><a href="/fontes/telegram">Configurar e ver fila →</a></div></article></div>`;
   return shell('Fontes', body);
 }
 

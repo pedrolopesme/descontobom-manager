@@ -145,3 +145,10 @@ CREATE TABLE IF NOT EXISTS spider_schedules (id INTEGER PRIMARY KEY AUTOINCREMEN
 CREATE TABLE IF NOT EXISTS spider_schedule_spiders (schedule_id INTEGER NOT NULL REFERENCES spider_schedules(id) ON DELETE CASCADE, spider_id TEXT NOT NULL REFERENCES spiders(id) ON DELETE CASCADE, PRIMARY KEY(schedule_id,spider_id));
 CREATE TABLE IF NOT EXISTS spider_schedule_runs (schedule_id INTEGER NOT NULL REFERENCES spider_schedules(id) ON DELETE CASCADE, spider_id TEXT NOT NULL REFERENCES spiders(id) ON DELETE CASCADE, slot TEXT NOT NULL, command_id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(schedule_id,spider_id,slot));
 CREATE TABLE IF NOT EXISTS spider_schedule_recurrence (schedule_id INTEGER PRIMARY KEY REFERENCES spider_schedules(id) ON DELETE CASCADE, end_time TEXT NOT NULL, interval_minutes INTEGER NOT NULL CHECK(interval_minutes BETWEEN 1 AND 1440));
+
+CREATE TABLE IF NOT EXISTS telegram_source (id INTEGER PRIMARY KEY CHECK(id=1), chat_id TEXT NOT NULL, secret TEXT NOT NULL, token TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS telegram_source_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, url TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', lease_token TEXT, lease_spider TEXT, lease_until TEXT, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, completed_at TEXT, UNIQUE(chat_id,message_id,url));
+CREATE INDEX IF NOT EXISTS idx_telegram_source_queue_status ON telegram_source_queue(status,id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_telegram_source_pending_url ON telegram_source_queue(url) WHERE status IN ('pending','leased');
+
+CREATE TABLE IF NOT EXISTS telegram_source_notices (queue_id INTEGER PRIMARY KEY, status TEXT NOT NULL, site_url TEXT NOT NULL DEFAULT '', error TEXT);

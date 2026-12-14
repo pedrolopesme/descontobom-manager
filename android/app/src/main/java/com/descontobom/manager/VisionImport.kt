@@ -98,17 +98,10 @@ object VisionImport {
             if (coupon.isBlank() && !amz.coupon.isNullOrBlank()) { coupon = amz.coupon; tags = Tagging.merge(tags, listOf(Tagging.COUPON)) }
             PipelineState.log("Vision: Amazon HTML: prime=${amz.prime}, frete grátis=${amz.freeShipping}, cupom='${amz.coupon.orEmpty().take(60)}', selos=${amz.badges}, descrição=${amz.details?.length ?: 0} caracteres (pela visão: ${product.description.length}); tags: ${tags.joinToString { it.slug }}")
         }
-        // Amazon: se a visão leu um valor absurdo perto do preço do HTML (ex.: preço por unidade "R$ 0,03 / ml"), vale o do HTML.
-        var price = product.discountedPrice
-        var full = product.fullPrice
-        val htmlPrice = amz?.price
-        if (htmlPrice != null && htmlPrice >= 1.0) {
-            if (price < htmlPrice * 0.1) {
-                PipelineState.log("Vision: preço lido R$ $price é muito menor que o do HTML (R$ $htmlPrice); usando o do HTML")
-                price = htmlPrice
-                full = (amz.fullPrice ?: full).takeIf { it > price } ?: price
-            } else if (kotlin.math.abs(price - htmlPrice) > 0.01) PipelineState.log("Vision: preço da visão R$ $price difere do HTML R$ $htmlPrice (mantido o da visão)")
-        }
+        // Só combina o preço cheio do HTML com o preço atual quando ambos descrevem a mesma oferta.
+        val (price, full) = amazonOfferPrices(product.discountedPrice, product.fullPrice, amz?.price, amz?.fullPrice)
+        if (amz?.price != null && kotlin.math.abs(price - amz.price) > 0.01) PipelineState.log("Vision: preço da visão R$ $price difere do HTML R$ ${amz.price}; preço cheio não confirmado")
+        if (full != product.fullPrice && amz?.fullPrice != null) PipelineState.log("Vision: preço cheio ajustado após comparação com o HTML da Amazon")
         return product.copy(discountedPrice = price, fullPrice = full, picture = picture, imageOpenGraph = picture, imageScreenshot = screenshot, description = description, tags = tags, coupon = coupon, url = productUrl ?: promo.url, originalUrl = promo.url, storeDomain = host)
     }
 
@@ -260,4 +253,13 @@ object VisionImport {
         PipelineState.log("Vision: nenhum robô de pré-visualização trouxe og:image")
         return null
     }
+}
+
+/** Concilia preços apenas quando a visão e o HTML se referem ao mesmo preço atual. */
+internal fun amazonOfferPrices(visionPrice: Double, visionFull: Double, htmlPrice: Double?, htmlFull: Double?): Pair<Double, Double> {
+    if (htmlPrice == null || !htmlPrice.isFinite() || htmlPrice < 1.0) return visionPrice to visionFull
+    val price = if (visionPrice < htmlPrice * 0.1) htmlPrice else visionPrice
+    if (kotlin.math.abs(price - htmlPrice) > 0.01) return price to price
+    val full = htmlFull?.takeIf { it.isFinite() && it > price } ?: price
+    return price to full
 }

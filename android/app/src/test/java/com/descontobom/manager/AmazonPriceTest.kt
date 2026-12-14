@@ -32,4 +32,15 @@ class AmazonPriceTest {
         assertTrue(priceLooksValid(product(22.90, 36.90)))
         assertTrue(priceLooksValid(product(10.0, 10.0)))
     }
+    @Test fun amazonHtmlCorrectsHallucinatedOriginalPrice() {
+        val html = """<div id="corePriceDisplay_desktop_feature_div"><span class="priceToPay"><span class="a-offscreen">R${'$'} 4.776,67</span></span><span class="basisPrice"><span class="a-price a-text-price"><span class="a-offscreen">R${'$'} 6.799,00</span></span></span></div>"""
+        val data = AmazonPage.read(Jsoup.parse(html))
+        val (current, full) = amazonOfferPrices(4776.67, 56799.0, data.price, data.fullPrice)
+        assertEquals(4776.67, current, 0.001)
+        assertEquals(6799.0, full, 0.001)
+    }
+    @Test fun doesNotCombinePricesFromDifferentOffers() {
+        assertEquals(5000.0 to 5000.0, amazonOfferPrices(5000.0, 8000.0, 4776.67, 6799.0))
+        assertEquals(4776.67 to 4776.67, amazonOfferPrices(4776.67, 56799.0, 4776.67, null))
+    }
 }
