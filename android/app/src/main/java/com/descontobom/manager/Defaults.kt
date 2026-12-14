@@ -7,6 +7,12 @@ object Defaults {
         "max_products_per_run" to "200",
         "amazon_tag" to "descontobom06-20",
         "awin_publisher_id" to "1705131",
+        // Magalu: loja "magazinedescontobomon" no gerador de links (ia.magalu.com.br/static/link.html). partner_id e promoter_id vêm de GET /api/v1/links/resolve-store.
+        "magalu_partner_id" to "3440",
+        "magalu_promoter_id" to "5026011",
+        "magalu_utm_source" to "descontobom",
+        "magalu_utm_medium" to "site",
+        "magalu_utm_campaign" to "ofertas",
         "publish_enabled" to "true",
     )
 

@@ -285,7 +285,10 @@ class Pipeline(private val ctx: Context) {
                                 val useVision = current.storeFor(host)?.useVision == true
                                 if (useVision) PipelineState.log("Vision Crawler: ${storeName} (${promo.url.take(60)})")
                                 val fetched = (if (useVision) VisionImport.fetch(ctx, promo) else ProductExtractor.extract(promo, cfg.settings))?.let { f ->
-                                    if (priceLooksValid(f)) f
+                                    if (priceLooksValid(f)) {
+                                        // O Vision não passa pelo ProductExtractor: o link de afiliado da Magalu é aplicado aqui (idempotente).
+                                        if (useVision && host.endsWith("magazineluiza.com.br")) f.copy(url = Affiliate.magalu(f.url, cfg.settings)) else f
+                                    }
                                     else { PipelineState.log("preço suspeito (R$ ${f.discountedPrice} de R$ ${f.fullPrice}); oferta não publicada: ${promo.url.take(80)}"); null }
                                 }
                                 // Imagem: tenta as origens da loja (API, OpenGraph, print da tela) na ordem do Manager; a primeira que servir vence.

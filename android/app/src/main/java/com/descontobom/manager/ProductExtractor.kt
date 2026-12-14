@@ -228,7 +228,36 @@ internal object AmazonPage {
 object Affiliate {
     private val awinMerchants = mapOf("kabum.com.br" to "17729", "cea.com.br" to "17648")
 
+    /** Parâmetros que o gerador oficial da Magalu remove do link antes de aplicar o do parceiro. */
+    private val magaluStripped = setOf(
+        "partner_id", "promoter_id", "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "utm_id",
+        "utm_ad_id", "utm_creative_id", "gclid", "fbclid", "ads", "patrocinado", "force",
+    )
+
+    /**
+     * Link de afiliado da Magalu, igual ao "web_affiliate_url" do gerador oficial (POST /api/v1/links/generate):
+     * endereço do produto sem rastreio + partner_id, promoter_id e utm_*. Se já tem o nosso promoter_id, devolve como está; o de outro divulgador é trocado.
+     */
+    fun magalu(url: String, settings: Map<String, String>): String {
+        val partner = settings["magalu_partner_id"].orEmpty()
+        val promoter = settings["magalu_promoter_id"].orEmpty()
+        if (partner.isBlank() || promoter.isBlank()) return url
+        val base = url.substringBefore('#')
+        if (Regex("[?&]promoter_id=${Regex.escape(promoter)}(&|$)").containsMatchIn(base)) return url
+        val path = base.substringBefore('?')
+        val kept = base.substringAfter('?', "").split("&").filter { it.isNotBlank() && it.substringBefore('=').lowercase() !in magaluStripped }
+        fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8")
+        val added = listOf(
+            "partner_id=${enc(partner)}", "promoter_id=${enc(promoter)}",
+            "utm_campaign=${enc(settings["magalu_utm_campaign"] ?: "ofertas")}",
+            "utm_source=${enc(settings["magalu_utm_source"] ?: "descontobom")}",
+            "utm_medium=${enc(settings["magalu_utm_medium"] ?: "site")}",
+        )
+        return "$path?" + (kept + added).joinToString("&")
+    }
+
     fun apply(url: String, domain: String, settings: Map<String, String>): String {
+        if (domain.endsWith("magazineluiza.com.br")) return magalu(url, settings)
         if (domain.endsWith("amazon.com.br")) {
             val tag = settings["amazon_tag"].orEmpty()
             return if (tag.isBlank()) url else "$url?tag=$tag"
