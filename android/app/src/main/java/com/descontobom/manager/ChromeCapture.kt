@@ -60,8 +60,8 @@ object ChromeCapture {
             var pageShot: File? = null
             for (i in 1..screens) {
                 if (i > 1) {
-                    val ok = svc.scrollDown()
-                    PipelineState.log("Chrome: rolagem $i/$screens ${if (ok) "ok" else "cancelada"}")
+                    val ok = svc.scrollDown(browserPage = true)
+                    PipelineState.log("Chrome: gesto de rolagem $i/$screens pela margem ${if (ok) "concluído" else "cancelado"}")
                     delay(t.scrollMs.toLong())   // deixa a rolagem terminar e o conteúdo carregar; o print tem limite de ~1 por segundo
                 }
                 val pageArea = if (i == 1) svc.pageRect() else null   // antes de rolar: a barra de endereço ainda está visível
@@ -75,7 +75,7 @@ object ChromeCapture {
                 if (i == 1) pageShot = withContext(Dispatchers.IO) { cropToPage(bmp, pageArea, File(file.parentFile, "chrome-$stamp-1-page.jpg")) }
             }
             // O Chrome esconde a barra de endereço quando a página rola: sobe um pouco para ela voltar antes de ler a URL.
-            svc.scrollUp(); delay(t.scrollMs.toLong())
+            svc.scrollUp(browserPage = true); delay(t.scrollMs.toLong())
             if (wantSource) {
                 val src = viewSource(ctx, svc, clickedUrl ?: url, t)
                 return Result(files, null, src?.get("og:url") ?: clickedUrl, src, clickedUrl = clickedUrl, partner = partnerPage, pageShot = pageShot)
@@ -177,7 +177,7 @@ object ChromeCapture {
                 if (viaIntent != null) return viaIntent
                 PipelineState.log("Navegador: intent não mostrou o fonte; tentando pela barra")
             }
-            svc.scrollUp(); delay(t.scrollMs.toLong()); svc.scrollUp(); delay(t.scrollMs.toLong())
+            svc.scrollUp(browserPage = true); delay(t.scrollMs.toLong()); svc.scrollUp(browserPage = true); delay(t.scrollMs.toLong())
         }
         if (!svc.openViaSuggestion("view-source:$url", t.urlBarMs.toLong(), enter = ChromeControlService.browserPkg == ChromeControlService.FIREFOX)) return null
         settle(t)
@@ -192,7 +192,7 @@ object ChromeCapture {
             PipelineState.log("Chrome: fonte, tela $i: ${txt.length} caracteres")
             val found = parseMeta(sb.toString())
             if (found["og:image"] != null && found["og:title"] != null) return found
-            svc.scrollDown(); delay(t.scrollMs.toLong())
+            svc.scrollDown(browserPage = true); delay(t.scrollMs.toLong())
         }
         val found = parseMeta(sb.toString())
         PipelineState.log("Chrome: fonte lido (${sb.length} caracteres), metatags: ${found.keys}; início: ${sb.take(160)}")

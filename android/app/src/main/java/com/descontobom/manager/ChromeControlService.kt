@@ -98,15 +98,15 @@ class ChromeControlService : AccessibilityService() {
         })
     }
 
-    /** Desliza o dedo de baixo para cima no meio da tela (rola a página para baixo). Devolve se o gesto completou. */
-    suspend fun scrollDown(): Boolean = swipe(down = true)
+    /** Desliza para rolar; a captura usa a margem para evitar a galeria do produto. */
+    suspend fun scrollDown(browserPage: Boolean = false): Boolean = swipe(down = true, browserPage = browserPage)
 
     /** Desliza de cima para baixo (rola a página para cima): faz o Chrome mostrar de novo a barra de endereço. */
-    suspend fun scrollUp(): Boolean = swipe(down = false)
+    suspend fun scrollUp(browserPage: Boolean = false): Boolean = swipe(down = false, browserPage = browserPage)
 
-    private suspend fun swipe(down: Boolean): Boolean = suspendCancellableCoroutine { cont ->
+    private suspend fun swipe(down: Boolean, browserPage: Boolean): Boolean = suspendCancellableCoroutine { cont ->
         val m = resources.displayMetrics
-        val x = m.widthPixels / 2f
+        val x = m.widthPixels * if (browserPage) 0.95f else 0.5f
         val from = if (down) 0.75f else 0.30f
         val to = if (down) 0.30f else 0.75f
         val path = Path().apply { moveTo(x, m.heightPixels * from); lineTo(x, m.heightPixels * to) }

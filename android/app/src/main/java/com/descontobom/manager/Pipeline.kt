@@ -349,7 +349,7 @@ class Pipeline(private val ctx: Context) {
                             if (singleUrl == null) synchronized(seen) { seen.mark(p.originalUrl) }
                         } else {
                             PipelineState.state.update { it.copy(failed = it.failed + 1) }
-                            PipelineState.log("não publicou \"${p.name.take(40)}\": $err")
+                            PipelineState.log("ERRO ao publicar \"${p.name.take(40)}\": $err")
                         }
                         oneDone()
                     }
