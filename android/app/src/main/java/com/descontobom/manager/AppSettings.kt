@@ -13,7 +13,7 @@ data class VisionTimings(
     val aiTimeoutMs: Int = 120_000,   // tempo limite da resposta do modelo
 ) {
     fun coerced() = VisionTimings(
-        openChromeMs.coerceIn(2_000, 60_000), settleMinMs.coerceIn(0, 15_000), settleQuietMs.coerceIn(500, 10_000),
+        openChromeMs.coerceIn(2_000, 60_000), settleMinMs.coerceIn(0, 60_000), settleQuietMs.coerceIn(500, 10_000),
         settleMaxMs.coerceIn(3_000, 60_000), scrollMs.coerceIn(1_000, 10_000), urlBarMs.coerceIn(200, 3_000), aiTimeoutMs.coerceIn(15_000, 300_000),
     )
 }

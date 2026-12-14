@@ -17,3 +17,11 @@ test('rejeita tempos fora dos limites e não numéricos', () => {
     assert.equal(typeof parseTimings(form), 'string');
   }
 });
+
+ test('espera mínima aceita até 60 segundos', () => {
+  const form = new FormData();
+  form.set('settleMinMs', '60');
+  assert.deepEqual(parseTimings(form), { settleMinMs: 60000 });
+  form.set('settleMinMs', '60.001');
+  assert.equal(typeof parseTimings(form), 'string');
+});
