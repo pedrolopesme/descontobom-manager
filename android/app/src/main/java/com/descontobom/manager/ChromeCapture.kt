@@ -33,7 +33,7 @@ object ChromeCapture {
     suspend fun capture(ctx: Context, rawUrl: String, screens: Int = 1, wantSource: Boolean = false, followText: String? = null, followAlways: Boolean = false): Result {
         val svc = ChromeControlService.instance ?: return Result(emptyList(), "Serviço de acessibilidade desligado")
         val settings = AppSettings.load(ctx)
-        val t = settings.visionTimings
+        val t = LocalConfig.load(ctx).storeFor(UrlUtils.host(rawUrl))?.visionTimingOverrides?.applyTo(settings.visionTimings) ?: settings.visionTimings
         ChromeControlService.browserPkg = if (settings.visionBrowser == "firefox") ChromeControlService.FIREFOX else ChromeControlService.CHROME
         PipelineState.log("Navegador: ${ChromeControlService.browserPkg}")
         val url = if (rawUrl.startsWith("http")) rawUrl else "https://$rawUrl"
@@ -44,7 +44,7 @@ object ChromeCapture {
             var clickedUrl: String? = null
             if (followText != null && partnerPage) {
                 PipelineState.log("Navegador: página de parceiro; procurando '$followText' antes de ler o produto")
-                val after = followButton(ctx, svc, followText, t)
+                val after = followButton(ctx, svc, followText, t, rawUrl)
                 if (after == null || VisionImport.productFromClick(after) == null || after.contains("account-verification", ignoreCase = true)) {
                     PipelineState.log("Navegador: não foi possível abrir a página do produto; oferta ignorada")
                     return Result(emptyList(), "Não foi possível abrir o produto pela página de parceiro", partner = true)
@@ -127,7 +127,7 @@ object ChromeCapture {
     }
 
     /** Toca no botão [label] e devolve o endereço para onde a página foi, ou null se não saiu da página de parceiro. */
-    private suspend fun followButton(ctx: Context, svc: ChromeControlService, label: String, t: VisionTimings): String? {
+    private suspend fun followButton(ctx: Context, svc: ChromeControlService, label: String, t: VisionTimings, storeUrl: String): String? {
         suspend fun urlAfter(): String? {
             settle(t)
             return svc.readUrl(t.urlBarMs.toLong())?.takeIf { "/social/" !in it }
@@ -139,7 +139,7 @@ object ChromeCapture {
             val f = withContext(Dispatchers.IO) {
                 File(File(ctx.filesDir, "captures").apply { mkdirs() }, "botao.jpg").also { out -> out.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) } }
             }
-            val at = VisionCrawler.locate(ctx, f, label)
+            val at = VisionCrawler.locate(ctx, f, label, storeUrl)
             if (at != null) {
                 val m = ctx.resources.displayMetrics
                 val ok = svc.tapAt(at.first * m.widthPixels, at.second * m.heightPixels)

@@ -5,8 +5,8 @@ import ts from 'typescript';
 const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2022}}).outputText;
 const uri=s=>'data:text/javascript;base64,'+Buffer.from(s).toString('base64');
 const read=async name=>compile(await readFile(new URL('../src/'+name+'.ts',import.meta.url),'utf8'));
-const admin=uri(await read('admin')),images=uri(await read('image-sources'));
-const code=(await read('store-settings')).replace("'./admin'",JSON.stringify(admin)).replace("'./image-sources'",JSON.stringify(images));
+const admin=uri(await read('admin')),images=uri(await read('image-sources')),timings=uri(await read('store-vision-timings'));
+const code=(await read('store-settings')).replace("'./admin'",JSON.stringify(admin)).replace("'./image-sources'",JSON.stringify(images)).replace("'./store-vision-timings'",JSON.stringify(timings));
 const {manageSource}=await import(uri(code));
 function env(){let writes=[];const db={prepare(sql){return {sql,args:[],bind(...args){this.args=args;return this},async first(){if(sql.includes('SELECT name FROM sources'))return {name:'teste'};if(sql.includes('count(*)'))return {n:JSON.parse(this.args[0]).filter(x=>['https://one','https://two'].includes(x.url)).length};return null}}},async batch(stmts){writes.push(stmts.map(s=>({sql:s.sql,args:s.args})))}};return {DB:db,writes}}
 function form(general='7',urls=['https://one','https://two'],limits=['2','0']){const f=new FormData();f.set('source','teste');f.set('action','limits');f.set('source_limit',general);urls.forEach(x=>f.append('limit_url',x));limits.forEach(x=>f.append('limit_value',x));return f}

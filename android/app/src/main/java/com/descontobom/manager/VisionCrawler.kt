@@ -132,8 +132,10 @@ price_area: retângulo apertado contendo o preço atual destacado do produto, no
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 
-    suspend fun extract(ctx: Context, files: List<File>, promptText: String? = null): Result = withContext(Dispatchers.IO) {
-        val cfg = AppSettings.load(ctx)
+    suspend fun extract(ctx: Context, files: List<File>, promptText: String? = null, storeUrl: String? = null): Result = withContext(Dispatchers.IO) {
+        val base = AppSettings.load(ctx)
+        val timings = storeUrl?.let { LocalConfig.load(ctx).storeFor(UrlUtils.host(it))?.visionTimingOverrides?.applyTo(base.visionTimings) } ?: base.visionTimings
+        val cfg = base.copy(visionTimings = timings)
         if (cfg.visionApiKey.isBlank()) return@withContext Result(null, "Configure a API Key em Configurações > Vision Crawler Settings")
         if (files.isEmpty()) return@withContext Result(null, "Nenhum print para ler")
         val t0 = System.currentTimeMillis()
@@ -267,14 +269,14 @@ price_area: retângulo apertado contendo o preço atual destacado do produto, no
      * Pede ao modelo a posição de um botão/link com o texto [label] num print. Devolve o centro dele como fração da imagem
      * (x, y entre 0 e 1), ou null se o modelo não o encontrar.
      */
-    suspend fun locate(ctx: Context, file: File, label: String): Pair<Float, Float>? {
+    suspend fun locate(ctx: Context, file: File, label: String, storeUrl: String? = null): Pair<Float, Float>? {
         val ask = """
 Esta é uma captura de tela de um celular. Localize o botão ou link com o texto "$label".
 Responda só com JSON: {"found": true ou false, "left": n, "top": n, "right": n, "bottom": n}.
 As coordenadas são normalizadas de 0 a 1000 dentro da imagem (0,0 = canto superior esquerdo; 1000,1000 = canto inferior direito); o retângulo deve conter só o botão. Se o botão não estiver visível, found=false.
 """.trim()
         val instruction = PromptSettings.get(ctx, "promptLocate", ask.replace(label, "{{label}}")).replace("{{label}}", label)
-        val d = extract(ctx, listOf(file), instruction).data ?: return null
+        val d = extract(ctx, listOf(file), instruction, storeUrl).data ?: return null
         if ((d["found"] as? JsonPrimitive)?.booleanOrNull == false) return null
         fun n(k: String) = (d[k] as? JsonPrimitive)?.doubleOrNull
         val l = n("left") ?: return null; val t = n("top") ?: return null

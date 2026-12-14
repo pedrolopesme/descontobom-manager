@@ -24,6 +24,12 @@ object VisionImport {
     /** Teto para uma coleta no navegador; passou disso a vez é liberada para a próxima URL. */
     private const val BROWSER_TIMEOUT_MS = 150_000L
 
+    private fun browserTimeout(ctx: Context, url: String): Long {
+        val global = AppSettings.load(ctx).visionTimings
+        val t = LocalConfig.load(ctx).storeFor(UrlUtils.host(url))?.visionTimingOverrides?.applyTo(global) ?: global
+        return maxOf(BROWSER_TIMEOUT_MS, 60_000L + 2L * t.openChromeMs + 3L * t.settleMaxMs + 4L * t.scrollMs + t.aiTimeoutMs)
+    }
+
     suspend fun fetch(ctx: Context, promo: Promotion): Product? {
         if (!ChromeCapture.enabled()) {
             PipelineState.log("Vision: serviço de acessibilidade desligado (Ajustes do Android > Acessibilidade > DescontoBom Spider)")
@@ -33,13 +39,14 @@ object VisionImport {
         if (isMercadoLivre(promo.url)) PipelineState.log("Vision: ML robô=${bot?.bot}, parceiro=${bot?.partner}, link do produto no HTML=${bot?.productUrl != null}")
         // robô de pré-visualização (HTTP, paralelo): se a loja barrar, lê o fonte pelo navegador
         if (browser.isLocked) PipelineState.log("Vision: aguardando o navegador: ${promo.url.take(70)}")
+        val browserTimeoutMs = browserTimeout(ctx, promo.url)
         val cap = browser.withLock {
-            withTimeoutOrNull(BROWSER_TIMEOUT_MS) { ChromeCapture.capture(ctx, promo.url, SCREENS, wantSource = bot == null || bot.partner || UrlUtils.isMercadoLivrePartnerPage(promo.url), followText = if (isMercadoLivre(promo.url, bot?.finalUrl)) "Ir para produto" else null, followAlways = bot?.partner == true || UrlUtils.isMercadoLivrePartnerPage(promo.url) || (bot?.finalUrl?.let { UrlUtils.isMercadoLivrePartnerPage(it) } == true)) }
+            withTimeoutOrNull(browserTimeoutMs) { ChromeCapture.capture(ctx, promo.url, SCREENS, wantSource = bot == null || bot.partner || UrlUtils.isMercadoLivrePartnerPage(promo.url), followText = if (isMercadoLivre(promo.url, bot?.finalUrl)) "Ir para produto" else null, followAlways = bot?.partner == true || UrlUtils.isMercadoLivrePartnerPage(promo.url) || (bot?.finalUrl?.let { UrlUtils.isMercadoLivrePartnerPage(it) } == true)) }
         }
-        if (cap == null) { PipelineState.log("Vision: o navegador passou de ${BROWSER_TIMEOUT_MS / 1000} s em ${promo.url.take(70)}; desistindo desta"); return null }
+        if (cap == null) { PipelineState.log("Vision: o navegador passou de ${browserTimeoutMs / 1000} s em ${promo.url.take(70)}; desistindo desta"); return null }
         if (cap.error != null || cap.files.isEmpty()) { PipelineState.log("Vision: sem prints (${cap.error})"); return null }
 
-        val v = VisionCrawler.extract(ctx, cap.files)
+        val v = VisionCrawler.extract(ctx, cap.files, storeUrl = cap.pageUrl ?: promo.url)
         val data = v.data ?: run { PipelineState.log("Vision: ${v.error}"); return null }
         if ((data["is_product_page"] as? JsonPrimitive)?.booleanOrNull == false) {
             PipelineState.log("Vision: não é página de produto: ${(data["page_issues"] as? JsonPrimitive)?.contentOrNull}")
@@ -115,9 +122,9 @@ object VisionImport {
             return null
         }
         if (browser.isLocked) PipelineState.log("Print da tela: aguardando o navegador: ${url.take(70)}")
-        val cap = browser.withLock { withTimeoutOrNull(BROWSER_TIMEOUT_MS) { ChromeCapture.capture(ctx, url, 1) } }
+        val cap = browser.withLock { withTimeoutOrNull(browserTimeout(ctx, url)) { ChromeCapture.capture(ctx, url, 1) } }
         if (cap == null || cap.error != null) { PipelineState.log("Print da tela: sem print (${cap?.error ?: "tempo esgotado"})"); return null }
-        val analysis = VisionCrawler.extract(ctx, cap.files).data ?: run { PipelineState.log("Print da tela: não foi possível identificar produto e preço"); return null }
+        val analysis = VisionCrawler.extract(ctx, cap.files, storeUrl = cap.pageUrl ?: url).data ?: run { PipelineState.log("Print da tela: não foi possível identificar produto e preço"); return null }
         if ((analysis["is_product_page"] as? JsonPrimitive)?.booleanOrNull == false) return null
         return VisionCrawler.cropOffer(cap.files, analysis)?.let { "file://${it.absolutePath}" }.also {
             if (it == null) PipelineState.log("Print da tela: foto e preço não foram identificados com segurança no mesmo quadro")

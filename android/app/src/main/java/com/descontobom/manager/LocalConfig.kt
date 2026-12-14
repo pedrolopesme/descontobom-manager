@@ -15,6 +15,27 @@ data class SourceEntry(val name: String, val enabled: Boolean = true, val urls: 
     val activeUrls get() = urls.filter { it.enabled }.map { it.url }
 }
 
+@Serializable
+data class VisionTimingOverrides(
+    val openChromeMs: Int? = null,
+    val settleMinMs: Int? = null,
+    val settleQuietMs: Int? = null,
+    val settleMaxMs: Int? = null,
+    val scrollMs: Int? = null,
+    val urlBarMs: Int? = null,
+    val aiTimeoutMs: Int? = null,
+) {
+    fun applyTo(base: VisionTimings) = VisionTimings(
+        openChromeMs = openChromeMs ?: base.openChromeMs,
+        settleMinMs = settleMinMs ?: base.settleMinMs,
+        settleQuietMs = settleQuietMs ?: base.settleQuietMs,
+        settleMaxMs = settleMaxMs ?: base.settleMaxMs,
+        scrollMs = scrollMs ?: base.scrollMs,
+        urlBarMs = urlBarMs ?: base.urlBarMs,
+        aiTimeoutMs = aiTimeoutMs ?: base.aiTimeoutMs,
+    ).coerced()
+}
+
 /** Uma loja (e-commerce) de onde aceitamos ofertas. [domain] casa com o host do link da oferta. */
 @Serializable
 data class StoreEntry(
@@ -32,6 +53,7 @@ data class StoreEntry(
     val visionByDefault: Boolean = false,
     /** Origens da imagem da publicação, só as habilitadas e na ordem de tentativa (a primeira que entregar vence). */
     val imageSources: List<ImageSource> = ImageSource.default,
+    val visionTimingOverrides: VisionTimingOverrides? = null,
 ) {
     /** Lê os produtos pelo Chrome do aparelho (prints + modelo de visão) em vez de baixar a página. */
     val useVision get() = visionMode ?: visionByDefault
@@ -95,7 +117,7 @@ data class LocalConfig(val sources: List<SourceEntry> = emptyList(), val stores:
                 val known = s.urls.map { it.url }.toSet()
                 b.copy(enabled = s.enabled, urls = s.urls + b.urls.filter { it.url !in known }, maxOffers = s.maxOffers)
             }
-            val stores = base.stores.map { b -> saved.stores.firstOrNull { it.domain == b.domain }?.let { b.copy(enabled = it.enabled, maxProducts = it.maxProducts, windowMinutes = it.windowMinutes, visionMode = it.visionMode, imageSources = it.imageSources) } ?: b }
+            val stores = base.stores.map { b -> saved.stores.firstOrNull { it.domain == b.domain }?.let { b.copy(enabled = it.enabled, maxProducts = it.maxProducts, windowMinutes = it.windowMinutes, visionMode = it.visionMode, imageSources = it.imageSources, visionTimingOverrides = it.visionTimingOverrides) } ?: b }
             return LocalConfig(sources, stores)
         }
 
