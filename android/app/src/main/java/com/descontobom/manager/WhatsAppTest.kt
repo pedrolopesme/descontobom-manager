@@ -55,14 +55,14 @@ object WhatsAppTest {
 
         VisionImport.browser.withLock {
             try {
-                val text = phase(ctx, svc, "TEXTO", textGoal(), MESSAGE)
+                val text = phase(ctx, svc, "TEXTO", textGoal(ctx), MESSAGE)
                 PipelineState.log("WhatsApp teste [texto]: ${if (text.ok) "OK" else "FALHOU"} - ${text.note}")
                 if (!text.ok) return
 
                 val img = withContext(Dispatchers.IO) { createMockImage(ctx) }
                 if (img == null) { PipelineState.log("WhatsApp teste: não consegui criar a imagem de teste (Android 10+ necessário); pulando a imagem"); return }
                 delay(2_000)
-                val pic = phase(ctx, svc, "IMAGEM", imageGoal(), CAPTION)
+                val pic = phase(ctx, svc, "IMAGEM", imageGoal(ctx), CAPTION)
                 PipelineState.log("WhatsApp teste [imagem]: ${if (pic.ok) "OK" else "FALHOU"} - ${pic.note}")
             } finally {
                 withContext(Dispatchers.IO) {
@@ -72,16 +72,16 @@ object WhatsAppTest {
         }
     }
 
-    private fun textGoal() = """
+    private fun textGoal(ctx: Context) = PromptSettings.get(ctx, "promptWhatsText", """
 Objetivo: enviar UMA mensagem de texto no grupo "$GROUP" usando o app do WhatsApp, que acabou de ser aberto.
 Passos esperados: (1) se estiver dentro de algum chat, ou em outra aba (Status, Chamadas, Comunidades), volte (back) ou toque na aba "Conversas" até ver a lista de conversas; (2) se o grupo "$GROUP" estiver visível na lista, toque nele; senão toque na lupa e use type_search para buscar "$GROUP" e toque no resultado de nome idêntico; (3) com o chat aberto (cabeçalho "$GROUP"), toque no campo "Mensagem"; (4) use type_message (o app cola o texto pronto); (5) toque no botão verde de enviar (aparece no lugar do microfone); (6) quando a mensagem aparecer no chat com o relógio/visto de enviada, responda done.
-""".trim()
+""".trim()).replace("{{group}}", GROUP)
 
-    private fun imageGoal() = """
+    private fun imageGoal(ctx: Context) = PromptSettings.get(ctx, "promptWhatsImage", """
 Objetivo: no chat do grupo "$GROUP" (app do WhatsApp), enviar UMA imagem com legenda. A imagem é a foto mais recente da galeria: um cartão roxo com o título "OFERTA TESTE".
 Passos esperados: (1) se o chat do grupo não estiver aberto, abra-o (lista de conversas ou lupa + type_search "$GROUP"); (2) toque no clipe (anexar) ao lado do campo de mensagem; (3) escolha "Galeria"; (4) na galeria do WhatsApp, abra "Recentes"/"Todas" se preciso e toque na imagem mais recente (cartão "OFERTA TESTE"; a primeira da grade); toque em "OK"/seta para avançar se houver; (5) na prévia, toque no campo "Adicionar legenda" e use type_message (o app cola a legenda pronta); (6) toque no botão verde de enviar; (7) quando a imagem aparecer no chat como enviada, responda done.
 Se aparecer um pedido de permissão do Android para acessar fotos/mídia, toque em permitir.
-""".trim()
+""".trim()).replace("{{group}}", GROUP)
 
     private suspend fun phase(ctx: Context, svc: ChromeControlService, name: String, goal: String, payload: String): PhaseResult {
         val dir = File(ctx.filesDir, "captures").apply { mkdirs() }
@@ -97,7 +97,7 @@ Se aparecer um pedido de permissão do Android para acessar fotos/mídia, toque 
             val w = bmp.width; val h = bmp.height
             bmp.recycle()
 
-            val r = VisionCrawler.extract(ctx, listOf(file), prompt(goal, history.toList(), typedMessage))
+            val r = VisionCrawler.extract(ctx, listOf(file), prompt(ctx, goal, history.toList(), typedMessage))
             val d = r.data
             if (d == null) {
                 failures++
@@ -173,7 +173,7 @@ Se aparecer um pedido de permissão do Android para acessar fotos/mídia, toque 
         return false
     }
 
-    private fun prompt(goal: String, history: List<String>, typed: Boolean) = """
+    private fun prompt(ctx: Context, goal: String, history: List<String>, typed: Boolean) = PromptSettings.get(ctx, "promptWhatsControl", """
 Você controla a tela de um celular Android (app do WhatsApp) olhando uma captura de tela por vez.
 $goal
 
@@ -189,7 +189,7 @@ Regras:
 Responda só com JSON:
 {"screen": "o que a tela mostra em poucas palavras", "chat_title": "nome do chat aberto no cabeçalho (também na prévia de imagem), ou null se for a lista de conversas", "action": "tap | type_search | type_message | scroll_down | scroll_up | back | wait | done | login_needed | failed", "x": n, "y": n, "reason": "por que"}
 x e y só para tap: centro do alvo, normalizados de 0 a 1000 na imagem (0,0 = canto superior esquerdo).
-""".trim()
+""".trim()).replace("{{goal}}", goal).replace("{{group}}", GROUP).replace("{{state}}", if (typed) "JÁ foi colado; falta tocar em enviar e confirmar" else "ainda NÃO foi colado").replace("{{history}}", if (history.isEmpty()) "(nenhuma)" else history.joinToString("\n"))
 
     private fun str(d: JsonObject, k: String) = (d[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it != "null" }.orEmpty()
     private fun num(d: JsonObject, k: String) = (d[k] as? JsonPrimitive)?.doubleOrNull?.toFloat()

@@ -42,6 +42,10 @@ object SpiderClient {
                     val sources = (0 until src.length()).map { i -> val s=src.getJSONObject(i); val name=s.getString("name"); SourceEntry(name,s.getInt("enabled")==1,(0 until urls.length()).map { urls.getJSONObject(it) }.filter { it.getString("source")==name }.map { SourceUrl(it.getString("url"),it.getInt("enabled")==1,maxOffers=it.optInt("max_offers",0).coerceAtLeast(0)) },maxOffers=s.optInt("max_offers",0).coerceAtLeast(0)) }
                     val storeList=root.getJSONArray("stores")
                     val stores=(0 until storeList.length()).map { i -> val s=storeList.getJSONObject(i); val domain=s.getString("domain"); val base=LocalConfig.knownStores.firstOrNull { it.domain==domain } ?: StoreEntry(s.getString("name"),domain); base.copy(name=s.getString("name"),enabled=s.getInt("enabled")==1,maxProducts=if(s.isNull("max_products")) 0 else s.getInt("max_products"),windowMinutes=if(s.isNull("window_minutes")) 60 else s.getInt("window_minutes"),visionMode=if(s.isNull("vision_mode")) null else s.getInt("vision_mode")==1,imageSources=s.optJSONArray("image_sources")?.let { a -> ImageSource.fromKeys((0 until a.length()).map { a.getString(it) }) } ?: ImageSource.default) }
+                    val promptKeys = listOf("promptVision","promptVisionSource","promptLocate","promptDescription","promptSeoTitle","promptSeoDescription","promptStructured","promptCategories","promptTags","promptDecision","promptWhatsText","promptWhatsImage","promptWhatsControl")
+                    val promptPrefs = ctx.getSharedPreferences("spider_prompts", Context.MODE_PRIVATE).edit()
+                    promptKeys.forEach { key -> if (v.has(key) && v.optString(key).isNotBlank()) promptPrefs.putString(key, v.optString(key)) else promptPrefs.remove(key) }
+                    promptPrefs.apply()
                     AppSettings.save(ctx,app)
                     LocalConfig.save(ctx,LocalConfig(sources,stores))
                     Result.success(root.getJSONObject("spider").getString("name"))

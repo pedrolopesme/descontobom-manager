@@ -53,7 +53,7 @@ object Llm {
                     categories.forEach { category ->
                         putJsonObject("category_${category.id}") {
                             put("type", "noul")
-                            put("instructions", "Este produto pertence à categoria ${category.name}? " + category.description.take(2000))
+                            put("instructions", PromptSettings.get(ctx, "promptDecision", "Este produto pertence à categoria {{category}}? {{description}}").replace("{{category}}", category.name).replace("{{description}}", category.description.take(2000)))
                         }
                     }
                 }

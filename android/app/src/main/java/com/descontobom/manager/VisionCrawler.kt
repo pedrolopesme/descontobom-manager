@@ -132,7 +132,7 @@ price_area: retângulo apertado contendo o preço atual destacado do produto, no
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 
-    suspend fun extract(ctx: Context, files: List<File>, promptText: String = prompt): Result = withContext(Dispatchers.IO) {
+    suspend fun extract(ctx: Context, files: List<File>, promptText: String? = null): Result = withContext(Dispatchers.IO) {
         val cfg = AppSettings.load(ctx)
         if (cfg.visionApiKey.isBlank()) return@withContext Result(null, "Configure a API Key em Configurações > Vision Crawler Settings")
         if (files.isEmpty()) return@withContext Result(null, "Nenhum print para ler")
@@ -149,7 +149,7 @@ price_area: retângulo apertado contendo o preço atual destacado do produto, no
                     add(buildJsonObject {
                         put("role", "user")
                         put("content", buildJsonArray {
-                            add(buildJsonObject { put("type", "text"); put("text", promptText) })
+                            add(buildJsonObject { put("type", "text"); put("text", promptText ?: PromptSettings.get(ctx, "promptVision", prompt)) })
                             images.forEach { b64 ->
                                 add(buildJsonObject {
                                     put("type", "image_url")
@@ -273,7 +273,8 @@ Esta é uma captura de tela de um celular. Localize o botão ou link com o texto
 Responda só com JSON: {"found": true ou false, "left": n, "top": n, "right": n, "bottom": n}.
 As coordenadas são normalizadas de 0 a 1000 dentro da imagem (0,0 = canto superior esquerdo; 1000,1000 = canto inferior direito); o retângulo deve conter só o botão. Se o botão não estiver visível, found=false.
 """.trim()
-        val d = extract(ctx, listOf(file), ask).data ?: return null
+        val instruction = PromptSettings.get(ctx, "promptLocate", ask.replace(label, "{{label}}")).replace("{{label}}", label)
+        val d = extract(ctx, listOf(file), instruction).data ?: return null
         if ((d["found"] as? JsonPrimitive)?.booleanOrNull == false) return null
         fun n(k: String) = (d[k] as? JsonPrimitive)?.doubleOrNull
         val l = n("left") ?: return null; val t = n("top") ?: return null

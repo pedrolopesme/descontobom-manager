@@ -12,4 +12,9 @@ class StructuredDetailsTest {
  }
  @Test fun malformedResponsePreservesData() { assertNull(Editor.parseStructured("""{"response":{"technical_specs":[]}}""", p)); assertNull(Editor.parseStructured(null,p)) }
  @Test fun noConditionsWithoutEvidence() { val json="""{"response":{"technical_specs":[],"selling_points":[],"usage_steps":[{"text":"Primeira compra","coupon_code":"PRIMEIRA10"}]}}"""; assertTrue(Editor.parseStructured(json,p.copy(coupon=""))!!.usageSteps.isEmpty()) }
+ @Test fun longValuesAndTitleAreRejected() {
+  val longValue = "A".repeat(101)
+  val json = """{"response":{"technical_specs":[{"label":"Título","value":"TV 43 polegadas"},{"label":"Tela","value":"$longValue"}],"selling_points":[],"usage_steps":[]}}"""
+  assertTrue(Editor.parseStructured(json,p.copy(description=longValue))!!.technicalSpecs.isEmpty())
+ }
 }

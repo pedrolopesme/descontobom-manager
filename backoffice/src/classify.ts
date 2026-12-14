@@ -19,10 +19,10 @@ export function buildBase(p:Offer,tags:Tag[]):string {
  if(p.rating>0&&p.rating_count>0)extra.push(`Avaliação ${p.rating.toFixed(1)} de 5, com ${p.rating_count} avaliações`);
  return `Eu tenho uma promoção de um produto com as seguintes informações:\n# Título:\n${p.name}\n# Descrição original:\n"${p.description||''}"\n# Loja do Desconto:\n${p.store_name||''}\n`+(extra.length?`#  Informações Adicionais:\n${extra.map(x=>`\t•\t${x}\n`).join('')}\n`:'');
 }
-export function buildPrompt(base:string,categories:Category[],tags:boolean):string {
+export function buildPrompt(base:string,categories:Category[],tags:boolean, settings:Map<string,string> = new Map()):string {
  let prompt=base;
- if(categories.length)prompt+='\nClassifique o produto em até duas categorias da lista abaixo. Escolha apenas IDs existentes e apropriados; se não houver correspondência confiável, devolva uma lista vazia.\n'+categories.map(c=>`- ${c.id}: ${c.name}`+(c.description?` — ${c.description}`:'')).join('\n');
- if(tags)prompt+='\nSugira até 5 tags curtas, relevantes e reutilizáveis para o produto.';
+ if(categories.length)prompt+='\n'+(settings.get('promptCategories')||'Classifique o produto em até duas categorias da lista abaixo. Escolha apenas IDs existentes e apropriados; se não houver correspondência confiável, devolva uma lista vazia.')+'\n'+categories.map(c=>`- ${c.id}: ${c.name}`+(c.description?` — ${c.description}`:'')).join('\n');
+ if(tags)prompt+='\n'+(settings.get('promptTags')||'Sugira até 5 tags curtas, relevantes e reutilizáveis para o produto.');
  return prompt+'\nResponda somente com JSON neste formato: {"response": {"categories": [1], "tags": ["Tag"]}}. Use arrays vazios quando não houver opção confiável.';
 }
 export function parseChat(content:string,categories:Category[],includeTags:boolean):Suggestion {
@@ -51,16 +51,16 @@ async function post(path:string,key:string,body:object,timeoutMs=90000):Promise<
   return await r.json();
  }finally{clearTimeout(timer)}
 }
-async function chat(key:string,model:string,base:string,categories:Category[],tags:boolean):Promise<Suggestion>{
- const prompt=buildPrompt(base,categories,tags);
+async function chat(key:string,model:string,base:string,categories:Category[],tags:boolean,settings:Map<string,string>):Promise<Suggestion>{
+ const prompt=buildPrompt(base,categories,tags,settings);
  const call=(json:boolean,tokens:number)=>post('/api/v1/chat/completions',key,{model,temperature:0.4,max_tokens:tokens,...(json?{response_format:{type:'json_object'}}:{}),usage:{include:true},messages:[{role:'user',content:prompt}]});
  let result=await call(true,3000),text=result?.choices?.[0]?.message?.content;
  if(typeof text!=='string'||!text.trim()){result=await call(false,6000);text=result?.choices?.[0]?.message?.content}
  if(typeof text!=='string'||!text.trim())throw new Error('O modelo não retornou uma resposta válida.');
  return parseChat(text,categories,tags);
 }
-async function decisions(key:string,model:string,base:string,categories:Category[]):Promise<number[]>{
- const questions=Object.fromEntries(categories.map(c=>[`category_${c.id}`,{type:'noul',instructions:`Este produto pertence à categoria ${c.name}? ${c.description.slice(0,2000)}`} ]));
+async function decisions(key:string,model:string,base:string,categories:Category[],settings:Map<string,string>):Promise<number[]>{
+ const questions=Object.fromEntries(categories.map(c=>[`category_${c.id}`,{type:'noul',instructions:(settings.get('promptDecision')||'Este produto pertence à categoria {{category}}? {{description}}').replace('{{category}}',c.name).replace('{{description}}',c.description.slice(0,2000))} ]));
  return parseDecision(await post('/api/alpha/decisions',key,{model,state:base.slice(0,12000),questions}),categories);
 }
 export async function reclassify(request:Request,env:Env,id:number):Promise<Response>{
@@ -70,7 +70,7 @@ export async function reclassify(request:Request,env:Env,id:number):Promise<Resp
   env.CATALOG_DB.prepare(`SELECT p.name,COALESCE(p.description,'') AS description,COALESCE(s.name,'') AS store_name,p.full_price,p.discounted_price,p.rating,p.rating_count FROM publishings pb JOIN catalog_latest cl ON cl.product_id=pb.product_id AND cl.publishing_id=pb.id JOIN products p ON p.id=cl.product_id LEFT JOIN stores s ON s.id=cl.store_id WHERE pb.id=? AND pb.deleted_at IS NULL AND p.deleted_at IS NULL`).bind(id).first<Offer>(),
   env.CATALOG_DB.prepare("SELECT id,name,COALESCE(description,'') AS description FROM categories WHERE deleted_at IS NULL ORDER BY name").all<Category>(),
   env.CATALOG_DB.prepare('SELECT t.name,t.slug FROM publishings pb JOIN catalog_latest cl ON cl.product_id=pb.product_id AND cl.publishing_id=pb.id JOIN product_tags pt ON pt.product_id=pb.product_id JOIN tags t ON t.id=pt.tag_id WHERE pb.id=? AND t.deleted_at IS NULL ORDER BY t.name').bind(id).all<Tag>(),
-  env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('visionApiKey','editorModel','categoryModel','categoryEnabled','editorTags')").all<{key:string;value:string}>()
+  env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('visionApiKey','editorModel','categoryModel','categoryEnabled','editorTags','promptCategories','promptTags','promptDecision')").all<{key:string;value:string}>()
  ]);
  if(!offer)return fail('Oferta não encontrada ou desativada.',404);
  const settings=new Map(records.results.map(r=>[r.key,r.value]));
@@ -84,9 +84,9 @@ export async function reclassify(request:Request,env:Env,id:number):Promise<Resp
  const base=buildBase(offer,tagRows.results);
  try{
   let result:Suggestion={categories:null,tags:null};
-  if(useCategories&&(!isDecision&&model===editor))result=await chat(key,model,base,categories.results,useTags);
+  if(useCategories&&(!isDecision&&model===editor))result=await chat(key,model,base,categories.results,useTags,settings);
   else {
-   const [ids,tags]=await Promise.all([useCategories?(isDecision?decisions(key,model,base,categories.results):chat(key,model,base,categories.results,false).then(r=>r.categories)):Promise.resolve(null),useTags?chat(key,editor,base,[],true).then(r=>r.tags):Promise.resolve(null)]);
+   const [ids,tags]=await Promise.all([useCategories?(isDecision?decisions(key,model,base,categories.results,settings):chat(key,model,base,categories.results,false,settings).then(r=>r.categories)):Promise.resolve(null),useTags?chat(key,editor,base,[],true,settings).then(r=>r.tags):Promise.resolve(null)]);
    result={categories:ids,tags};
   }
   return Response.json(result,{headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
@@ -103,7 +103,7 @@ export async function optimizeDescription(request:Request,env:Env,id:number):Pro
  const [offer,tags,records]=await Promise.all([
   env.CATALOG_DB.prepare(`SELECT p.name,COALESCE(p.description,'') AS description,COALESCE(s.name,'') AS store_name,p.full_price,p.discounted_price,p.rating,p.rating_count FROM publishings pb JOIN catalog_latest cl ON cl.product_id=pb.product_id AND cl.publishing_id=pb.id JOIN products p ON p.id=cl.product_id LEFT JOIN stores s ON s.id=cl.store_id WHERE pb.id=? AND pb.deleted_at IS NULL AND p.deleted_at IS NULL`).bind(id).first<Offer>(),
   env.CATALOG_DB.prepare('SELECT t.name,t.slug FROM publishings pb JOIN catalog_latest cl ON cl.product_id=pb.product_id AND cl.publishing_id=pb.id JOIN product_tags pt ON pt.product_id=pb.product_id JOIN tags t ON t.id=pt.tag_id WHERE pb.id=? AND t.deleted_at IS NULL ORDER BY t.name').bind(id).all<Tag>(),
-  env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('visionApiKey','editorModel')").all<{key:string;value:string}>()
+  env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('visionApiKey','editorModel','promptDescription')").all<{key:string;value:string}>()
  ]);
  if(!offer)return fail('Oferta não encontrada ou desativada.',404);
  const settings=new Map(records.results.map(r=>[r.key,r.value])),encrypted=settings.get('visionApiKey');
@@ -112,7 +112,7 @@ export async function optimizeDescription(request:Request,env:Env,id:number):Pro
  const model=settings.get('editorModel')||'google/gemini-2.5-flash-lite';
  const base=buildBase({...offer,description:input.description,name:typeof input.name==='string'&&input.name.trim()?input.name.trim():offer.name},tags.results);
  try{
-  const result=await post('/api/v1/chat/completions',key,{model,temperature:0.4,max_tokens:36000,usage:{include:true},messages:[{role:'user',content:base+DESCRIPTION_PROMPT}]},150000);
+  const result=await post('/api/v1/chat/completions',key,{model,temperature:0.4,max_tokens:36000,usage:{include:true},messages:[{role:'user',content:base+(settings.get('promptDescription')||DESCRIPTION_PROMPT)}]},150000);
   const text=result?.choices?.[0]?.message?.content;if(typeof text!=='string'||!text.trim())return fail('A IA não retornou uma descrição válida. O texto original foi mantido.',502);
   const block=text.trim().match(/```(?:html)?\s*([\s\S]*?)```/i),html=(block?block[1]:text).trim();
   if(!html||html.length>50000)return fail('A resposta da IA está vazia ou ultrapassa o limite da descrição.',502);

@@ -49,8 +49,8 @@ object Editor {
                 if (p.description.trim().length >= MIN_DESCRIPTION) async { gate.withPermit { htmlDescription(ctx, model, base) } }
                 else { PipelineState.log("Editor IA: descrição original curta demais (${p.description.trim().length} < $MIN_DESCRIPTION); mantida"); null }
             } else null
-            val title = if (s.editorSeoTitle) async { gate.withPermit { oneLine(ctx, model, base + SEO_TITLE, "título SEO", 70) } } else null
-            val desc = if (s.editorSeoDescription) async { gate.withPermit { oneLine(ctx, model, base + SEO_DESCRIPTION, "descrição SEO", 160) } } else null
+            val title = if (s.editorSeoTitle) async { gate.withPermit { oneLine(ctx, model, base + PromptSettings.get(ctx, "promptSeoTitle", SEO_TITLE), "título SEO", 70) } } else null
+            val desc = if (s.editorSeoDescription) async { gate.withPermit { oneLine(ctx, model, base + PromptSettings.get(ctx, "promptSeoDescription", SEO_DESCRIPTION), "descrição SEO", 160) } } else null
             val details = if (s.editorStructured) async { gate.withPermit { structured(ctx, model, p) } } else null
             val classified = classification?.await()
             p.copy(
@@ -170,10 +170,10 @@ O output deve ser um objeto JSON com o campo "response" recebendo como valor o t
         val prompt = buildString {
             append(base)
             if (categories.isNotEmpty()) {
-                append("\nClassifique o produto em até duas categorias da lista abaixo. Escolha apenas IDs existentes e apropriados; se não houver correspondência confiável, devolva uma lista vazia.\n")
+                append("\n" + PromptSettings.get(ctx, "promptCategories", "Classifique o produto em até duas categorias da lista abaixo. Escolha apenas IDs existentes e apropriados; se não houver correspondência confiável, devolva uma lista vazia.") + "\n")
                 append(options)
             }
-            if (generateTags) append("\nSugira até 5 tags curtas, relevantes e reutilizáveis para o produto.")
+            if (generateTags) append("\n" + PromptSettings.get(ctx, "promptTags", "Sugira até 5 tags curtas, relevantes e reutilizáveis para o produto."))
             append("\nResponda somente com JSON neste formato: {\"response\": {\"categories\": [1], \"tags\": [\"Tag\"]}}. Use arrays vazios quando não houver opção confiável.")
         }
         val result = Llm.complete(ctx, model, prompt, asJson = true, maxTokens = 400, label = "categorias e tags")
@@ -198,7 +198,9 @@ O output deve ser um objeto JSON com o campo "response" recebendo como valor o t
     }
 
     private suspend fun structured(ctx: Context, model: String, p: Product): StructuredDetails? {
-        val prompt = """Extraia dados estruturados da oferta abaixo. Use somente fatos explícitos nas fontes; não invente características, benefícios, restrições, avaliações ou cupons. Deixe listas vazias quando faltarem dados. Em technical_specs, o valor deve ser uma cópia literal do título ou descrição. Em usage_steps, text deve ser um trecho literal das condições extraídas; coupon_code é opcional e deve aparecer literalmente nas condições. Não inclua instruções genéricas. Responda somente JSON no formato {"response":{"technical_specs":[{"label":"...","value":"..."}],"selling_points":[{"title":"...","description":"..."}],"usage_steps":[{"text":"...","coupon_code":"..."}]}}.
+        val instructions = PromptSettings.get(ctx, "promptStructured", """Extraia apenas fatos explícitos do título, descrição e condições da oferta. Na ficha técnica, use características objetivas e valores curtos: por exemplo, Chip | A18; Armazenamento | 128 GB; Tela | 6,1 polegadas. Não use o título como item, frases promocionais ou parágrafos. Limite cada valor a 100 caracteres. Nos destaques use títulos objetivos e descrições curtas, sem linguagem publicitária. Em instruções use somente condições explicitamente extraídas; não invente cupons, vantagens ou restrições.""")
+        val prompt = instructions + """
+Use somente fatos explícitos nas fontes; não invente. Em technical_specs, value deve ser uma cópia literal curta do título ou descrição. Em usage_steps, text deve ser um trecho literal das condições extraídas e coupon_code opcional deve aparecer nelas. Responda somente JSON: {"response":{"technical_specs":[{"label":"...","value":"..."}],"selling_points":[{"title":"...","description":"..."}],"usage_steps":[{"text":"...","coupon_code":"..."}]}}.
 Título: ${p.name}
 Descrição: ${p.description}
 Condições extraídas: ${p.coupon}"""
@@ -217,7 +219,7 @@ Condições extraídas: ${p.coupon}"""
         val conditions = normalized(p.coupon)
         val specs = (obj["technical_specs"] as JsonArray).mapNotNull { it as? JsonObject }.mapNotNull {
             val label = field(it, "label"); val value = field(it, "value")
-            if (label.isNotBlank() && value.isNotBlank() && source.contains(normalized(value))) TechnicalSpec(label, value) else null
+            if (label.isNotBlank() && value.isNotBlank() && value.length <= 100 && label.length <= 80 && !label.equals("título", true) && source.contains(normalized(value))) TechnicalSpec(label, value) else null
         }.take(20)
         val points = (obj["selling_points"] as JsonArray).mapNotNull { it as? JsonObject }.mapNotNull {
             val title = field(it, "title"); val description = field(it, "description")
@@ -232,7 +234,7 @@ Condições extraídas: ${p.coupon}"""
     }
 
     private suspend fun htmlDescription(ctx: Context, model: String, base: String): String? {
-        val r = Llm.complete(ctx, model, base + DESCRIPTION, asJson = false, maxTokens = 6000, label = "descrição HTML", timeoutMs = 150_000)
+        val r = Llm.complete(ctx, model, base + PromptSettings.get(ctx, "promptDescription", DESCRIPTION), asJson = false, maxTokens = 6000, label = "descrição HTML", timeoutMs = 150_000)
         val html = cleanHtml(r.text.orEmpty())
         if (html.length < 200) { PipelineState.log("Editor IA: descrição HTML inválida ou curta (${r.error ?: "${html.length} caracteres"}); mantida a original"); return null }
         return html
