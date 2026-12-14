@@ -101,6 +101,11 @@ class Publisher(private val site: String, private val apiKey: String, private va
             put("name", product.name)
             put("description", descriptionHtml(product))
             put("discount_info", product.coupon)
+            product.structuredDetails?.let { details ->
+                putJsonArray("technical_specs") { details.technicalSpecs.forEach { spec -> add(buildJsonObject { put("label", spec.label); put("value", spec.value) }) } }
+                putJsonArray("selling_points") { details.sellingPoints.forEach { point -> add(buildJsonObject { put("title", point.title); put("description", point.description) }) } }
+                putJsonArray("usage_steps") { details.usageSteps.forEach { step -> add(buildJsonObject { put("text", step.text); if (step.couponCode.isNotBlank()) put("coupon_code", step.couponCode) }) } }
+            }
             put("full_price", product.fullPrice)
             put("discounted_price", product.discountedPrice)
             put("discount_percentage", product.discountPercentage)

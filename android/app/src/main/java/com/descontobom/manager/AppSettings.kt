@@ -40,6 +40,7 @@ data class AppSettings(
     val editorModel: String = DEFAULT_VISION_MODEL,
     val categoryModel: String = "",
     val categoryEnabled: Boolean = true,
+    val editorStructured: Boolean = true,
 ) {
     companion object {
         private const val FILE = "manager_settings"
@@ -77,6 +78,7 @@ data class AppSettings(
                 p.getString("editorModel", DEFAULT_VISION_MODEL)?.ifBlank { DEFAULT_VISION_MODEL } ?: DEFAULT_VISION_MODEL,
                 p.getString("categoryModel", "").orEmpty(),
                 p.getBoolean("categoryEnabled", true),
+                p.getBoolean("editorStructured", true),
             )
         }
 
@@ -97,6 +99,7 @@ data class AppSettings(
                 .putString("editorModel", s.editorModel.trim().ifBlank { DEFAULT_VISION_MODEL })
                 .putString("categoryModel", s.categoryModel.trim())
                 .putBoolean("categoryEnabled", s.categoryEnabled)
+                .putBoolean("editorStructured", s.editorStructured)
                 .putInt("vt_openChrome", s.visionTimings.coerced().openChromeMs).putInt("vt_settleMin", s.visionTimings.coerced().settleMinMs)
                 .putInt("vt_settleQuiet", s.visionTimings.coerced().settleQuietMs).putInt("vt_settleMax", s.visionTimings.coerced().settleMaxMs)
                 .putInt("vt_scroll", s.visionTimings.coerced().scrollMs).putInt("vt_urlBar", s.visionTimings.coerced().urlBarMs)

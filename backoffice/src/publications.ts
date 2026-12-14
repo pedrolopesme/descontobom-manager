@@ -2,7 +2,7 @@ import { adminify } from './admin';
 import { reclassify, optimizeDescription } from './classify';
 
 interface Env { CATALOG_DB: D1Database; DB: D1Database; SETTINGS_ENCRYPTION_KEY?: string }
-type Row = { product_id: string; id: number; slug: string; name: string; discounted_price: number; full_price: number; picture: string; url: string; store_name: string; publish_on: string; html_description: string; seo_title: string; seo_description: string };
+type Row = { product_id: string; id: number; slug: string; name: string; discounted_price: number; full_price: number; picture: string; url: string; store_name: string; publish_on: string; html_description: string; seo_title: string; seo_description: string; technical_specs: string; selling_points: string; usage_steps: string };
 type Named = { product_id: string; name: string };
 type Filters = { q: string; store: string; category: string; sort: string; offset: number };
 
@@ -190,6 +190,20 @@ async function deactivate(db: D1Database, ids: number[]) {
   return found.results.length;
 }
 
+function structuredLines(raw: string, fields: string[]): string {
+  try { const items: unknown = JSON.parse(raw || '[]'); if (!Array.isArray(items)) return ''; return items.map(item => fields.map(f => String(item?.[f] || '').replace(/[\r\n|]/g, ' ')).join(' | ').replace(/ \| $/, '')).join('\n'); } catch { return ''; }
+}
+function structuredFromLines(raw: string, fields: string[], optionalLast = false): Record<string, string>[] {
+  const lines = raw.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  if (lines.length > 30) throw new Error('Use no máximo 30 itens em cada seção.');
+  return lines.map(line => {
+    const parts = line.split('|').map(x => x.trim());
+    if (parts.length > fields.length || (!optionalLast && parts.length !== fields.length) || !parts[0] || (!optionalLast && !parts[1]) || parts.some(x => x.length > 1000)) throw new Error('Confira o formato dos detalhes estruturados.');
+    if (optionalLast && parts[1] && !/^[A-Za-z0-9_-]{1,64}$/.test(parts[1])) throw new Error('O código do cupom é inválido.');
+    return Object.fromEntries(fields.flatMap((field, i) => parts[i] ? [[field, parts[i]]] : []));
+  });
+}
+
 function editPage(row: Row, id: number, back: string, saved: boolean, categories: { id: number; name: string; selected: number }[], tags: { id: number; name: string }[]) {
   const siteUrl = SITE + encodeURIComponent(row.slug), t = when(row.publish_on), selected = categories.filter(c => c.selected).length;
   const counter = (name: string, rec: number, max: number) => `<span class="count" data-count-for="${name}" data-rec="${rec}" data-max="${max}"></span>`;
@@ -199,7 +213,7 @@ ${saved ? '<div class="flash success" role="status">Alterações salvas. Podem l
 <div class="ed-head-actions"><a class="button soft" href="${esc(siteUrl)}" target="_blank" rel="noopener noreferrer">Ver no site ↗</a><form method="post" action="/publicacoes/${id}/desativar" data-confirm-msg="Desativar esta oferta? Ela sai do site, e as alterações não salvas serão perdidas."><input type="hidden" name="de" value="${esc(back)}"><button class="danger">Desativar</button></form></div></div>
 <div class="ed-layout">
 <form id="ed-form" class="card ed-main" method="post" action="/publicacoes/${id}/editar"><input type="hidden" name="de" value="${esc(back)}">
-<div class="editor-tabs" role="tablist" aria-label="Seções da oferta" hidden><button type="button" role="tab" id="tab-basic" aria-controls="panel-basic" aria-selected="true">Dados básicos</button><button type="button" role="tab" id="tab-publication" aria-controls="panel-publication" aria-selected="false">Descrição</button><button type="button" role="tab" id="tab-seo" aria-controls="panel-seo" aria-selected="false">SEO</button><button type="button" role="tab" id="tab-taxonomy" aria-controls="panel-taxonomy" aria-selected="false">Categorias e tags <span class="tab-count" id="tax-count">${selected}</span></button></div>
+<div class="editor-tabs" role="tablist" aria-label="Seções da oferta" hidden><button type="button" role="tab" id="tab-basic" aria-controls="panel-basic" aria-selected="true">Dados básicos</button><button type="button" role="tab" id="tab-publication" aria-controls="panel-publication" aria-selected="false">Descrição</button><button type="button" role="tab" id="tab-structured" aria-controls="panel-structured" aria-selected="false">Detalhes estruturados</button><button type="button" role="tab" id="tab-seo" aria-controls="panel-seo" aria-selected="false">SEO</button><button type="button" role="tab" id="tab-taxonomy" aria-controls="panel-taxonomy" aria-selected="false">Categorias e tags <span class="tab-count" id="tax-count">${selected}</span></button></div>
 
 <section class="editor-panel" id="panel-basic" role="tabpanel" aria-labelledby="tab-basic"><h2>Dados básicos</h2><p>Nome, preços, imagem e links da oferta.</p>
 <label class="f"><span class="f-head">Nome${counter('name', 120, 300)}</span><input required maxlength="300" name="name" value="${esc(row.name)}"></label>
@@ -213,6 +227,13 @@ ${saved ? '<div class="flash success" role="status">Alterações salvas. Podem l
 
 <section class="editor-panel" id="panel-publication" role="tabpanel" aria-labelledby="tab-publication"><h2>Descrição</h2><p>Texto exibido na página da oferta. Ao colar, a formatação externa é removida.</p>
 <div class="ai-box"><button type="button" id="optimize-description" data-id="${id}">✦ Otimizar descrição com IA</button><button type="button" id="undo-description-optimization" class="soft" hidden>Desfazer otimização</button><span id="optimize-description-status" role="status" aria-live="polite">Usa o texto atual e o modelo do editor. Revise antes de salvar.</span></div><label class="f" for="description-source" style="margin:0">Descrição</label><div id="editor-toolbar" class="editor-toolbar" role="toolbar" aria-label="Formatação da descrição" hidden><button type="button" data-command="bold" title="Negrito"><strong>N</strong></button><button type="button" data-command="italic" title="Itálico"><em>I</em></button><button type="button" data-command="underline" title="Sublinhado"><u>S</u></button><button type="button" data-command="formatBlock" data-value="h2">Título</button><button type="button" data-command="formatBlock" data-value="p">Parágrafo</button><button type="button" data-command="insertUnorderedList">• Lista</button><button type="button" data-command="insertOrderedList">1. Lista</button><button type="button" data-command="createLink">Link</button><button type="button" data-command="removeFormat">Limpar</button></div><div id="rich-editor" class="rich-editor" contenteditable="true" role="textbox" aria-label="Descrição da oferta" aria-multiline="true" hidden></div><textarea id="description-source" name="description" maxlength="50000">${esc(row.html_description)}</textarea>
+</section>
+
+<section class="editor-panel" id="panel-structured" role="tabpanel" aria-labelledby="tab-structured"><h2>Detalhes estruturados</h2><p>Revise as informações geradas pela Spider. Use uma linha por item; separe os campos com |.</p>
+<input type="hidden" name="structured_present" value="1">
+<label class="f">Ficha técnica <span class="hint">Característica | Valor. Ex.: Resolução | Full HD</span><textarea name="technical_specs" rows="7">${esc(structuredLines(row.technical_specs, ['label','value']))}</textarea></label>
+<label class="f">Por que vale a pena <span class="hint">Título | Descrição</span><textarea name="selling_points" rows="7">${esc(structuredLines(row.selling_points, ['title','description']))}</textarea></label>
+<label class="f">Como aproveitar a oferta <span class="hint">Instrução | CUPOM (código opcional)</span><textarea name="usage_steps" rows="7">${esc(structuredLines(row.usage_steps, ['text','coupon_code']))}</textarea></label>
 </section>
 
 <section class="editor-panel" id="panel-seo" role="tabpanel" aria-labelledby="tab-seo"><h2>SEO</h2><p>Como a oferta aparece no Google. Em branco, o site usa o nome da oferta.</p>
@@ -260,7 +281,7 @@ export async function publications(request: Request, env: Env, headers: Record<s
   const id = Number(match[1]);
   if (match[2] === 'reclassificar') return reclassify(request, env, id);
   if (match[2] === 'otimizar-descricao') return optimizeDescription(request, env, id);
-  const row = await db.prepare(`SELECT pb.id,cl.product_id,cl.slug,p.name,p.discounted_price,p.full_price,p.picture,p.url,s.name AS store_name,pb.publish_on,pb.html_description,pb.seo_title,pb.seo_description FROM publishings pb JOIN catalog_latest cl ON cl.product_id=pb.product_id AND cl.publishing_id=pb.id JOIN products p ON p.id=cl.product_id LEFT JOIN stores s ON s.id=cl.store_id WHERE pb.id=? AND pb.deleted_at IS NULL AND p.deleted_at IS NULL`).bind(id).first<Row>();
+  const row = await db.prepare(`SELECT pb.id,cl.product_id,cl.slug,p.name,p.discounted_price,p.full_price,p.picture,p.url,s.name AS store_name,pb.publish_on,pb.html_description,pb.seo_title,pb.seo_description,COALESCE(pd.technical_specs,'[]') AS technical_specs,COALESCE(pd.selling_points,'[]') AS selling_points,COALESCE(pd.usage_steps,'[]') AS usage_steps FROM publishings pb JOIN catalog_latest cl ON cl.product_id=pb.product_id AND cl.publishing_id=pb.id JOIN products p ON p.id=cl.product_id LEFT JOIN stores s ON s.id=cl.store_id LEFT JOIN publication_details pd ON pd.publishing_id=pb.id WHERE pb.id=? AND pb.deleted_at IS NULL AND p.deleted_at IS NULL`).bind(id).first<Row>();
   if (!row) return new Response(wrap('Oferta não encontrada', `<a class="back-link" href="/publicacoes">← Publicações</a><div class="card empty-state"><strong>Oferta não encontrada</strong><p>Ela pode ter sido desativada ou substituída por uma publicação mais recente.</p></div>`), { status: 404, headers });
   const back = safeBack(url.searchParams.get('de'));
 
@@ -294,6 +315,11 @@ export async function publications(request: Request, env: Env, headers: Record<s
   ].filter(Boolean) as string[];
   if (errors.length) return new Response(wrap('Dados inválidos', `<a class="back-link" href="/publicacoes/${id}?de=${encodeURIComponent(postedBack)}">← Voltar para a oferta</a><h1>Não foi possível salvar</h1><div class="card" style="padding:18px"><ul>${errors.map(e => `<li>${esc(e)}</li>`).join('')}</ul><p class="muted">Use o botão Voltar do navegador para corrigir sem perder o que digitou.</p></div>`), { status: 400, headers });
 
+  let structured: [string, string, string] | null = null;
+  if (data.has('structured_present')) {
+    try { structured = [JSON.stringify(structuredFromLines(value('technical_specs'), ['label','value'])), JSON.stringify(structuredFromLines(value('selling_points'), ['title','description'])), JSON.stringify(structuredFromLines(value('usage_steps'), ['text','coupon_code'], true))]; }
+    catch (e) { return new Response(wrap('Dados inválidos', `<h1>Não foi possível salvar</h1><p>${esc(e instanceof Error ? e.message : 'Dados inválidos')}</p><p>Use o botão Voltar do navegador para corrigir sem perder o que digitou.</p>`), { status: 400, headers }); }
+  }
   const categoryIds = data.getAll('category').map(String), removeIds = data.getAll('remove_tag').map(String);
   const newTagValues = value('new_tags').split(',').map(x => x.trim()).filter(Boolean);
   const tagSlug = (x: string) => x.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().trim().replace(/\s+/g, '-').replace(/[^a-z0-9-]+/g, '');
@@ -306,6 +332,7 @@ export async function publications(request: Request, env: Env, headers: Record<s
     db.prepare('UPDATE publishings SET name=?,price=?,full_price=?,discount=?,picture=?,url=?,html_description=?,seo_title=?,seo_description=?,updated_at=? WHERE id=? AND EXISTS (SELECT 1 FROM catalog_latest WHERE product_id=? AND publishing_id=?)').bind(name, price, full, discount, picture, link, desc, seoTitle, seoDescription, now, id, row.product_id, id),
     db.prepare('UPDATE catalog_latest SET price=?,discount=? WHERE product_id=? AND publishing_id=?').bind(price, discount, row.product_id, id),
   ];
+  if (structured) statements.push(db.prepare(`INSERT INTO publication_details(publishing_id,technical_specs,selling_points,usage_steps) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM catalog_latest WHERE product_id=? AND publishing_id=?) ON CONFLICT(publishing_id) DO UPDATE SET technical_specs=excluded.technical_specs,selling_points=excluded.selling_points,usage_steps=excluded.usage_steps`).bind(id, ...structured, row.product_id, id));
   if (data.has('taxonomy_present')) {
     const current = 'EXISTS (SELECT 1 FROM catalog_latest WHERE product_id=? AND publishing_id=?)';
     const selected = JSON.stringify(categoryIds.map(Number)), removed = JSON.stringify(removeIds.map(Number));

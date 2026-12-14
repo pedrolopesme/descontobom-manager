@@ -31,7 +31,7 @@ object Editor {
     suspend fun enrich(ctx: Context, p: Product, storeName: String, allCategories: List<SiteCategory> = emptyList()): Product {
         val s = AppSettings.load(ctx)
         val categories = if (s.categoryEnabled) allCategories else emptyList()
-        if (!(categories.isNotEmpty() || s.editorTags || s.editorDescription || s.editorSeoTitle || s.editorSeoDescription)) return p
+        if (!(categories.isNotEmpty() || s.editorTags || s.editorDescription || s.editorSeoTitle || s.editorSeoDescription || s.editorStructured)) return p
         if (s.visionApiKey.isBlank()) {
             if (warnedNoKey.compareAndSet(false, true)) PipelineState.log("Editor IA ligado, mas falta a API Key do OpenRouter (Configurações > Vision Crawler Settings)")
             return p
@@ -51,8 +51,10 @@ object Editor {
             } else null
             val title = if (s.editorSeoTitle) async { gate.withPermit { oneLine(ctx, model, base + SEO_TITLE, "título SEO", 70) } } else null
             val desc = if (s.editorSeoDescription) async { gate.withPermit { oneLine(ctx, model, base + SEO_DESCRIPTION, "descrição SEO", 160) } } else null
+            val details = if (s.editorStructured) async { gate.withPermit { structured(ctx, model, p) } } else null
             val classified = classification?.await()
             p.copy(
+                structuredDetails = details?.await() ?: p.structuredDetails,
                 tags = Tagging.merge(p.tags, classified?.tags.orEmpty() + tagClassification?.await()?.tags.orEmpty()),
                 categoryIds = (p.categoryIds + classified?.categoryIds.orEmpty()).distinct(),
                 descriptionHtml = html?.await() ?: p.descriptionHtml,
@@ -193,6 +195,40 @@ O output deve ser um objeto JSON com o campo "response" recebendo como valor o t
             .mapNotNull { name -> UrlUtils.slugify(name).takeIf { it.length >= 2 }?.let { Tag(name, it) } }
         if (response["categories"] !is JsonArray && response["tags"] !is JsonArray) return null
         return Classification(tags, ids)
+    }
+
+    private suspend fun structured(ctx: Context, model: String, p: Product): StructuredDetails? {
+        val prompt = """Extraia dados estruturados da oferta abaixo. Use somente fatos explícitos nas fontes; não invente características, benefícios, restrições, avaliações ou cupons. Deixe listas vazias quando faltarem dados. Em technical_specs, o valor deve ser uma cópia literal do título ou descrição. Em usage_steps, text deve ser um trecho literal das condições extraídas; coupon_code é opcional e deve aparecer literalmente nas condições. Não inclua instruções genéricas. Responda somente JSON no formato {"response":{"technical_specs":[{"label":"...","value":"..."}],"selling_points":[{"title":"...","description":"..."}],"usage_steps":[{"text":"...","coupon_code":"..."}]}}.
+Título: ${p.name}
+Descrição: ${p.description}
+Condições extraídas: ${p.coupon}"""
+        val r = Llm.complete(ctx, model, prompt, asJson = true, maxTokens = 2500, label = "detalhes estruturados")
+        val result = parseStructured(r.text, p)
+        if (result == null) PipelineState.log("Editor IA: detalhes estruturados sem resposta válida; dados existentes preservados")
+        return result
+    }
+
+    internal fun parseStructured(raw: String?, p: Product): StructuredDetails? {
+        val obj = responseOf(raw) as? JsonObject ?: return null
+        if (listOf("technical_specs", "selling_points", "usage_steps").any { obj[it] !is JsonArray }) return null
+        fun field(o: JsonObject, key: String) = (o[key] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().take(1000)
+        fun normalized(s: String) = s.lowercase().replace(Regex("\\s+"), " ").trim()
+        val source = normalized(p.name + " " + p.description)
+        val conditions = normalized(p.coupon)
+        val specs = (obj["technical_specs"] as JsonArray).mapNotNull { it as? JsonObject }.mapNotNull {
+            val label = field(it, "label"); val value = field(it, "value")
+            if (label.isNotBlank() && value.isNotBlank() && source.contains(normalized(value))) TechnicalSpec(label, value) else null
+        }.take(20)
+        val points = (obj["selling_points"] as JsonArray).mapNotNull { it as? JsonObject }.mapNotNull {
+            val title = field(it, "title"); val description = field(it, "description")
+            if (title.isNotBlank() && description.isNotBlank()) SellingPoint(title, description) else null
+        }.take(5)
+        val steps = (obj["usage_steps"] as JsonArray).mapNotNull { it as? JsonObject }.mapNotNull {
+            val text = field(it, "text"); val code = field(it, "coupon_code")
+            val validCode = code.isBlank() || (code.matches(Regex("[A-Za-z0-9_-]{1,64}")) && Regex("(?i)(?<![A-Za-z0-9_-])" + Regex.escape(code) + "(?![A-Za-z0-9_-])").containsMatchIn(p.coupon))
+            if (text.isNotBlank() && conditions.contains(normalized(text)) && validCode) UsageStep(text, code) else null
+        }.take(10)
+        return StructuredDetails(specs, points, steps)
     }
 
     private suspend fun htmlDescription(ctx: Context, model: String, base: String): String? {

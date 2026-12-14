@@ -24,6 +24,11 @@ data class CrawlerConfig(
 /** Link de oferta encontrado num site agregador. */
 data class Promotion(val url: String, val originUrl: String, val crawler: String)
 
+data class TechnicalSpec(val label: String, val value: String)
+data class SellingPoint(val title: String, val description: String)
+data class UsageStep(val text: String, val couponCode: String = "")
+data class StructuredDetails(val technicalSpecs: List<TechnicalSpec>, val sellingPoints: List<SellingPoint>, val usageSteps: List<UsageStep>)
+
 /** Produto lido da página da loja. */
 data class Product(
     val id: String,
@@ -50,6 +55,7 @@ data class Product(
     val imageApi: String = "",
     val imageOpenGraph: String = "",
     val imageScreenshot: String = "",
+    val structuredDetails: StructuredDetails? = null,
 ) {
     val discountPercentage: Double
         get() = if (fullPrice > discountedPrice && fullPrice > 0) (fullPrice - discountedPrice) / fullPrice else 0.0
