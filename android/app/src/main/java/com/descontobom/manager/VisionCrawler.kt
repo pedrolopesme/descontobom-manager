@@ -165,11 +165,12 @@ price_area: retângulo apertado contendo o preço atual destacado do produto, no
             PipelineState.log("Vision: ${cfg.visionModel}, ${files.size} print(s), ${images.sumOf { it.length } / 1024} KB enviados")
 
             val client = Http.client.newBuilder().readTimeout(cfg.visionTimings.aiTimeoutMs.toLong(), TimeUnit.MILLISECONDS).build()
-            val req = Request.Builder().url(ENDPOINT)
-                .header("Authorization", "Bearer ${cfg.visionApiKey}")
-                .header("X-Title", "DescontoBom Spider")
-                .post(body.toRequestBody("application/json".toMediaType())).build()
-            val (code, text) = client.newCall(req).execute().use { it.code to it.body?.string().orEmpty() }
+            val (code, text) = OpenRouterCall.execute(client, "Vision") {
+                Request.Builder().url(ENDPOINT)
+                    .header("Authorization", "Bearer ${cfg.visionApiKey}")
+                    .header("X-Title", "DescontoBom Spider")
+                    .post(body.toRequestBody("application/json".toMediaType())).build()
+            }
             val ms = System.currentTimeMillis() - t0
             if (code !in 200..299) {
                 PipelineState.log("Vision: HTTP $code ${text.take(300).replace("\n", " ")}")

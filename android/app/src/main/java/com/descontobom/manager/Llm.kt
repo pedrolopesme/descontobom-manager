@@ -89,11 +89,12 @@ object Llm {
                 })
             }.toString()
             val client = Http.client.newBuilder().readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
-            val req = Request.Builder().url(ENDPOINT)
-                .header("Authorization", "Bearer $key")
-                .header("X-Title", "DescontoBom Spider")
-                .post(body.toRequestBody("application/json".toMediaType())).build()
-            val (code, text) = client.newCall(req).execute().use { it.code to it.body?.string().orEmpty() }
+            val (code, text) = OpenRouterCall.execute(client, "Editor IA") {
+                Request.Builder().url(ENDPOINT)
+                    .header("Authorization", "Bearer $key")
+                    .header("X-Title", "DescontoBom Spider")
+                    .post(body.toRequestBody("application/json".toMediaType())).build()
+            }
             if (code !in 200..299) return@withContext Result(null, "OpenRouter HTTP $code: ${text.take(160).replace("\n", " ")}")
             val root = json.parseToJsonElement(text).jsonObject
             root["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull?.let { return@withContext Result(null, "OpenRouter: $it") }
