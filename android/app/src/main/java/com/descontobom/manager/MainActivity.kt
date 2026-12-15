@@ -83,6 +83,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
@@ -278,6 +281,7 @@ private fun HomeScreen(
     ) { padding ->
         run {
             val controls: @Composable () -> Unit = {
+                MemoryCard()
                 if (selectedTab == 0) StatusCard(state, daily)
                 if (selectedTab == 0) {
                     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
@@ -320,6 +324,34 @@ private fun HomeScreen(
                     ActivityCard(state, Modifier.height(420.dp))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MemoryCard() {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var snapshot by remember { mutableStateOf<MemorySnapshot?>(null) }
+    LaunchedEffect(context, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                snapshot = withContext(Dispatchers.IO) { runCatching { MemoryMonitor.read(context) }.getOrNull() }
+                delay(10_000)
+            }
+        }
+    }
+    fun mb(bytes: Long) = "${bytes / 1024 / 1024} MB"
+    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Memória do tablet", style = MaterialTheme.typography.titleSmall)
+                snapshot?.let { Text(if (it.lowMemory) "Memória baixa" else "Disponível: ${mb(it.availableBytes)}", style = MaterialTheme.typography.labelMedium, color = if (it.lowMemory) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) }
+            }
+            snapshot?.let { memory ->
+                Text("Spider: ${mb(memory.spiderBytes)}  ·  Firefox: ${memory.firefoxBytes?.let(::mb) ?: "indisponível"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (memory.firefoxBytes == null) Text("O Android não disponibilizou o consumo do Firefox.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } ?: Text("Verificando memória…", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
