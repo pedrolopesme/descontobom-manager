@@ -342,16 +342,34 @@ private fun MemoryCard() {
         }
     }
     fun mb(bytes: Long) = "${bytes / 1024 / 1024} MB"
-    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Card(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Memória do tablet", style = MaterialTheme.typography.titleSmall)
-                snapshot?.let { Text(if (it.lowMemory) "Memória baixa" else "Disponível: ${mb(it.availableBytes)}", style = MaterialTheme.typography.labelMedium, color = if (it.lowMemory) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) }
+                Text("Memória", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    snapshot?.let { "${mb(it.availableBytes)} livres" } ?: "Atualizando…",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (snapshot?.lowMemory == true) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                )
             }
             snapshot?.let { memory ->
-                Text("Spider: ${mb(memory.spiderBytes)}  ·  Firefox: ${memory.firefoxBytes?.let(::mb) ?: "indisponível"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (memory.firefoxBytes == null) Text("O Android não disponibilizou o consumo do Firefox.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } ?: Text("Verificando memória…", style = MaterialTheme.typography.bodySmall)
+                LinearProgressIndicator(
+                    progress = { (memory.availableBytes.toFloat() / memory.totalBytes.coerceAtLeast(1L)).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)),
+                    color = if (memory.lowMemory) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Spider  ${mb(memory.spiderBytes)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    Text("Firefox  ${memory.firefoxBytes?.let(::mb) ?: "—"}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                }
+                if (memory.firefoxBytes == null) Text("Firefox: leitura indisponível no Android", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
