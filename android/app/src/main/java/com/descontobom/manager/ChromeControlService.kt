@@ -73,6 +73,36 @@ class ChromeControlService : AccessibilityService() {
 
     fun foregroundPackage(): String? = rootInActiveWindow?.packageName?.toString()
 
+    /** Limpa as abas normais do Firefox dedicado ao crawler. */
+    suspend fun closeFirefoxTabs(): Boolean {
+        if (browserPkg != FIREFOX || foregroundPackage() != FIREFOX) return false
+        scrollUp(browserPage = true)
+        delay(400)
+        var counter: AccessibilityNodeInfo? = null
+        fun findCounter(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || counter != null || depth > 60) return
+            if (node.viewIdResourceName?.substringAfterLast('/') == "ADDRESSBAR_TABS_COUNTER") { counter = node; return }
+            for (i in 0 until node.childCount) findCounter(node.getChild(i), depth + 1)
+        }
+        findCounter(rootInActiveWindow, 0)
+        val tabs = counter ?: run { PipelineState.log("Firefox: seletor de abas não encontrado"); return false }
+        val rect = Rect().also { tabs.getBoundsInScreen(it) }
+        if (!tabs.performAction(AccessibilityNodeInfo.ACTION_CLICK) && !tapAt(rect.exactCenterX(), rect.exactCenterY())) return false
+        delay(500)
+        if (foregroundPackage() != FIREFOX) return false
+        if (!clickByText("Menu de abas abertas") && !clickByText("Tab menu")) return false
+        delay(400)
+        if (!clickByText("Fechar todas as abas") && !clickByText("Close all tabs")) return false
+        delay(400)
+        val text = collectText()
+        if (text.contains("Fechar todas as abas?", ignoreCase = true) || text.contains("Close all tabs?", ignoreCase = true)) {
+            if (!clickByText("Fechar abas") && !clickByText("Close tabs")) return false
+            delay(500)
+        }
+        PipelineState.log("Firefox: limpeza das abas solicitada")
+        return true
+    }
+
     /** Print da tela inteira. Exige Android 11+ e canTakeScreenshot. */
     suspend fun screenshot(): Bitmap = suspendCancellableCoroutine { cont ->
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {

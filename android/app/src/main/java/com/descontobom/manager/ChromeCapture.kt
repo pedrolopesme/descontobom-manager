@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -37,8 +39,10 @@ object ChromeCapture {
         ChromeControlService.browserPkg = if (settings.visionBrowser == "firefox") ChromeControlService.FIREFOX else ChromeControlService.CHROME
         PipelineState.log("Navegador: ${ChromeControlService.browserPkg}")
         val url = if (rawUrl.startsWith("http")) rawUrl else "https://$rawUrl"
+        var browserRequested = false
         try {
             val t0 = SystemClock.elapsedRealtime()
+            browserRequested = true
             openAndSettle(svc, url, t)?.let { return Result(emptyList(), it) }
             val partnerPage = followText != null && (followAlways || svc.collectText().contains(followText, ignoreCase = true))
             var clickedUrl: String? = null
@@ -88,8 +92,14 @@ object ChromeCapture {
             PipelineState.log("Chrome: erro ${e.javaClass.simpleName} ${e.message}")
             return Result(emptyList(), "${e.javaClass.simpleName}: ${e.message}")
         } finally {
-            // Volta para o Manager (melhor esforço: o Android pode bloquear abrir tela vindo do segundo plano).
-            runCatching { svc.startActivity(Intent(svc, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) }
+            // A limpeza também deve ocorrer quando o limite da coleta cancela a coroutine.
+            withContext(NonCancellable) {
+                if (browserRequested && ChromeControlService.browserPkg == ChromeControlService.FIREFOX) {
+                    val cleaned = runCatching { withTimeoutOrNull(12_000) { svc.closeFirefoxTabs() } == true }.getOrDefault(false)
+                    if (!cleaned) PipelineState.log("Firefox: não foi possível limpar as abas após a coleta")
+                }
+                runCatching { svc.startActivity(Intent(svc, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) }
+            }
         }
     }
 

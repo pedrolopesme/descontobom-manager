@@ -43,14 +43,12 @@ jobs:
           export SPIDER_VERSION_CODE="$((RUN_NUMBER + 1))"
           export SPIDER_VERSION_NAME="0.1.$RUN_NUMBER"
           ./gradlew --no-daemon assembleRelease
-      - name: Distribuir para o grupo Spider
-        env:
-          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/firebase-service-account.json
-          FIREBASE_APP_ID: '1:533814458188:android:652dafa9a4662b47b1c1e9'
-          COMMIT_SHA: ${{ github.sha }}
-        run: |
-          npx --yes firebase-tools@15.2.1 appdistribution:distribute android/app/build/outputs/apk/release/app-release.apk \
-            --app "$FIREBASE_APP_ID" --groups spider --release-notes "Versão gerada a partir do commit $COMMIT_SHA"
+      - name: Disponibilizar APK de teste
+        uses: actions/upload-artifact@v4
+        with:
+          name: spider-tablet-test
+          path: android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 1
       - name: Remover credenciais temporárias
         if: always()
         run: rm -f "$RUNNER_TEMP/spider.keystore" "$RUNNER_TEMP/firebase-service-account.json"
