@@ -34,7 +34,10 @@ object ShopeeApi {
         }.getOrNull()
     }
 
-    fun handles(host: String) = host.endsWith("shopee.com.br")
+    fun handles(host: String): Boolean {
+        val domain = host.lowercase().removePrefix("www.")
+        return domain == "shopee.com.br" || domain.endsWith(".shopee.com.br") || domain == "shp.ee" || domain.endsWith(".shp.ee")
+    }
 
     private val longUrl = Regex("-i\\.\\d+\\.(\\d+)")
     private val shortUrl = Regex("/(?:product|opaanlp)/\\d+/(\\d+)")

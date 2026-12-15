@@ -20,6 +20,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Serviço de acessibilidade: só observa o Chrome (ver accessibility_service_config.xml) e tira
@@ -30,6 +32,8 @@ class ChromeControlService : AccessibilityService() {
         const val CHROME = "com.android.chrome"
         const val FIREFOX = "org.mozilla.firefox"
         /** Navegador que o Vision Crawler está controlando (definido por [ChromeCapture.capture] a partir das configurações). */
+        private val sourceReader = Executors.newSingleThreadExecutor { task -> Thread(task, "vision-source-reader").apply { isDaemon = true } }
+        private val sourceReaderBusy = AtomicBoolean(false)
         @Volatile var browserPkg = CHROME
         @Volatile var instance: ChromeControlService? = null
         /** Último evento de janela do Chrome (SystemClock.elapsedRealtime), para saber quando a página parou de mudar. */
@@ -398,6 +402,40 @@ class ChromeControlService : AccessibilityService() {
         PipelineState.log("Chrome: toque na sugestão = $clicked")
         return clicked
     }
+
+    /** Leitura limitada do fonte fora da coroutine: um nó de acessibilidade pode bloquear por tempo indeterminado. */
+    suspend fun collectSourceText(maxChars: Int = 80_000, maxNodes: Int = 300, maxMillis: Long = 2_000): String? =
+        suspendCancellableCoroutine { cont ->
+            if (!sourceReaderBusy.compareAndSet(false, true)) {
+                cont.resume(null)
+                return@suspendCancellableCoroutine
+            }
+            sourceReader.execute {
+                try {
+                    val out = StringBuilder()
+                    val deadline = SystemClock.elapsedRealtime() + maxMillis
+                    var visited = 0
+                    fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+                        if (node == null || !cont.isActive || out.length >= maxChars || visited >= maxNodes || depth > 80 || SystemClock.elapsedRealtime() >= deadline) return
+                        visited++
+                        if (node.childCount == 0) {
+                            node.text?.let { text -> out.append(text, 0, minOf(text.length, maxChars - out.length)) }
+                        } else {
+                            for (i in 0 until node.childCount) {
+                                if (!cont.isActive || out.length >= maxChars || visited >= maxNodes || SystemClock.elapsedRealtime() >= deadline) break
+                                walk(node.getChild(i), depth + 1)
+                            }
+                        }
+                    }
+                    walk(rootInActiveWindow, 0)
+                    if (cont.isActive) cont.resume(out.toString())
+                } catch (e: Exception) {
+                    if (cont.isActive) cont.resume(null)
+                } finally {
+                    sourceReaderBusy.set(false)
+                }
+            }
+        }
 
     /** Texto de todas as folhas da janela do Chrome, na ordem do documento e sem separador (trechos de uma mesma linha se juntam). */
     fun collectText(maxChars: Int = 300_000): String {

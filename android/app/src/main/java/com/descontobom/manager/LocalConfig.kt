@@ -95,7 +95,7 @@ data class LocalConfig(val sources: List<SourceEntry> = emptyList(), val stores:
             StoreEntry("Nike", "nike.com.br"),
             StoreEntry("Magazine Luiza", "magazineluiza.com.br", enabled = false, aliases = listOf("magazinevoce.com.br", "influenciadormagalu.com.br", "magalu.com")) /* bloqueia o crawler */,
             StoreEntry("Kabum", "kabum.com.br"),
-            StoreEntry("Shopee", "shopee.com.br"),
+            StoreEntry("Shopee", "shopee.com.br", aliases = listOf("shp.ee")),
             StoreEntry("Mercado Livre", "mercadolivre.com", enabled = false, aliases = listOf("meli.la", "mercadolibre.com"), visionByDefault = true) /* bloqueia o crawler */,
             StoreEntry("Netshoes", "netshoes.com.br"),
             StoreEntry("Centauro", "centauro.com.br"),

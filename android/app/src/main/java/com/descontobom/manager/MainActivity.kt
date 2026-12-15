@@ -83,6 +83,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
@@ -278,6 +281,7 @@ private fun HomeScreen(
     ) { padding ->
         run {
             val controls: @Composable () -> Unit = {
+                MemoryCard()
                 if (selectedTab == 0) StatusCard(state, daily)
                 if (selectedTab == 0) {
                     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
@@ -312,13 +316,59 @@ private fun HomeScreen(
             if (isWideScreen()) {
                 Row(Modifier.fillMaxSize().padding(padding).padding(20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     Column(Modifier.weight(0.42f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) { controls() }
-                    ActivityCard(state, Modifier.weight(0.58f).fillMaxHeight())
+                    ActivityCard(state, onRetry = onRunUrl, modifier = Modifier.weight(0.58f).fillMaxHeight())
                 }
             } else {
                 Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     controls()
-                    ActivityCard(state, Modifier.height(420.dp))
+                    ActivityCard(state, onRetry = onRunUrl, modifier = Modifier.height(420.dp))
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemoryCard() {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var snapshot by remember { mutableStateOf<MemorySnapshot?>(null) }
+    LaunchedEffect(context, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                snapshot = withContext(Dispatchers.IO) { runCatching { MemoryMonitor.read(context) }.getOrNull() }
+                delay(10_000)
+            }
+        }
+    }
+    fun mb(bytes: Long) = "${bytes / 1024 / 1024} MB"
+    Card(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Memória", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    snapshot?.let { "${mb(it.availableBytes)} livres" } ?: "Atualizando…",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (snapshot?.lowMemory == true) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                )
+            }
+            snapshot?.let { memory ->
+                LinearProgressIndicator(
+                    progress = { (memory.availableBytes.toFloat() / memory.totalBytes.coerceAtLeast(1L)).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)),
+                    color = if (memory.lowMemory) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Spider  ${mb(memory.spiderBytes)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    Text("Firefox  ${memory.firefoxBytes?.let(::mb) ?: "—"}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                }
+                if (memory.firefoxBytes == null) Text("Firefox: leitura indisponível no Android", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -357,7 +407,7 @@ private fun Stat(label: String, value: Int) {
 }
 
 @Composable
-private fun ActivityCard(state: RunState, modifier: Modifier = Modifier) {
+private fun ActivityCard(state: RunState, onRetry: (String) -> Unit, modifier: Modifier = Modifier) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     Card(modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
         Column(Modifier.fillMaxSize()) {
@@ -365,13 +415,13 @@ private fun ActivityCard(state: RunState, modifier: Modifier = Modifier) {
                 Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Produtos (${state.items.size})") })
                 Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Log") })
             }
-            if (tab == 0) ProductList(state.items) else LogPane(state.log)
+            if (tab == 0) ProductList(state.items, state.running, onRetry) else LogPane(state.log)
         }
     }
 }
 
 @Composable
-private fun ProductList(items: List<ItemState>) {
+private fun ProductList(items: List<ItemState>, running: Boolean, onRetry: (String) -> Unit) {
     if (items.isEmpty()) {
         Text("Nenhum produto ainda. Toque em Start ou publique um link.", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
@@ -381,14 +431,14 @@ private fun ProductList(items: List<ItemState>) {
         Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        items(items.asReversed(), key = { it.key }) { ProductRow(it) }
+        items(items.asReversed(), key = { it.key }) { ProductRow(it, running, onRetry) }
     }
 }
 
 private val brl = java.text.NumberFormat.getCurrencyInstance(java.util.Locale("pt", "BR"))
 
 @Composable
-private fun ProductRow(item: ItemState) {
+private fun ProductRow(item: ItemState, running: Boolean, onRetry: (String) -> Unit) {
     val failed = item.status == ItemStatus.Failed
     val done = item.status == ItemStatus.Done
     val barColor = when { failed -> MaterialTheme.colorScheme.error; done -> MaterialTheme.colorScheme.tertiary; else -> MaterialTheme.colorScheme.primary }
@@ -425,6 +475,24 @@ private fun ProductRow(item: ItemState) {
                     style = MaterialTheme.typography.labelSmall, color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
+                if (failed && (item.key.startsWith("https://", ignoreCase = true) || item.key.startsWith("http://", ignoreCase = true))) {
+                    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FilledTonalButton(
+                            onClick = { onRetry(item.key) },
+                            enabled = !running,
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        ) { Text("Tentar novamente", style = MaterialTheme.typography.labelMedium) }
+                        OutlinedButton(
+                            onClick = { runCatching { uriHandler.openUri(item.key) } },
+                            enabled = !running,
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        ) { Text("Abrir URL", style = MaterialTheme.typography.labelMedium) }
+                        if (running) Text("Aguarde a execução atual terminar para usar estas ações.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         }
     }

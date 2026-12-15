@@ -81,7 +81,15 @@ object ChromeCapture {
             // O Chrome esconde a barra de endereço quando a página rola: sobe um pouco para ela voltar antes de ler a URL.
             svc.scrollUp(browserPage = true); delay(t.scrollMs.toLong())
             if (wantSource) {
-                val src = viewSource(ctx, svc, clickedUrl ?: url, t)
+                val src = try {
+                    withTimeoutOrNull(20_000) { viewSource(ctx, svc, clickedUrl ?: url, t) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    PipelineState.log("Navegador: erro ao ler fonte (${e.javaClass.simpleName})")
+                    null
+                }
+                if (src == null) PipelineState.log("Navegador: fonte indisponível ou tempo esgotado; continuando com os prints")
                 return Result(files, null, src?.get("og:url") ?: clickedUrl, src, clickedUrl = clickedUrl, partner = partnerPage, pageShot = pageShot)
             }
             val pageUrl = svc.readUrl(t.urlBarMs.toLong())
@@ -196,8 +204,13 @@ object ChromeCapture {
 
     private suspend fun readSource(svc: ChromeControlService, t: VisionTimings): Map<String, String>? {
         val sb = StringBuilder()
+        val maxSourceChars = 120_000
         for (i in 1..5) {
-            val txt = svc.collectText()
+            val remaining = maxSourceChars - sb.length
+            if (remaining <= 0) break
+            val txt = withTimeoutOrNull(3_000) { svc.collectSourceText(maxChars = minOf(80_000, remaining)) }
+            if (txt == null) { PipelineState.log("Chrome: leitura do fonte interrompida; usando metadados disponíveis"); break }
+            if (txt.isBlank()) break
             if (!sb.contains(txt.take(80))) sb.append(txt)
             PipelineState.log("Chrome: fonte, tela $i: ${txt.length} caracteres")
             val found = parseMeta(sb.toString())
