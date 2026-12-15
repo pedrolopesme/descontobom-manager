@@ -19,6 +19,11 @@ import java.util.Locale
 
 /** Importação alternativa: abre o link no Chrome do aparelho e tira print da página que abrir. */
 object ChromeCapture {
+    /** Tempo máximo do passo "ver o fonte" por página; passou disso, segue só com os prints e as metatags já lidas. */
+    private const val SOURCE_TIMEOUT_MS = 10_000L
+    /** Telas do fonte lidas no máximo (as metatags ficam no começo do HTML). */
+    private const val SOURCE_MAX_SCREENS = 3
+
     class Result(
         val files: List<File>, val error: String?, val pageUrl: String? = null, val source: Map<String, String>? = null,
         /** Endereço da barra depois de tocar em [followText] (para onde o botão leva). */
@@ -81,15 +86,18 @@ object ChromeCapture {
             // O Chrome esconde a barra de endereço quando a página rola: sobe um pouco para ela voltar antes de ler a URL.
             svc.scrollUp(browserPage = true); delay(t.scrollMs.toLong())
             if (wantSource) {
+                val sourceStart = android.os.SystemClock.elapsedRealtime()
                 val src = try {
-                    withTimeoutOrNull(20_000) { viewSource(ctx, svc, clickedUrl ?: url, t) }
+                    withTimeoutOrNull(SOURCE_TIMEOUT_MS) { viewSource(ctx, svc, clickedUrl ?: url, t) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     PipelineState.log("Navegador: erro ao ler fonte (${e.javaClass.simpleName})")
                     null
                 }
-                if (src == null) PipelineState.log("Navegador: fonte indisponível ou tempo esgotado; continuando com os prints")
+                val sourceMs = android.os.SystemClock.elapsedRealtime() - sourceStart
+                if (src == null) PipelineState.log("Navegador: fonte indisponível ou passou de ${SOURCE_TIMEOUT_MS / 1000}s (${sourceMs} ms); continuando com os prints: ${url.take(80)}")
+                else PipelineState.log("Navegador: fonte lido em $sourceMs ms")
                 return Result(files, null, src?.get("og:url") ?: clickedUrl, src, clickedUrl = clickedUrl, partner = partnerPage, pageShot = pageShot)
             }
             val pageUrl = svc.readUrl(t.urlBarMs.toLong())
@@ -205,7 +213,7 @@ object ChromeCapture {
     private suspend fun readSource(svc: ChromeControlService, t: VisionTimings): Map<String, String>? {
         val sb = StringBuilder()
         val maxSourceChars = 120_000
-        for (i in 1..5) {
+        for (i in 1..SOURCE_MAX_SCREENS) {
             val remaining = maxSourceChars - sb.length
             if (remaining <= 0) break
             val txt = withTimeoutOrNull(3_000) { svc.collectSourceText(maxChars = minOf(80_000, remaining)) }
