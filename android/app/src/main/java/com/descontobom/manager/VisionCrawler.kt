@@ -151,7 +151,7 @@ price_area: retângulo apertado contendo o preço atual destacado do produto, no
                     add(buildJsonObject {
                         put("role", "user")
                         put("content", buildJsonArray {
-                            add(buildJsonObject { put("type", "text"); put("text", promptText ?: PromptSettings.get(ctx, "promptVision", prompt)) })
+                            add(buildJsonObject { put("type", "text"); put("text", (promptText ?: PromptSettings.get(ctx, "promptVision", prompt)) + if (promptText == null) "\n\nNesta coleta há ${files.size} capturas numeradas de 1 a ${files.size}. Para screen, considere todos esses números, mesmo que o texto acima cite outro limite." else "") })
                             images.forEach { b64 ->
                                 add(buildJsonObject {
                                     put("type", "image_url")

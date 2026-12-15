@@ -30,11 +30,3 @@ class ShopeeAffiliateGuardTest {
         assertTrue(p.copy(affiliateVerified = true).affiliateVerified)
     }
 }
-
-class ShopeeAffiliateGuardTest {
-    @Test fun productDefaultsToUnverified() {
-        val p = Product(id = "", name = "x", fullPrice = 10.0, discountedPrice = 10.0, picture = "", url = "https://br.shp.ee/abc", originalUrl = "https://br.shp.ee/abc", description = "", rating = 0.0, ratingCount = 0, storeDomain = "br.shp.ee")
-        assertFalse(p.affiliateVerified)
-        assertTrue(p.copy(affiliateVerified = true).affiliateVerified)
-    }
-}

@@ -282,10 +282,28 @@ class Pipeline(private val ctx: Context) {
                             val storeName = storeEntry?.name ?: current.storeFor(host)?.name ?: host
                             PipelineState.item(promo.url, storeName) { it.copy(name = host, status = ItemStatus.Reading) }
                             try {
-                                // A Shopee sempre vai pela API: só ela devolve o offerLink (link de afiliado da nossa conta), mesmo com o Vision ligado na loja.
-                                val useVision = current.storeFor(host)?.useVision == true && !ShopeeApi.handles(host)
+                                // Shopee e AliExpress combinam o link de afiliado da API com o preço visual da página.
+                                val shopee = ShopeeApi.handles(host)
+                                val aliexpress = AliExpressApi.handles(host)
+                                val affiliateApi = shopee || aliexpress
+                                val useVision = affiliateApi || current.storeFor(host)?.useVision == true
                                 if (useVision) PipelineState.log("Vision Crawler: ${storeName} (${promo.url.take(60)})")
-                                val fetched = (if (useVision) VisionImport.fetch(ctx, promo) else ProductExtractor.extract(promo, cfg.settings))?.let { f ->
+                                val fetched = (if (affiliateApi) {
+                                    val api = if (shopee) ShopeeApi.fetch(promo) else AliExpressApi.fetch(promo)
+                                    if (api == null) {
+                                        PipelineState.log("${storeName}: API sem dados do produto; oferta não publicada")
+                                        null
+                                    } else {
+                                        val visual = VisionImport.fetch(ctx, promo)
+                                        if (visual == null) {
+                                            PipelineState.log("${storeName}: preço da página não confirmado pelo Vision; oferta não publicada")
+                                            null
+                                        } else {
+                                            PipelineState.log("${storeName}: preço da página R$ ${visual.discountedPrice}; API R$ ${api.discountedPrice}")
+                                            StoreApiVision.merge(api, visual)
+                                        }
+                                    }
+                                } else if (useVision) VisionImport.fetch(ctx, promo) else ProductExtractor.extract(promo, cfg.settings))?.let { f ->
                                     if (priceLooksValid(f)) {
                                         // O Vision não passa pelo ProductExtractor: o link de afiliado da Magalu é aplicado aqui (idempotente).
                                         if (useVision && host.endsWith("magazineluiza.com.br")) f.copy(url = Affiliate.magalu(f.url, cfg.settings)) else f
@@ -301,7 +319,7 @@ class Pipeline(private val ctx: Context) {
                                     else { PipelineState.log("imagem: ${pick.first.label}"); f.copy(picture = pick.second) }
                                 }
                                 if (p == null) {
-                                    val why = if (noImage) "sem imagem nas origens habilitadas da loja" else "sem dados de produto na página"
+                                    val why = if (noImage) "sem imagem nas origens habilitadas da loja" else if (affiliateApi) "$storeName: API ou preço da página indisponível" else "sem dados de produto na página"
                                     if (!noImage) PipelineState.log("sem dados de produto: ${promo.url}")
                                     PipelineState.item(promo.url) { it.copy(status = ItemStatus.Failed, detail = why) }
                                     if (singleUrl == null) synchronized(seen) { seen.mark(promo.url) }
@@ -331,7 +349,7 @@ class Pipeline(private val ctx: Context) {
                             val promo = candidates.receive() ?: break
                             val h = UrlUtils.host(promo.url)
                             val st = LocalConfig.load(ctx).storeFor(h)
-                            if (st?.useVision == true) visionQueue.send(st.name, promo) else handle(promo)
+                            if (ShopeeApi.handles(h) || AliExpressApi.handles(h) || st?.useVision == true) visionQueue.send(st?.name ?: h, promo) else handle(promo)
                         }
                     }
                 }

@@ -17,7 +17,7 @@ import javax.crypto.spec.SecretKeySpec
 /**
  * O AliExpress também bloqueia leitura da página, então usamos a API de afiliados
  * (aliexpress.affiliate.productdetail.get), igual ao crawler em Go.
- * Credenciais em assets/aliexpress.json (fora do git).
+ * Credenciais sincronizadas pelo Manager, com fallback para a instalação anterior.
  */
 object AliExpressApi {
     private class Creds(val key: String, val secret: String, val tracking: String)
@@ -28,7 +28,9 @@ object AliExpressApi {
 
     fun init(ctx: Context) {
         creds = runCatching {
-            val o = json.parseToJsonElement(ctx.assets.open("aliexpress.json").bufferedReader().use { it.readText() }).jsonObject
+            val managed = ctx.getSharedPreferences("store_credentials", Context.MODE_PRIVATE).getString("config", null)
+            val fromManager = managed?.let { runCatching { json.parseToJsonElement(it).jsonObject["aliexpress.com"]?.jsonObject }.getOrNull() }
+            val o = if (managed != null) requireNotNull(fromManager) else json.parseToJsonElement(ctx.assets.open("aliexpress.json").bufferedReader().use { it.readText() }).jsonObject
             Creds(o["app_key"]!!.jsonPrimitive.content, o["app_secret"]!!.jsonPrimitive.content, o["tracking_id"]?.jsonPrimitive?.content ?: "descontobom")
         }.getOrNull()
     }
@@ -44,7 +46,7 @@ object AliExpressApi {
     }
 
     suspend fun fetch(promo: Promotion): Product? {
-        val c = creds ?: run { PipelineState.log("AliExpress: sem credenciais (assets/aliexpress.json)"); return null }
+        val c = creds ?: run { PipelineState.log("AliExpress: sem credenciais; configure a loja no Manager"); return null }
         var id = productId(promo.url)
         if (id == null) {                                       // link curto (a.aliexpress.com, s.click...): segue o redirecionamento
             val final = Http.get(promo.url).finalUrl
@@ -52,20 +54,28 @@ object AliExpressApi {
         }
         if (id == null) { PipelineState.log("AliExpress: não achei o id do produto em ${promo.url}"); return null }
 
-        val params = sortedMapOf(
-            "app_key" to c.key, "sign_method" to "sha256", "timestamp" to System.currentTimeMillis().toString(),
-            "partner_id" to "iop-sdk-python-20220609", "method" to METHOD, "simplify" to "false", "format" to "json",
-            "fields" to "commission_rate,sale_price", "product_ids" to id, "target_currency" to "BRL", "target_language" to "PT",
-            "tracking_id" to c.tracking, "country" to "BR",
+        val (code, body) = AliExpressRetry.call(
+            request = {
+                val params = sortedMapOf(
+                    "app_key" to c.key, "sign_method" to "sha256", "timestamp" to System.currentTimeMillis().toString(),
+                    "partner_id" to "iop-sdk-python-20220609", "method" to METHOD, "simplify" to "false", "format" to "json",
+                    "fields" to "commission_rate,sale_price", "product_ids" to id, "target_currency" to "BRL", "target_language" to "PT",
+                    "tracking_id" to c.tracking, "country" to "BR",
+                )
+                params["sign"] = hmacSha256(c.secret, params.entries.joinToString("") { it.key + it.value })
+                val form = FormBody.Builder().also { b -> params.forEach { (k, v) -> b.add(k, v) } }.build()
+                withContext(Dispatchers.IO) {
+                    Http.client.newCall(Request.Builder().url(ENDPOINT).post(form).build()).execute().use { it.code to it.body?.string().orEmpty() }
+                }
+            },
+            onRetry = { attempt, waitMs -> PipelineState.log("AliExpress: limite temporário da API; nova tentativa $attempt em ${waitMs / 1000} s") },
         )
-        params["sign"] = hmacSha256(c.secret, params.entries.joinToString("") { it.key + it.value })
-
-        val form = FormBody.Builder().also { b -> params.forEach { (k, v) -> b.add(k, v) } }.build()
-        val (code, body) = withContext(Dispatchers.IO) {
-            Http.client.newCall(Request.Builder().url(ENDPOINT).post(form).build()).execute().use { it.code to it.body?.string().orEmpty() }
-        }
         PipelineState.log("AliExpress API produto $id [$code] ${body.take(160).replace("\n", " ")}")
         if (code !in 200..299) return null
+        if (AliExpressRetry.rateLimited(code, body)) {
+            PipelineState.log("AliExpress: limite de chamadas persistiu após as tentativas; oferta não publicada")
+            return null
+        }
 
         val node = runCatching {
             val result = json.parseToJsonElement(body).jsonObject["aliexpress_affiliate_productdetail_get_response"]!!

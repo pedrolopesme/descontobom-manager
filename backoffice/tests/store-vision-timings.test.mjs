@@ -25,3 +25,10 @@ test('rejeita tempos fora dos limites e não numéricos', () => {
   form.set('settleMinMs', '60.001');
   assert.equal(typeof parseTimings(form), 'string');
 });
+
+test('rolagens são inteiras, opcionais e limitadas de zero a dez', async () => {
+  const { parseScrollCount } = await import('../src/store-vision-timings.ts');
+  const form = new FormData(); assert.equal(parseScrollCount(form), null);
+  for (const value of ['0', '2', '10']) { form.set('visionScrollCount', value); assert.equal(parseScrollCount(form), Number(value)); }
+  for (const value of ['-1', '11', '1.5', 'texto']) { form.set('visionScrollCount', value); assert.equal(typeof parseScrollCount(form), 'string'); }
+});

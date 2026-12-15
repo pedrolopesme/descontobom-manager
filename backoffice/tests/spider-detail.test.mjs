@@ -6,7 +6,7 @@ const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ES2
 const uri=s=>'data:text/javascript;base64,'+Buffer.from(s).toString('base64');
 const read=async name=>compile(await readFile(new URL('../src/'+name+'.ts',import.meta.url),'utf8'));
 const admin=uri(await read('admin')),images=uri(await read('image-sources'));
-const code=(await read('spiders')).replace("'./admin'",JSON.stringify(admin)).replace("'./image-sources'",JSON.stringify(images)).replace("import qrcode from 'qrcode-generator';",'const qrcode = () => { throw Error("not used") };');
+const code=(await read('spiders')).replace("'./store-credentials'",JSON.stringify(uri(await read('store-credentials')))).replace("'./admin'",JSON.stringify(admin)).replace("'./image-sources'",JSON.stringify(images)).replace("import qrcode from 'qrcode-generator';",'const qrcode = () => { throw Error("not used") };');
 const {spiders}=await import(uri(code));
 const id='123e4567-e89b-42d3-a456-426614174000';
 function env(){const writes=[];const db={prepare(sql){return {args:[],bind(...args){this.args=args;return this},async first(){if(sql.includes('LEFT JOIN spider_control'))return {id,name:'Tablet <A9>',enabled:1,created_at:'2026-12-13T12:00:00.000Z',last_seen:null,command:null,reported_state:null,reported_at:null,has_key:1};return null},async all(){return {results:[{id:2,name:'Manhã',days:'[1,3]',time:'09:00',enabled:1}]}},async run(){writes.push({sql,args:this.args});return {meta:{changes:1}}}}}};return {DB:db,writes}}

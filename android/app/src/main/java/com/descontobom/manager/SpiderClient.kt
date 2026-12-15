@@ -47,6 +47,10 @@ object SpiderClient {
                     val promptPrefs = ctx.getSharedPreferences("spider_prompts", Context.MODE_PRIVATE).edit()
                     promptKeys.forEach { key -> if (v.has(key) && v.optString(key).isNotBlank()) promptPrefs.putString(key, v.optString(key)) else promptPrefs.remove(key) }
                     promptPrefs.apply()
+                    root.optJSONObject("store_credentials")?.let { credentials ->
+                        ctx.getSharedPreferences("store_credentials", Context.MODE_PRIVATE).edit()
+                            .putString("config", credentials.toString()).apply()
+                    }
                     AppSettings.save(ctx,app)
                     LocalConfig.save(ctx,LocalConfig(sources,stores))
                     Result.success(root.getJSONObject("spider").getString("name"))

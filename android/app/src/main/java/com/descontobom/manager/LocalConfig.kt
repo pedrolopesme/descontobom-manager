@@ -24,6 +24,7 @@ data class VisionTimingOverrides(
     val scrollMs: Int? = null,
     val urlBarMs: Int? = null,
     val aiTimeoutMs: Int? = null,
+    val visionScrollCount: Int? = null,
 ) {
     fun applyTo(base: VisionTimings) = VisionTimings(
         openChromeMs = openChromeMs ?: base.openChromeMs,

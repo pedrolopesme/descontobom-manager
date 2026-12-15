@@ -20,14 +20,14 @@ import org.jsoup.Jsoup
  */
 object VisionImport {
     internal val browser = Mutex()
-    private const val SCREENS = 3
+    internal fun scrollCount(overrides: VisionTimingOverrides?) = (overrides?.visionScrollCount ?: 2).coerceIn(0, 10)
     /** Teto para uma coleta no navegador; passou disso a vez é liberada para a próxima URL. */
     private const val BROWSER_TIMEOUT_MS = 150_000L
 
-    private fun browserTimeout(ctx: Context, url: String): Long {
+    private fun browserTimeout(ctx: Context, url: String, scrolls: Int = 2): Long {
         val global = AppSettings.load(ctx).visionTimings
         val t = LocalConfig.load(ctx).storeFor(UrlUtils.host(url))?.visionTimingOverrides?.applyTo(global) ?: global
-        return maxOf(BROWSER_TIMEOUT_MS, 60_000L + 2L * t.openChromeMs + 3L * t.settleMaxMs + 4L * t.scrollMs + t.aiTimeoutMs)
+        return maxOf(BROWSER_TIMEOUT_MS, 60_000L + 2L * t.openChromeMs + 3L * t.settleMaxMs + (scrolls + 2L) * t.scrollMs + t.aiTimeoutMs)
     }
 
     suspend fun fetch(ctx: Context, promo: Promotion): Product? {
@@ -39,9 +39,11 @@ object VisionImport {
         if (isMercadoLivre(promo.url)) PipelineState.log("Vision: ML robô=${bot?.bot}, parceiro=${bot?.partner}, link do produto no HTML=${bot?.productUrl != null}")
         // robô de pré-visualização (HTTP, paralelo): se a loja barrar, lê o fonte pelo navegador
         if (browser.isLocked) PipelineState.log("Vision: aguardando o navegador: ${promo.url.take(70)}")
-        val browserTimeoutMs = browserTimeout(ctx, promo.url)
+        val scrolls = scrollCount(LocalConfig.load(ctx).storeFor(UrlUtils.host(promo.url))?.visionTimingOverrides)
+        PipelineState.log("Vision: $scrolls rolagem(ns), ${scrolls + 1} captura(s)")
+        val browserTimeoutMs = browserTimeout(ctx, promo.url, scrolls)
         val cap = browser.withLock {
-            withTimeoutOrNull(browserTimeoutMs) { ChromeCapture.capture(ctx, promo.url, SCREENS, wantSource = bot == null || bot.partner || UrlUtils.isMercadoLivrePartnerPage(promo.url), followText = if (isMercadoLivre(promo.url, bot?.finalUrl)) "Ir para produto" else null, followAlways = bot?.partner == true || UrlUtils.isMercadoLivrePartnerPage(promo.url) || (bot?.finalUrl?.let { UrlUtils.isMercadoLivrePartnerPage(it) } == true)) }
+            withTimeoutOrNull(browserTimeoutMs) { ChromeCapture.capture(ctx, promo.url, scrolls + 1, wantSource = bot == null || bot.partner || UrlUtils.isMercadoLivrePartnerPage(promo.url), followText = if (isMercadoLivre(promo.url, bot?.finalUrl)) "Ir para produto" else null, followAlways = bot?.partner == true || UrlUtils.isMercadoLivrePartnerPage(promo.url) || (bot?.finalUrl?.let { UrlUtils.isMercadoLivrePartnerPage(it) } == true)) }
         }
         if (cap == null) { PipelineState.log("Vision: o navegador passou de ${browserTimeoutMs / 1000} s em ${promo.url.take(70)}; desistindo desta"); return null }
         if (cap.error != null || cap.files.isEmpty()) { PipelineState.log("Vision: sem prints (${cap.error})"); return null }

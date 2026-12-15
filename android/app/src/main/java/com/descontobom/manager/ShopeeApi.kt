@@ -20,7 +20,7 @@ import java.security.MessageDigest
 /**
  * A página da Shopee é um shell de JavaScript (sem nome, preço nem imagem no HTML), então usamos
  * a API de afiliados deles (GraphQL), como o crawler em Go: productOfferV2(itemId).
- * Credenciais em assets/shopee.json (fora do git).
+ * Credenciais sincronizadas pelo Manager, com fallback para a instalação anterior.
  */
 object ShopeeApi {
     private class Creds(val endpoint: String, val key: String, val secret: String)
@@ -29,8 +29,10 @@ object ShopeeApi {
 
     fun init(ctx: Context) {
         creds = runCatching {
-            val o = json.parseToJsonElement(ctx.assets.open("shopee.json").bufferedReader().use { it.readText() }).jsonObject
-            Creds(o["endpoint"]!!.jsonPrimitive.content, o["app_key"]!!.jsonPrimitive.content, o["app_secret"]!!.jsonPrimitive.content)
+            val managed = ctx.getSharedPreferences("store_credentials", Context.MODE_PRIVATE).getString("config", null)
+            val fromManager = managed?.let { runCatching { json.parseToJsonElement(it).jsonObject["shopee.com.br"]?.jsonObject }.getOrNull() }
+            val o = if (managed != null) requireNotNull(fromManager) else json.parseToJsonElement(ctx.assets.open("shopee.json").bufferedReader().use { it.readText() }).jsonObject
+            Creds(o["endpoint"]?.jsonPrimitive?.content ?: "https://open-api.affiliate.shopee.com.br/graphql", o["app_key"]!!.jsonPrimitive.content, o["app_secret"]!!.jsonPrimitive.content)
         }.getOrNull()
     }
 
@@ -105,7 +107,7 @@ object ShopeeApi {
     private fun sha256(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
     suspend fun fetch(promo: Promotion): Product? {
-        val c = creds ?: run { PipelineState.log("Shopee: sem credenciais (assets/shopee.json)"); return null }
+        val c = creds ?: run { PipelineState.log("Shopee: sem credenciais; configure a loja no Manager"); return null }
         var url = promo.url
         var id = itemId(url)
         if (id == null) {                                   // link curto s.shopee.com.br: resolve o redirecionamento
