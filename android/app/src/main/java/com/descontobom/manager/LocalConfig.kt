@@ -87,6 +87,12 @@ data class LocalConfig(val sources: List<SourceEntry> = emptyList(), val stores:
         private const val FILE = "manager_local_config"
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
+        /** Domínio principal da loja para um host de encurtador ou variante (br.shp.ee -> shopee.com.br); sem loja conhecida, o próprio host. */
+        fun canonicalDomain(host: String): String {
+            val h = host.lowercase().removePrefix("www.")
+            return knownStores.firstOrNull { it.matches(h) }?.domain ?: h
+        }
+
         /** Lojas que o site já conhece (GET /api/stores). */
         val knownStores = listOf(
             StoreEntry("Amazon", "amazon.com.br", aliases = listOf("amzn.to", "a.co", "link.amazon", "amzlinks.in"), visionByDefault = true) /* o preço pelo HTML confundia o preço por unidade */,

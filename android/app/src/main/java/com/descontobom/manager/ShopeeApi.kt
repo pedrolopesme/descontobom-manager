@@ -136,6 +136,10 @@ object ShopeeApi {
         val rate = s("priceDiscountRate").toDoubleOrNull() ?: 0.0
         val full = if (rate in 1.0..95.0) price / (1 - rate / 100) else price
         val name = s("productName").ifBlank { return null }
+        val offerLink = s("offerLink").ifBlank {
+            PipelineState.log("Shopee: a API não devolveu offerLink para o item $id; oferta não publicada (sem o link de afiliado da nossa conta)")
+            return null
+        }
         return Product(
             id = "",
             name = name.trim().take(250),
@@ -143,7 +147,8 @@ object ShopeeApi {
             discountedPrice = price,
             picture = s("imageUrl"),
             imageApi = s("imageUrl"),
-            url = s("offerLink").ifBlank { UrlUtils.sanitize(url) ?: url },     // offerLink já é o link de afiliado
+            url = offerLink,                                                    // offerLink já é o link de afiliado da nossa conta
+            affiliateVerified = true,
             originalUrl = promo.url,
             description = name.trim().take(600),
             rating = s("ratingStar").toDoubleOrNull() ?: 0.0,

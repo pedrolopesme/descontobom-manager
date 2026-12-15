@@ -282,7 +282,8 @@ class Pipeline(private val ctx: Context) {
                             val storeName = storeEntry?.name ?: current.storeFor(host)?.name ?: host
                             PipelineState.item(promo.url, storeName) { it.copy(name = host, status = ItemStatus.Reading) }
                             try {
-                                val useVision = current.storeFor(host)?.useVision == true
+                                // A Shopee sempre vai pela API: só ela devolve o offerLink (link de afiliado da nossa conta), mesmo com o Vision ligado na loja.
+                                val useVision = current.storeFor(host)?.useVision == true && !ShopeeApi.handles(host)
                                 if (useVision) PipelineState.log("Vision Crawler: ${storeName} (${promo.url.take(60)})")
                                 val fetched = (if (useVision) VisionImport.fetch(ctx, promo) else ProductExtractor.extract(promo, cfg.settings))?.let { f ->
                                     if (priceLooksValid(f)) {

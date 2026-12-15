@@ -57,7 +57,8 @@ class Publisher(private val site: String, private val apiKey: String, private va
 
     /** Casa o host do produto com a loja cadastrada no site, também quando só muda o final (mercadolivre.com.br x mercadolivre.com). */
     fun storeFor(domain: String): SiteStore? {
-        val d = domain.lowercase().removePrefix("www.")
+        // Encurtadores e variantes (br.shp.ee) valem como a loja de origem (shopee.com.br).
+        val d = LocalConfig.canonicalDomain(domain)
         return stores.orEmpty().firstOrNull {
             val sd = it.domain.lowercase().removePrefix("www.")
             sd.isNotBlank() && (d.endsWith(sd) || d.startsWith("$sd.") || sd.contains(d) || ".$d.".contains(".$sd."))
@@ -75,6 +76,11 @@ class Publisher(private val site: String, private val apiKey: String, private va
         if (UrlUtils.isMagaluAffiliatePage(product.url)) {
             PipelineState.log("  BLOQUEADO: o endereço é um link de divulgador da Magalu (/divulgador/): ${product.url.take(90)}")
             return "bloqueado: o endereço é um link de divulgador da Magalu (/divulgador/), não a página do produto"
+        }
+        // Trava: a Shopee só vai ao site com o offerLink da nossa conta (API); o link curto colado pode ser de outro afiliado.
+        if (LocalConfig.canonicalDomain(product.storeDomain) == "shopee.com.br" && !product.affiliateVerified) {
+            PipelineState.log("  BLOQUEADO: link da Shopee sem o offerLink da nossa conta: ${product.url.take(90)}")
+            return "bloqueado: link da Shopee não veio do offerLink da API (pode ser afiliado de outra pessoa)"
         }
         val store = storeFor(product.storeDomain) ?: return "loja ${product.storeDomain} não cadastrada no site (lojas conhecidas: ${stores.orEmpty().joinToString { it.domain }})"
         PipelineState.log("  loja do site: ${store.name} (id ${store.id})")

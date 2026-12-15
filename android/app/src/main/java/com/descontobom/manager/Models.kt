@@ -56,6 +56,8 @@ data class Product(
     val imageOpenGraph: String = "",
     val imageScreenshot: String = "",
     val structuredDetails: StructuredDetails? = null,
+    /** true quando a url é o link de afiliado gerado pela nossa conta (hoje: offerLink da API da Shopee). */
+    val affiliateVerified: Boolean = false,
 ) {
     val discountPercentage: Double
         get() = if (fullPrice > discountedPrice && fullPrice > 0) (fullPrice - discountedPrice) / fullPrice else 0.0
