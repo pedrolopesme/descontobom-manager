@@ -404,7 +404,7 @@ class ChromeControlService : AccessibilityService() {
     }
 
     /** Leitura limitada do fonte fora da coroutine: um nó de acessibilidade pode bloquear por tempo indeterminado. */
-    suspend fun collectSourceText(maxChars: Int = 80_000, maxNodes: Int = 300, maxMillis: Long = 2_000): String? =
+    suspend fun collectSourceText(maxChars: Int = 80_000, maxNodes: Int = 3_000, maxMillis: Long = 6_000): String? =
         suspendCancellableCoroutine { cont ->
             if (!sourceReaderBusy.compareAndSet(false, true)) {
                 cont.resume(null)

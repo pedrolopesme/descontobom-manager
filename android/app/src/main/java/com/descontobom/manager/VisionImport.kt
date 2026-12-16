@@ -27,7 +27,7 @@ object VisionImport {
     private fun browserTimeout(ctx: Context, url: String, scrolls: Int = 2): Long {
         val global = AppSettings.load(ctx).visionTimings
         val t = LocalConfig.load(ctx).storeFor(UrlUtils.host(url))?.visionTimingOverrides?.applyTo(global) ?: global
-        return maxOf(BROWSER_TIMEOUT_MS, 60_000L + 2L * t.openChromeMs + 3L * t.settleMaxMs + (scrolls + 2L) * t.scrollMs + t.aiTimeoutMs)
+        return maxOf(BROWSER_TIMEOUT_MS, 60_000L + 2L * t.openChromeMs + maxOf(t.settleMinMs, t.settleMaxMs) + (scrolls + 2L) * t.scrollMs + ChromeCapture.sourceTimeoutMs(t))
     }
 
     suspend fun fetch(ctx: Context, promo: Promotion): Product? {

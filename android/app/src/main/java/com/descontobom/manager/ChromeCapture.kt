@@ -19,8 +19,9 @@ import java.util.Locale
 
 /** Importação alternativa: abre o link no Chrome do aparelho e tira print da página que abrir. */
 object ChromeCapture {
-    /** Tempo máximo do passo "ver o fonte" por página; passou disso, segue só com os prints e as metatags já lidas. */
-    private const val SOURCE_TIMEOUT_MS = 10_000L
+    /** Inclui as duas tentativas de abertura, espera da página e leitura das telas do fonte. */
+    internal fun sourceTimeoutMs(t: VisionTimings): Long =
+        2L * maxOf(t.settleMinMs, t.settleMaxMs) + 25_000L + 5L * t.scrollMs + 2L * t.urlBarMs
     /** Telas do fonte lidas no máximo (as metatags ficam no começo do HTML). */
     private const val SOURCE_MAX_SCREENS = 3
 
@@ -86,9 +87,10 @@ object ChromeCapture {
             // O Chrome esconde a barra de endereço quando a página rola: sobe um pouco para ela voltar antes de ler a URL.
             svc.scrollUp(browserPage = true); delay(t.scrollMs.toLong())
             if (wantSource) {
+                val sourceTimeoutMs = sourceTimeoutMs(t)
                 val sourceStart = android.os.SystemClock.elapsedRealtime()
                 val src = try {
-                    withTimeoutOrNull(SOURCE_TIMEOUT_MS) { viewSource(ctx, svc, clickedUrl ?: url, t) }
+                    withTimeoutOrNull(sourceTimeoutMs) { viewSource(ctx, svc, clickedUrl ?: url, t) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -96,7 +98,7 @@ object ChromeCapture {
                     null
                 }
                 val sourceMs = android.os.SystemClock.elapsedRealtime() - sourceStart
-                if (src == null) PipelineState.log("Navegador: fonte indisponível ou passou de ${SOURCE_TIMEOUT_MS / 1000}s (${sourceMs} ms); continuando com os prints: ${url.take(80)}")
+                if (src == null) PipelineState.log("Navegador: fonte indisponível ou passou de ${sourceTimeoutMs / 1000}s (${sourceMs} ms); continuando com os prints: ${url.take(80)}")
                 else PipelineState.log("Navegador: fonte lido em $sourceMs ms")
                 return Result(files, null, src?.get("og:url") ?: clickedUrl, src, clickedUrl = clickedUrl, partner = partnerPage, pageShot = pageShot)
             }
@@ -216,7 +218,7 @@ object ChromeCapture {
         for (i in 1..SOURCE_MAX_SCREENS) {
             val remaining = maxSourceChars - sb.length
             if (remaining <= 0) break
-            val txt = withTimeoutOrNull(3_000) { svc.collectSourceText(maxChars = minOf(80_000, remaining)) }
+            val txt = withTimeoutOrNull(7_000) { svc.collectSourceText(maxChars = minOf(80_000, remaining)) }
             if (txt == null) { PipelineState.log("Chrome: leitura do fonte interrompida; usando metadados disponíveis"); break }
             if (txt.isBlank()) break
             if (!sb.contains(txt.take(80))) sb.append(txt)
