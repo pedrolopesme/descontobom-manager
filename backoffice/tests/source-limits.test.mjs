@@ -43,5 +43,5 @@ test('lista exibe nome existente escapado e campo opcional para edição',async(
  const sourcesCode=(await read('sources')).replace("'./admin'",JSON.stringify(admin));const {sourcesPage}=await import(uri(sourcesCode));
  const e={DB:{prepare(sql){return {bind(){return this},async first(){return {name:'teste',enabled:1,total:1,active:1,custom:1,max_offers:0}},async all(){assert.match(sql,/source_url_names/);return {results:[{url:'https://one',enabled:1,custom:1,max_offers:2,name:'Casa & jardim'}]}}}}}};
  const html=await (await sourcesPage(new Request('https://manager.example/fonte?source=teste'),e,{})).text();
- assert.match(html,/Nome \(opcional\)/);assert.match(html,/value="Casa &amp; jardim"/);assert.match(html,/data-search="Casa &amp; jardim"/);assert.match(html,/name="action" value="address_name"/);
+ assert.match(html,/<details class="addr-name-edit"><summary[^>]*>Casa &amp; jardim<\/summary>/);assert.match(html,/Nome \(opcional\)/);assert.match(html,/value="Casa &amp; jardim"/);assert.match(html,/data-search="Casa &amp; jardim"/);assert.match(html,/name="action" value="address_name"/);
 });
