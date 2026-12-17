@@ -84,7 +84,7 @@ class ChromeControlService : AccessibilityService() {
         delay(400)
         var counter: AccessibilityNodeInfo? = null
         fun findCounter(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || counter != null || depth > 60) return
+            if (node == null || counter != null || depth > 60 || node.className?.toString() == "android.webkit.WebView") return
             if (node.viewIdResourceName?.substringAfterLast('/') == "ADDRESSBAR_TABS_COUNTER") { counter = node; return }
             for (i in 0 until node.childCount) findCounter(node.getChild(i), depth + 1)
         }
@@ -94,15 +94,12 @@ class ChromeControlService : AccessibilityService() {
         if (!tabs.performAction(AccessibilityNodeInfo.ACTION_CLICK) && !tapAt(rect.exactCenterX(), rect.exactCenterY())) return false
         delay(500)
         if (foregroundPackage() != FIREFOX) return false
-        if (!clickByText("Menu de abas abertas") && !clickByText("Tab menu")) return false
+        if (!clickByText("Menu de abas abertas", browserControlsOnly = true) && !clickByText("Tab menu", browserControlsOnly = true)) return false
         delay(400)
-        if (!clickByText("Fechar todas as abas") && !clickByText("Close all tabs")) return false
+        if (!clickByText("Fechar todas as abas", browserControlsOnly = true) && !clickByText("Close all tabs", browserControlsOnly = true)) return false
         delay(400)
-        val text = collectText()
-        if (text.contains("Fechar todas as abas?", ignoreCase = true) || text.contains("Close all tabs?", ignoreCase = true)) {
-            if (!clickByText("Fechar abas") && !clickByText("Close tabs")) return false
-            delay(500)
-        }
+        // A confirmação pode não aparecer em todas as versões do Firefox.
+        if (clickByText("Fechar abas", browserControlsOnly = true) || clickByText("Close tabs", browserControlsOnly = true)) delay(500)
         PipelineState.log("Firefox: limpeza das abas solicitada")
         return true
     }
@@ -304,11 +301,11 @@ class ChromeControlService : AccessibilityService() {
      * Toca no elemento da página cujo texto contém [needle] (botão ou link), subindo até o ancestral clicável; se a ação de
      * clique não pegar, toca no centro dele. Devolve se conseguiu tocar.
      */
-    suspend fun clickByText(needle: String): Boolean {
+    suspend fun clickByText(needle: String, browserControlsOnly: Boolean = false): Boolean {
         val root = rootInActiveWindow ?: return false
         var target: AccessibilityNodeInfo? = null
         fun walk(n: AccessibilityNodeInfo?, depth: Int) {
-            if (n == null || target != null || depth > 90) return
+            if (n == null || target != null || depth > 90 || (browserControlsOnly && n.className?.toString() == "android.webkit.WebView")) return
             val label = (n.text ?: n.contentDescription)?.toString().orEmpty()
             if (label.length < 80 && label.contains(needle, ignoreCase = true)) {
                 var c: AccessibilityNodeInfo? = n

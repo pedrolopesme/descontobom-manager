@@ -221,7 +221,9 @@ object ChromeCapture {
             val txt = withTimeoutOrNull(7_000) { svc.collectSourceText(maxChars = minOf(80_000, remaining)) }
             if (txt == null) { PipelineState.log("Chrome: leitura do fonte interrompida; usando metadados disponíveis"); break }
             if (txt.isBlank()) break
-            if (!sb.contains(txt.take(80))) sb.append(txt)
+            if (sb.isNotEmpty() && txt.startsWith(sb.take(80).toString())) {
+                if (txt.length > sb.length) { sb.clear(); sb.append(txt) }
+            } else if (!sb.contains(txt.take(80))) sb.append(txt)
             PipelineState.log("Chrome: fonte, tela $i: ${txt.length} caracteres")
             val found = parseMeta(sb.toString())
             if (found["og:image"] != null && found["og:title"] != null) return found
