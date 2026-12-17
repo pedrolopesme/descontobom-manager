@@ -21,7 +21,7 @@ import java.util.Locale
 object ChromeCapture {
     /** Inclui as duas tentativas de abertura, espera da página e leitura das telas do fonte. */
     internal fun sourceTimeoutMs(t: VisionTimings): Long =
-        2L * maxOf(t.settleMinMs, t.settleMaxMs) + 25_000L + 5L * t.scrollMs + 2L * t.urlBarMs
+        2L * maxOf(t.settleMinMs, t.settleMaxMs) + 65_000L + 5L * t.scrollMs + 2L * t.urlBarMs
     /** Telas do fonte lidas no máximo (as metatags ficam no começo do HTML). */
     private const val SOURCE_MAX_SCREENS = 3
 
@@ -218,7 +218,7 @@ object ChromeCapture {
         for (i in 1..SOURCE_MAX_SCREENS) {
             val remaining = maxSourceChars - sb.length
             if (remaining <= 0) break
-            val txt = withTimeoutOrNull(7_000) { svc.collectSourceText(maxChars = minOf(80_000, remaining)) }
+            val txt = withTimeoutOrNull(36_000) { svc.collectSourceText(maxChars = minOf(80_000, remaining)) }
             if (txt == null) { PipelineState.log("Chrome: leitura do fonte interrompida; usando metadados disponíveis"); break }
             if (txt.isBlank()) break
             if (sb.isNotEmpty() && txt.startsWith(sb.take(80).toString())) {
@@ -226,7 +226,11 @@ object ChromeCapture {
             } else if (!sb.contains(txt.take(80))) sb.append(txt)
             PipelineState.log("Chrome: fonte, tela $i: ${txt.length} caracteres")
             val found = parseMeta(sb.toString())
-            if (found["og:image"] != null && found["og:title"] != null) return found
+            if (found["og:image"] != null) return found
+            if (i == 1 && txt.length < 80_000) {
+                PipelineState.log("Chrome: limite de leitura atingido; sem repetir o mesmo início do fonte")
+                break
+            }
             svc.scrollDown(browserPage = true); delay(t.scrollMs.toLong())
         }
         val found = parseMeta(sb.toString())

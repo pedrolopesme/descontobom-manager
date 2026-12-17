@@ -401,7 +401,7 @@ class ChromeControlService : AccessibilityService() {
     }
 
     /** Leitura limitada do fonte fora da coroutine: um nó de acessibilidade pode bloquear por tempo indeterminado. */
-    suspend fun collectSourceText(maxChars: Int = 80_000, maxNodes: Int = 3_000, maxMillis: Long = 6_000): String? =
+    suspend fun collectSourceText(maxChars: Int = 80_000, maxNodes: Int = 30_000, maxMillis: Long = 35_000): String? =
         suspendCancellableCoroutine { cont ->
             if (!sourceReaderBusy.compareAndSet(false, true)) {
                 cont.resume(null)
@@ -412,14 +412,20 @@ class ChromeControlService : AccessibilityService() {
                     val out = StringBuilder()
                     val deadline = SystemClock.elapsedRealtime() + maxMillis
                     var visited = 0
+                    var checkedAt = 0
+                    var imageFound = false
                     fun walk(node: AccessibilityNodeInfo?, depth: Int) {
-                        if (node == null || !cont.isActive || out.length >= maxChars || visited >= maxNodes || depth > 80 || SystemClock.elapsedRealtime() >= deadline) return
+                        if (node == null || !cont.isActive || imageFound || out.length >= maxChars || visited >= maxNodes || depth > 80 || SystemClock.elapsedRealtime() >= deadline) return
                         visited++
                         if (node.childCount == 0) {
                             node.text?.let { text -> out.append(text, 0, minOf(text.length, maxChars - out.length)) }
+                            if (out.length - checkedAt >= 1024) {
+                                checkedAt = out.length
+                                imageFound = ChromeCapture.parseMeta(out.toString())["og:image"] != null
+                            }
                         } else {
                             for (i in 0 until node.childCount) {
-                                if (!cont.isActive || out.length >= maxChars || visited >= maxNodes || SystemClock.elapsedRealtime() >= deadline) break
+                                if (!cont.isActive || imageFound || out.length >= maxChars || visited >= maxNodes || SystemClock.elapsedRealtime() >= deadline) break
                                 walk(node.getChild(i), depth + 1)
                             }
                         }
