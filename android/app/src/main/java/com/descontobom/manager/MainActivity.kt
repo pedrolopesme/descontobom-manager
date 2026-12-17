@@ -240,7 +240,11 @@ private fun HomeScreen(
     var clipUrl by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(focused) {
         if (!focused || state.running) return@LaunchedEffect
-        val text = clipboard.getText()?.text?.trim().orEmpty()
+        // O Android pode recusar clipes grandes demais; isso não deve impedir a abertura do app.
+        val text = try { clipboard.getText()?.text?.trim().orEmpty() } catch (e: Exception) {
+            PipelineState.log("Área de transferência indisponível: ${e.javaClass.simpleName}")
+            ""
+        }
         val prefs = context.getSharedPreferences("manager_ui", android.content.Context.MODE_PRIVATE)
         val looksLikeStore = text.startsWith("http") && !text.contains(' ') && !text.contains('\n') &&
             LocalConfig.load(context).storeFor(UrlUtils.host(text)) != null

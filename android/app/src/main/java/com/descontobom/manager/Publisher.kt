@@ -82,7 +82,7 @@ class Publisher(private val site: String, private val apiKey: String, private va
             PipelineState.log("  BLOQUEADO: link da Shopee sem o offerLink da nossa conta: ${product.url.take(90)}")
             return "bloqueado: link da Shopee não veio do offerLink da API (pode ser afiliado de outra pessoa)"
         }
-        val store = storeFor(product.storeDomain) ?: return "loja ${product.storeDomain} não cadastrada no site (lojas conhecidas: ${stores.orEmpty().joinToString { it.domain }})"
+        val store = storeFor(product.storeDomain) ?: return "loja ${product.storeDomain} não cadastrada no site; URL da promoção: ${product.url.ifBlank { product.originalUrl }} (lojas conhecidas: ${stores.orEmpty().joinToString { it.domain }})"
         PipelineState.log("  loja do site: ${store.name} (id ${store.id})")
         val id = UrlUtils.fnv1a("${product.name}-${store.name}")
         val slug = UrlUtils.slugify("${UrlUtils.truncate(product.name, 80)}-$id")

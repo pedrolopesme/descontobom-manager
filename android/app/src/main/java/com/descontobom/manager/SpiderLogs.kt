@@ -50,12 +50,21 @@ object SpiderLogs {
         val ctx=context ?: return
         val key=SpiderClient.key(ctx)
         if(key.isBlank() || message.isBlank())return
-        val clean=message.replace(Regex("https?://[^\\s<>\\\"']+",RegexOption.IGNORE_CASE)) { result ->
+        val clean = redactMessage(message)
+        queue.trySend(Entry(key,UUID.randomUUID().toString(),Instant.now().toString(),clean))
+    }
+    internal fun redactMessage(message: String): String {
+        val fullOfferUrl = if (message.contains("não cadastrada no site; URL da promoção: "))
+            Regex("URL da promoção: (https?://[^\\s<>\"']+)", RegexOption.IGNORE_CASE).find(message)?.groupValues?.get(1)
+        else null
+        val protected = if (fullOfferUrl != null) message.replace(fullOfferUrl, "[URL_PROMOCAO_COMPLETA]") else message
+        return protected.replace(Regex("https?://[^\\s<>\"']+",RegexOption.IGNORE_CASE)) { result ->
             try { val u=java.net.URI(result.value); java.net.URI(u.scheme,null,u.host,u.port,u.path,null,null).toString() } catch (_:Exception) { "[URL]" }
         }.replace(Regex("(?i)Bearer\\s+\\S+"),"Bearer [removido]")
          .replace(Regex("(?i)\\b(sk-or-v1-|AIza)[A-Za-z0-9_-]+"),"[credencial removida]")
          .replace(Regex("(?i)\\b[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\b"),"[identificador removido]")
-         .take(1000)
-        queue.trySend(Entry(key,UUID.randomUUID().toString(),Instant.now().toString(),clean))
+         .replace("[URL_PROMOCAO_COMPLETA]", fullOfferUrl.orEmpty())
+         .take(4000)
     }
+
 }
