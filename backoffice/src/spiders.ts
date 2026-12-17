@@ -31,16 +31,19 @@ export async function spiderControl(request:Request,env:Env):Promise<Response>{
  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(key))return resp({error:'Chave inválida'},401);
  const spider=await env.DB.prepare('SELECT id,enabled FROM spiders WHERE key_hash=?').bind(await hash(key)).first<{id:string;enabled:number}>();
  if(!spider)return resp({error:'Chave inválida'},401);if(!spider.enabled)return resp({error:'Spider desativada'},403);
+ let supportsSources=false, supportsAmazonListings=false;
  if(request.method==='POST'){
-  let body:{state?:unknown;ack?:unknown};try{body=await request.json()}catch{return resp({error:'JSON inválido'},400)}
+  let body:{state?:unknown;ack?:unknown;source_filter?:unknown;amazon_listings?:unknown};try{body=await request.json()}catch{return resp({error:'JSON inválido'},400)}
   if(!['running','stopped'].includes(String(body.state)) || (body.ack!=null && (typeof body.ack!=='string'||! /^[0-9a-f-]{36}$/.test(body.ack))))return resp({error:'Dados inválidos'},400);
+  supportsSources=body.source_filter===true; supportsAmazonListings=body.amazon_listings===true;
   const now=new Date().toISOString();
   await env.DB.prepare(`INSERT INTO spider_control(spider_id,reported_state,reported_at) VALUES(?,?,?) ON CONFLICT(spider_id) DO UPDATE SET reported_state=excluded.reported_state,reported_at=excluded.reported_at,command_id=CASE WHEN command_id=? THEN NULL ELSE command_id END,command=CASE WHEN command_id=? THEN NULL ELSE command END`).bind(spider.id,body.state,now,body.ack||'',body.ack||'').run();
  }
  await env.DB.prepare("UPDATE spider_control SET command_id=NULL,command=NULL WHERE spider_id=? AND EXISTS (SELECT 1 FROM spider_schedule_runs r WHERE r.command_id=spider_control.command_id AND r.created_at<?)").bind(spider.id,new Date(Date.now()-90_000).toISOString()).run();
  const row=await env.DB.prepare('SELECT command_id,command FROM spider_control WHERE spider_id=?').bind(spider.id).first<{command_id:string|null;command:string|null}>();
+ const selected=row?.command_id?await env.DB.prepare('SELECT x.source FROM spider_schedule_runs r JOIN spider_schedule_sources x ON x.schedule_id=r.schedule_id WHERE r.command_id=? ORDER BY x.source').bind(row.command_id).all<{source:string}>():{results:[]};
  await env.DB.prepare('UPDATE spiders SET last_seen=? WHERE id=? AND enabled=1').bind(new Date().toISOString(),spider.id).run();
- return resp({command:row?.command_id?{id:row.command_id,action:row.command}:null,poll_interval_seconds:15});
+ return resp({command:row?.command_id && (supportsAmazonListings || !selected.results.some(x=>x.source==='amazon_listagens')) && (supportsSources || !selected.results.length)?{id:row.command_id,action:row.command,...(selected.results.length?{sources:selected.results.map(x=>x.source)}:{})}:null,poll_interval_seconds:15});
 }
 export async function spiders(request:Request,env:Env,headers:Record<string,string>):Promise<Response>{const url=new URL(request.url);
  if(url.pathname==='/spiders/detalhes'){

@@ -134,7 +134,7 @@ object ChromeCapture {
     }
 
     /** Abre [url] no Chrome e espera ele ficar na frente e a página assentar. Devolve a mensagem de erro, ou null se deu certo. */
-    private suspend fun openAndSettle(svc: ChromeControlService, url: String, t: VisionTimings): String? {
+    internal suspend fun openAndSettle(svc: ChromeControlService, url: String, t: VisionTimings): String? {
         ChromeControlService.lastChromeEvent = SystemClock.elapsedRealtime()
         svc.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(ChromeControlService.browserPkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         PipelineState.log("Chrome: abrindo ${url.take(90)}")

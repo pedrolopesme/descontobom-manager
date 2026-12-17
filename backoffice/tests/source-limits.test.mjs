@@ -30,3 +30,18 @@ test('formulário envia para /enderecos mesmo com campo action no formulário',a
  new Function('document','HTMLFormElement','$','fetch','FormData','toast',uiScript.slice(start,end))(document,FakeForm,select,fetch,FakeFormData,()=>{});
  let prevented=false;await submit({target:form,preventDefault(){prevented=true}});assert.equal(requested,'/enderecos');assert.equal(prevented,true);assert.equal(form.status.textContent,'Salvo');assert.equal(form.button.disabled,false);
 });
+
+test('nome opcional pode ser salvo, removido e exige um endereço da fonte',async()=>{
+ const writes=[];const e={DB:{prepare(sql){return {args:[],bind(...args){this.args=args;return this},async first(){return sql.includes('SELECT url FROM source_urls') && this.args[1]==='https://one'?{url:this.args[1]}:null},async run(){writes.push({sql,args:this.args})}}}}};
+ const f=new FormData();f.set('source','teste');f.set('action','address_name');f.set('url','https://one');f.set('address_name','  Ofertas de eletrônicos  ');
+ let r=await manageSource(request(f),e);assert.equal(r.status,303);assert.match(r.headers.get('Location'),/r=name/);assert.deepEqual(writes[0].args,['teste','https://one','Ofertas de eletrônicos']);
+ f.set('address_name','   ');r=await manageSource(request(f),e);assert.equal(r.status,303);assert.match(writes[1].sql,/DELETE FROM source_url_names/);
+ f.set('url','https://outro');assert.equal((await manageSource(request(f),e)).status,404);f.set('url','https://one');f.set('address_name','x'.repeat(121));assert.equal((await manageSource(request(f),e)).status,400);assert.equal(writes.length,2);
+});
+
+test('lista exibe nome existente escapado e campo opcional para edição',async()=>{
+ const sourcesCode=(await read('sources')).replace("'./admin'",JSON.stringify(admin));const {sourcesPage}=await import(uri(sourcesCode));
+ const e={DB:{prepare(sql){return {bind(){return this},async first(){return {name:'teste',enabled:1,total:1,active:1,custom:1,max_offers:0}},async all(){assert.match(sql,/source_url_names/);return {results:[{url:'https://one',enabled:1,custom:1,max_offers:2,name:'Casa & jardim'}]}}}}}};
+ const html=await (await sourcesPage(new Request('https://manager.example/fonte?source=teste'),e,{})).text();
+ assert.match(html,/Nome \(opcional\)/);assert.match(html,/value="Casa &amp; jardim"/);assert.match(html,/data-search="Casa &amp; jardim"/);assert.match(html,/name="action" value="address_name"/);
+});

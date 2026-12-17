@@ -169,7 +169,7 @@ export const uiScript = String.raw`(() => {
   const rows = $$(':scope > .row', list); let shown = 0;
   for (const r of rows) {
    const okState = mode === 'all' || (mode === 'custom' ? r.getAttribute('data-custom') === '1' : r.getAttribute('data-state') === mode);
-   const hit = okState && (!term || plain(r.textContent).includes(term));
+   const hit = okState && (!term || plain((r.textContent || '') + ' ' + (r.getAttribute('data-search') || '')).includes(term));
    r.hidden = !hit;
    if (hit) shown++; else { const c = $('input[type=checkbox]', r); if (c) c.checked = false; }   // nada escondido fica selecionado
   }

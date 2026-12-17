@@ -64,9 +64,9 @@ class PipelineService : Service() {
                     connection = "Configure a chave da Spider"
                 } else {
                     val running = job?.isActive == true || PipelineState.state.value.running
-                    val result = SpiderClient.pollControl(applicationContext, running) { action ->
+                    val result = SpiderClient.pollControl(applicationContext, running) { action, sources ->
                         when (action) {
-                            "start" -> { startPipeline(Intent(applicationContext, PipelineService::class.java)); true }
+                            "start" -> { startPipeline(Intent(applicationContext, PipelineService::class.java).apply { if (sources != null) putStringArrayListExtra("schedule_sources", ArrayList(sources)) }); true }
                             "stop" -> { stopPipeline(); true }
                             else -> false
                         }
@@ -124,6 +124,7 @@ class PipelineService : Service() {
                         Pipeline(applicationContext).run(
                             singleUrl = intent.getStringExtra(EXTRA_URL)?.takeIf { it.isNotBlank() },
                             limit = intent.getIntExtra(EXTRA_LIMIT, 0).takeIf { it > 0 },
+                            selectedSources = intent.getStringArrayListExtra("schedule_sources")?.toSet(),
                         )
                     }
                     val sync = launch {

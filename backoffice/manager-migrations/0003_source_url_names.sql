@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS source_url_names (source TEXT NOT NULL, url TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(source,url), FOREIGN KEY(source,url) REFERENCES source_urls(source,url) ON DELETE CASCADE);

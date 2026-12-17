@@ -152,3 +152,10 @@ CREATE INDEX IF NOT EXISTS idx_telegram_source_queue_status ON telegram_source_q
 CREATE UNIQUE INDEX IF NOT EXISTS idx_telegram_source_pending_url ON telegram_source_queue(url) WHERE status IN ('pending','leased');
 
 CREATE TABLE IF NOT EXISTS telegram_source_notices (queue_id INTEGER PRIMARY KEY, status TEXT NOT NULL, site_url TEXT NOT NULL DEFAULT '', error TEXT);
+
+-- Fontes selecionadas por agenda: ausência de linhas mantém todas as fontes ativas.
+CREATE TABLE IF NOT EXISTS spider_schedule_sources (schedule_id INTEGER NOT NULL REFERENCES spider_schedules(id) ON DELETE CASCADE, source TEXT NOT NULL REFERENCES sources(name) ON DELETE CASCADE, PRIMARY KEY(schedule_id,source));
+INSERT OR IGNORE INTO sources(name,enabled) SELECT 'amazon_listagens',0 WHERE NOT EXISTS (SELECT 1 FROM deleted_sources WHERE name='amazon_listagens');
+
+-- Nome opcional para identificar um endereço na interface.
+CREATE TABLE IF NOT EXISTS source_url_names (source TEXT NOT NULL, url TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(source,url), FOREIGN KEY(source,url) REFERENCES source_urls(source,url) ON DELETE CASCADE);

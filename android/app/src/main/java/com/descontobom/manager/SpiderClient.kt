@@ -60,13 +60,13 @@ object SpiderClient {
         }
     }
     /** Serializa as consultas da tela e do serviço para executar cada comando uma única vez. */
-    suspend fun pollControl(ctx: Context, running: Boolean, handle: (String) -> Boolean): Result<Unit> = controlMutex.withLock {
+    suspend fun pollControl(ctx: Context, running: Boolean, handle: (String, List<String>?) -> Boolean): Result<Unit> = controlMutex.withLock {
         withContext(Dispatchers.IO) {
             try {
                 val key = key(ctx)
                 if (key.isBlank()) return@withContext Result.success(Unit)
                 val savedAck = prefs(ctx).getString("control_ack", null)
-                val body = JSONObject().put("state", if (running) "running" else "stopped")
+                val body = JSONObject().put("state", if (running) "running" else "stopped").put("source_filter", true).put("amazon_listings", true)
                 if (savedAck != null) body.put("ack", savedAck)
                 val request = Request.Builder().url("https://manager.descontobom.com/api/spider/control")
                     .header("x-api-key", key).post(body.toString().toRequestBody("application/json".toMediaType())).build()
@@ -78,7 +78,9 @@ object SpiderClient {
                         val id = command.getString("id")
                         val action = command.getString("action")
                         // A execução e o registro local são protegidos pelo mesmo mutex.
-                        val accepted = withContext(Dispatchers.Main) { handle(action) }
+                        val sourceArray = command.optJSONArray("sources")
+                        val selectedSources = sourceArray?.let { a -> (0 until a.length()).map { a.getString(it) } }
+                        val accepted = withContext(Dispatchers.Main) { handle(action, selectedSources) }
                         if (accepted) prefs(ctx).edit().putString("control_ack", id).commit()
                     }
                 }
