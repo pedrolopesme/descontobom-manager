@@ -24,7 +24,7 @@ test('envios do Manager entram na mesma fila mesmo com Telegram desligado e most
  const claim=await (await telegram.telegramQueue(queueReq({action:'claim'}),env)).json();assert.equal(claim.item.url,'https://loja.example/p/123?variant=1');
  assert.equal((await (await telegram.telegramQueue(queueReq({action:'claim'}),env)).json()).item,null);
  const finish=await telegram.telegramQueue(queueReq({action:'finish',id:claim.item.id,lease_token:claim.item.lease_token,status:'done',site_url:'https://descontobom.com/promocao/produto'}),env);assert.equal(finish.status,200);
- const html=await (await manual.manualQueuePage(new Request('https://manager.example/envios'),env,{})).text();assert.match(html,/Publicado/);assert.match(html,/https:\/\/descontobom.com\/promocao\/produto/);
+ const html=await (await manual.manualQueuePage(new Request('https://manager.example/envios'),env,{})).text();assert.match(html,/Publicado/);assert.match(html,/Publicar oferta/);assert.match(html,/href="\/envios" aria-current="page"/);assert.match(html,/name="return_to" value="envios"/);assert.match(html,/https:\/\/descontobom.com\/promocao\/produto/);
  const notice=sql.prepare('SELECT status FROM telegram_source_notices').get();assert.equal(notice.status,'internal');
 });
 test('rejeita URL inválida e requisições de outra origem',async()=>{
