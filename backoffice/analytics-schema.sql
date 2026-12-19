@@ -1,0 +1,2 @@
+CREATE TABLE IF NOT EXISTS analytics_snapshots (key TEXT PRIMARY KEY, payload TEXT NOT NULL, fetched_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS analytics_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);

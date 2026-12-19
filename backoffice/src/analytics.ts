@@ -1,0 +1,97 @@
+import { adminify } from './admin';
+import { decrypt, encrypt } from './crypto';
+
+interface Env { ANALYTICS_DB: D1Database; DB: D1Database; SETTINGS_ENCRYPTION_KEY?: string; FIREBASE_SERVICE_ACCOUNT?: string }
+type Account = { client_email: string; private_key: string };
+type Report = { rows?: { dimensionValues?: { value: string }[]; metricValues?: { value: string }[] }[]; totals?: { metricValues: { value: string }[] }[] };
+type Snapshot = { payload: string; fetched_at: number };
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
+const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const json64 = (value: unknown) => b64(new TextEncoder().encode(JSON.stringify(value)));
+const property = '450593102';
+const reports: Record<string, { dimensions?: string[]; metrics: string[]; limit?: number }> = {
+ summary: { metrics:['activeUsers','newUsers','sessions','screenPageViews','engagementRate','averageSessionDuration'] },
+ daily: { dimensions:['date'], metrics:['activeUsers','sessions'], limit:90 },
+ channels: { dimensions:['sessionDefaultChannelGroup'], metrics:['sessions','activeUsers'], limit:8 },
+ pages: { dimensions:['pagePath'], metrics:['screenPageViews','activeUsers'], limit:10 },
+ devices: { dimensions:['deviceCategory'], metrics:['sessions'], limit:5 },
+ events: { dimensions:['eventName'], metrics:['eventCount'], limit:10 },
+ realtime: { metrics:['activeUsers'] },
+};
+async function config(env: Env): Promise<{account: Account | null; source: string}> {
+ const saved = await env.ANALYTICS_DB.prepare("SELECT value FROM analytics_settings WHERE key='service_account'").first<{value:string}>();
+ let raw = ''; let source = 'Analytics';
+ if (saved?.value) { if (!env.SETTINGS_ENCRYPTION_KEY) throw Error('Chave de criptografia indisponível.'); raw = await decrypt(saved.value, env.SETTINGS_ENCRYPTION_KEY); }
+ else { source = 'Firebase'; raw = env.FIREBASE_SERVICE_ACCOUNT || ''; if (!raw && env.SETTINGS_ENCRYPTION_KEY) { const row = await env.DB.prepare("SELECT value FROM app_settings WHERE key='firebaseKey'").first<{value:string}>(); if (row?.value) raw = await decrypt(row.value, env.SETTINGS_ENCRYPTION_KEY); } }
+ if (!raw) return {account:null,source};
+ const account = JSON.parse(raw) as Account;
+ if (!account.client_email || !account.private_key) throw Error('Credencial de serviço inválida.');
+ return {account,source};
+}
+async function token(account: Account): Promise<string> {
+ const pem = account.private_key.replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g,'');
+ const key = await crypto.subtle.importKey('pkcs8',Uint8Array.from(atob(pem),c=>c.charCodeAt(0)),{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['sign']);
+ const now=Math.floor(Date.now()/1000), aud='https://oauth2.googleapis.com/token';
+ const unsigned=json64({alg:'RS256',typ:'JWT'})+'.'+json64({iss:account.client_email,scope:'https://www.googleapis.com/auth/analytics.readonly',aud,iat:now,exp:now+3600});
+ const sig=await crypto.subtle.sign('RSASSA-PKCS1-v1_5',key,new TextEncoder().encode(unsigned));
+ const response=await fetch(aud,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion:unsigned+'.'+b64(new Uint8Array(sig))})});
+ if(!response.ok) throw Error('Não foi possível autenticar a conta de serviço no Google.');
+ const result=await response.json() as {access_token?:string}; if(!result.access_token)throw Error('O Google não retornou um token de acesso.'); return result.access_token;
+}
+async function fetchReport(access: string, name: string, days: number): Promise<Report> {
+ const def=reports[name]; const realtime=name==='realtime';
+ const body: Record<string, unknown>={metrics:def.metrics.map(name=>({name})),limit:def.limit||1};
+ if(def.dimensions)body.dimensions=def.dimensions.map(name=>({name}));
+ if(!realtime){body.dateRanges=[{startDate:`${days-1}daysAgo`,endDate:'today'}]; if(name==='daily')body.orderBys=[{dimension:{dimensionName:'date'}}];else if(def.dimensions)body.orderBys=[{metric:{metricName:def.metrics[0]},desc:true}];}
+ const res=await fetch(`https://analyticsdata.googleapis.com/v1beta/properties/${property}:${realtime?'runRealtimeReport':'runReport'}`,{method:'POST',headers:{Authorization:`Bearer ${access}`,'Content-Type':'application/json'},body:JSON.stringify(body)});
+ if(!res.ok){if(res.status===403)throw Error('A conta de serviço precisa de acesso de leitura à propriedade e a Google Analytics Data API deve estar ativada no projeto.'); if(res.status===429)throw Error('Limite temporário de consultas do Google Analytics atingido.'); throw Error(`O Google Analytics respondeu com erro ${res.status}.`);}
+ return await res.json() as Report;
+}
+async function data(env: Env, days: number, force=false) {
+ const cfg=await config(env); const now=Date.now(); const names=Object.keys(reports);
+ const rows=(await env.ANALYTICS_DB.prepare('SELECT key,payload,fetched_at FROM analytics_snapshots WHERE key LIKE ?').bind(`v1:${property}:%`).all<{key:string;payload:string;fetched_at:number}>()).results;
+ const saved=new Map(rows.map(r=>[r.key,r])); const result:Record<string,{report:Report|null;at:number;error?:string}>={};
+ const key=(name:string)=>`v1:${property}:${name==='realtime'?'live':days}:${name}`;
+ const need=names.filter(name=>{const r=saved.get(key(name));return force||!r||now-r.fetched_at>(name==='realtime'?60000:600000)});
+ let access=''; let authError='';
+ if(need.length&&cfg.account){try{access=await token(cfg.account)}catch(e){authError=e instanceof Error?e.message:'Falha de autenticação.'}}
+ if(!cfg.account) authError='Configure uma conta de serviço para consultar o Google Analytics.';
+ await Promise.all(names.map(async name=>{
+  const old=saved.get(key(name)); let current:Snapshot|undefined=old; let error='';
+  if(need.includes(name)){
+   if(access){try{const report=await fetchReport(access,name,days);current={payload:JSON.stringify(report),fetched_at:Date.now()};await env.ANALYTICS_DB.prepare('INSERT INTO analytics_snapshots (key,payload,fetched_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,fetched_at=excluded.fetched_at').bind(key(name),current.payload,current.fetched_at).run()}catch(e){error=e instanceof Error?e.message:'Falha na consulta.'}}
+   else error=authError;
+  }
+  let report:Report|null=null; try{if(current)report=JSON.parse(current.payload) as Report}catch{error='Dados armazenados inválidos.'}
+  result[name]={report,at:current?.fetched_at||0,...(error?{error}:{})};
+ }));
+ return {result,cfg};
+}
+const fmt=(v:unknown)=>new Intl.NumberFormat('pt-BR',{maximumFractionDigits:0}).format(Number(v)||0);
+const val=(r:Report|null,i:number)=>r?.rows?.[0]?.metricValues?.[i]?.value;
+const when=(at:number)=>at?new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',dateStyle:'short',timeStyle:'short'}).format(new Date(at)):'ainda não disponível';
+function rows(report:Report|null, suffix='') { const list=report?.rows||[]; return list.length?`<div class="a-list">${list.map(r=>`<div><span title="${esc(r.dimensionValues?.[0]?.value)}">${esc(r.dimensionValues?.[0]?.value||'(não informado)')}</span><strong>${fmt(r.metricValues?.[0]?.value)}${suffix}</strong></div>`).join('')}</div>`:'<p class="a-empty">Sem dados disponíveis para este período.</p>'; }
+function render(d:Awaited<ReturnType<typeof data>>,days:number){
+ const {result:r,cfg}=d;const missing=Object.values(r).find(x=>x.error);const m=(i:number)=>r.summary.report?fmt(val(r.summary.report,i)):'—';
+ const cards=[['Usuários ativos',m(0),'Pessoas que interagiram'],['Novos usuários',m(1),'Primeira visita no período'],['Sessões',m(2),'Visitas iniciadas'],['Visualizações',m(3),'Páginas vistas'],['Engajamento',r.summary.report?`${(Number(val(r.summary.report,4)||0)*100).toLocaleString('pt-BR',{maximumFractionDigits:1})}%`:'—','Sessões engajadas'],['Tempo médio',r.summary.report?`${fmt(val(r.summary.report,5))} s`:'—','Duração média por sessão']];
+ const chart=r.daily.report?.rows||[]; const max=Math.max(1,...chart.map(x=>Number(x.metricValues?.[0]?.value)||0));
+ return `<div id="analytics-data">${missing?`<div class="a-warning"><strong>Não foi possível atualizar todos os dados.</strong> ${esc(missing.error)} ${Object.values(r).some(x=>x.report)?'Os últimos dados disponíveis continuam sendo exibidos.':''}</div>`:''}<div class="a-live"><div><span class="a-live-label"><i></i> AGORA · ÚLTIMOS 30 MINUTOS</span><strong>${r.realtime.report?fmt(val(r.realtime.report,0)):'—'}</strong><span>usuários ativos</span></div><div class="a-live-meta">Propriedade ${property}<br>Atualizado: ${esc(when(r.realtime.at))}<br><small>Atualização automática a cada minuto enquanto esta página estiver aberta.</small></div></div><div class="a-section"><div><h2>Visão geral</h2><p>Últimos ${days} dias · atualização: ${esc(when(r.summary.at))}</p></div><nav aria-label="Período">${[7,28,90].map(n=>`<a class="${n===days?'selected':''}" href="/analytics?periodo=${n}" ${n===days?'aria-current="page"':''}>${n} dias</a>`).join('')}</nav></div><div class="a-cards">${cards.map(c=>`<div class="a-card"><span>${c[0]}</span><strong>${c[1]}</strong><small>${c[2]}</small></div>`).join('')}</div><div class="a-grid"><section class="a-panel a-wide"><h2>Usuários ao longo do tempo</h2><p>Usuários ativos por dia</p>${chart.length?`<div class="a-chart" role="img" aria-label="Gráfico de usuários ativos por dia">${chart.map(x=>`<div title="${esc(x.dimensionValues?.[0]?.value)}: ${fmt(x.metricValues?.[0]?.value)} usuários" style="height:${Math.max(2,100*(Number(x.metricValues?.[0]?.value)||0)/max)}%"></div>`).join('')}</div>`:'<p class="a-empty">Sem dados disponíveis para este período.</p>'}</section><section class="a-panel"><h2>Origem do tráfego</h2><p>Sessões por canal</p>${rows(r.channels.report)}</section><section class="a-panel"><h2>Páginas mais acessadas</h2><p>Visualizações por caminho</p>${rows(r.pages.report)}</section><section class="a-panel"><h2>Dispositivos</h2><p>Sessões por tipo</p>${rows(r.devices.report)}</section><section class="a-panel"><h2>Eventos</h2><p>Eventos mais frequentes</p>${rows(r.events.report)}</section></div><p class="a-foot">O relatório em tempo real cobre os últimos 30 minutos. Os demais dados dependem do processamento do Google e podem sofrer atrasos ou revisões. Conta: ${esc(cfg.account?.client_email||'não configurada')} (${esc(cfg.source)}).</p></div>`;
+}
+const css=`.a-live{background:linear-gradient(115deg,#5421a4,#803ce0);color:white;border-radius:18px;padding:25px 30px;display:flex;justify-content:space-between;align-items:end;gap:20px}.a-live strong{display:block;font-size:52px;line-height:1.1;letter-spacing:-2px;margin:12px 0 3px}.a-live-label{font-size:11px;letter-spacing:1px;font-weight:800;color:#e6d3ff}.a-live-label i{display:inline-block;width:8px;height:8px;border-radius:50%;background:#63ecaf;margin-right:6px}.a-live-meta{font-size:12px;line-height:1.8;color:#eadfff;text-align:right}.a-live-meta small{color:#ddd0f5}.a-section{display:flex;justify-content:space-between;align-items:end;gap:15px;margin:30px 0 16px}.a-section h2,.a-panel h2{margin:0;font-size:17px}.a-section p,.a-panel p{margin:5px 0 0;font-size:12px}.a-section nav{display:flex;background:#fff;border:1px solid #e9e5ef;border-radius:10px;padding:4px}.a-section nav a{padding:7px 11px;border-radius:7px;text-decoration:none;font-size:12px;font-weight:700}.a-section nav a.selected{background:#eee5fc;color:#6125c0}.a-cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.a-card,.a-panel{background:#fff;border:1px solid #e9e5ef;border-radius:13px;padding:19px}.a-card span,.a-card small{display:block;color:#7f758c;font-size:12px}.a-card strong{display:block;font-size:27px;margin:8px 0 4px;letter-spacing:-.7px}.a-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}.a-wide{grid-column:1/-1}.a-chart{display:flex;align-items:end;gap:3px;height:130px;margin-top:20px;border-bottom:1px solid #e9e5ef}.a-chart div{flex:1;background:#a77ae8;border-radius:4px 4px 0 0;min-width:1px}.a-list{margin-top:12px}.a-list div{display:flex;justify-content:space-between;gap:20px;border-top:1px solid #f1eef4;padding:10px 0;font-size:12px}.a-list span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.a-list strong{white-space:nowrap}.a-empty{padding:20px 0}.a-warning{background:#fff5e3;color:#7a4b08;border:1px solid #f6d99d;border-radius:10px;padding:15px;margin-bottom:15px}.a-foot{font-size:12px;margin:22px 0}.a-config{margin-top:18px}.a-config summary{cursor:pointer;font-weight:700}.a-config label{display:block;font-weight:600;margin:14px 0 7px}.a-config textarea{min-height:120px}.a-config button{margin-top:12px}@media(max-width:700px){.a-cards{grid-template-columns:1fr 1fr}.a-grid{grid-template-columns:1fr}.a-wide{grid-column:auto}.a-live{align-items:start;flex-direction:column}.a-live-meta{text-align:left}.a-section{align-items:start;flex-direction:column}}`;
+export async function analytics(request: Request,env: Env,headers:Record<string,string>):Promise<Response>{
+ const url=new URL(request.url); if(url.pathname==='/analytics/config'&&request.method==='POST'){
+  if(request.headers.get('Origin')!==url.origin)return new Response('Origem inválida',{status:403});
+  if(!env.SETTINGS_ENCRYPTION_KEY)return new Response('Criptografia não configurada',{status:503});
+  const form=await request.formData();const raw=String(form.get('credentials')||'').trim();
+  if(!raw||raw.length>30000)return new Response('Credencial inválida',{status:400});
+  try{const a=JSON.parse(raw) as Account;if(!a.client_email||!a.private_key||!a.client_email.endsWith('.gserviceaccount.com'))throw Error();await crypto.subtle.importKey('pkcs8',Uint8Array.from(atob(a.private_key.replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g,'')),c=>c.charCodeAt(0)),{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['sign']);}catch{return new Response('JSON de conta de serviço inválido',{status:400})}
+  await env.ANALYTICS_DB.prepare("INSERT INTO analytics_settings(key,value) VALUES ('service_account',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(await encrypt(raw,env.SETTINGS_ENCRYPTION_KEY)).run();
+  return new Response(null,{status:303,headers:{Location:'/analytics?atualizar=1','Cache-Control':'no-store'}});
+ }
+ if(request.method!=='GET'||url.pathname!=='/analytics')return new Response('Não encontrado',{status:404});
+ const requested=Number(url.searchParams.get('periodo'));const days=[7,28,90].includes(requested)?requested:28;
+ const d=await data(env,days,url.searchParams.get('atualizar')==='1');
+ const html=adminify(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Analytics | DescontoBom Manager</title><style>${css}</style></head><body><header></header><main><div class="page-heading"><div><div class="page-kicker">Desempenho do site</div><h1>Analytics</h1><p>Seu público, tráfego e conteúdo em um só lugar.</p></div><a class="primary-link" href="/analytics?periodo=${days}&amp;atualizar=1">Atualizar agora ↻</a></div>${render(d,days)}<details class="panel a-config"><summary>Configurar conta de serviço</summary><p>Conceda à conta acesso de leitura à propriedade ${property} no Google Analytics e ative a Google Analytics Data API no projeto da conta. Sem credencial própria, usamos a conta do Firebase configurada no Manager.</p><form method="post" action="/analytics/config"><label for="credentials">JSON da conta de serviço</label><textarea id="credentials" name="credentials" required autocomplete="off" placeholder="Cole aqui o JSON da conta de serviço"></textarea><p>A credencial é criptografada antes de ser salva na base separada do Analytics.</p><button type="submit">Salvar credencial</button></form></details></main><script src="/analytics.js" defer></script></body></html>`,'analytics');
+ return new Response(html,{headers});
+}
+export const analyticsScript=`setInterval(async()=>{if(document.hidden)return;try{const u=new URL(location.href);u.searchParams.delete('atualizar');const r=await fetch(u.pathname+u.search,{cache:'no-store'});if(!r.ok)return;const p=new DOMParser().parseFromString(await r.text(),'text/html');const old=document.getElementById('analytics-data'),next=p.getElementById('analytics-data');if(old&&next&&!old.contains(document.activeElement))old.replaceWith(next)}catch{}},60000);`;

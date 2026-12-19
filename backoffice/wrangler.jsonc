@@ -10,6 +10,7 @@
     }
   ],
   "d1_databases": [
+    { "binding": "ANALYTICS_DB", "database_name": "descontobom-manager-analytics", "database_id": "ac8be709-faf0-4df3-82cb-211045e8b506" },
     {
       "binding": "CATALOG_DB",
       "database_name": "descontobom-catalogo-mongo-2025",

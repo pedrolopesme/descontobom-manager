@@ -1,3 +1,4 @@
+import { analytics, analyticsScript } from './analytics';
 import { telegramWebhook, telegramQueue, telegramSourcePage } from './telegram-source';
 import { manualQueuePage } from './manual-queue';
 import { logStreamScript } from './log-stream';
@@ -16,7 +17,7 @@ import { publicationsDashboard, todayChannelSchedules } from './dashboard';
 import { channels, channelsScript } from './channels';
 import { dispatch, cleanSendData } from './dispatch';
 import { spiderSchedulePage, dispatchSpiderSchedules } from './spider-schedule';
-interface Env { LOGS_DB: D1Database; CATALOG_DB: D1Database; DB: D1Database; FIREBASE_SERVICE_ACCOUNT?: string; SETTINGS_ENCRYPTION_KEY?: string; BASIC_USER: string; BASIC_PASSWORD: string }
+interface Env { ANALYTICS_DB: D1Database; LOGS_DB: D1Database; CATALOG_DB: D1Database; DB: D1Database; FIREBASE_SERVICE_ACCOUNT?: string; SETTINGS_ENCRYPTION_KEY?: string; BASIC_USER: string; BASIC_PASSWORD: string }
 type Store = { domain: string; name: string; enabled: number };
 type Source = { name: string; enabled: number };
 type SourceUrl = { source: string; url: string; enabled: number; custom: number };
@@ -50,6 +51,8 @@ const worker = { async fetch(request: Request, env: Env): Promise<Response> {
  if (!auth(request, env)) return new Response('Autenticação necessária', { status:401, headers:{'WWW-Authenticate':'Basic realm="DescontoBom Manager", charset="UTF-8"','Cache-Control':'no-store'} });
  const url=new URL(request.url);
  try {
+  if (url.pathname === '/analytics.js' && request.method === 'GET') return new Response(analyticsScript,{headers:{'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  if (url.pathname === '/analytics' || url.pathname === '/analytics/config') return await analytics(request,env,headers);
   if (url.pathname === '/envios') return await manualQueuePage(request,env,headers);
   if (url.pathname === '/fontes/telegram') return telegramSourcePage(request,env,headers);
   if (url.pathname === '/spiders/agenda') return await spiderSchedulePage(request,env,headers);
