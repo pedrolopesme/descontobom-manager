@@ -1,3 +1,4 @@
+import { internalSearchAnalytics } from './internal-search-analytics';
 import { userAnalytics } from './user-analytics';
 import { partnerAnalytics } from './partner-analytics';
 import { searchConsole } from './search-console';
@@ -55,6 +56,7 @@ const worker = { async fetch(request: Request, env: Env): Promise<Response> {
  const url=new URL(request.url);
  try {
   if (url.pathname === '/analytics.js' && request.method === 'GET') return new Response(analyticsScript,{headers:{'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  if (url.pathname === '/analytics/buscas') return await internalSearchAnalytics(request,env,headers);
   if (url.pathname === '/analytics/usuarios') return await userAnalytics(request,env,headers);
   if (url.pathname === '/analytics/parceiros') return await partnerAnalytics(request,env,headers);
   if (url.pathname === '/analytics/busca') return await searchConsole(request,env,headers);
