@@ -1,3 +1,4 @@
+import { searchConsole } from './search-console';
 import { analytics, analyticsScript } from './analytics';
 import { telegramWebhook, telegramQueue, telegramSourcePage } from './telegram-source';
 import { manualQueuePage } from './manual-queue';
@@ -52,6 +53,7 @@ const worker = { async fetch(request: Request, env: Env): Promise<Response> {
  const url=new URL(request.url);
  try {
   if (url.pathname === '/analytics.js' && request.method === 'GET') return new Response(analyticsScript,{headers:{'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  if (url.pathname === '/analytics/busca') return await searchConsole(request,env,headers);
   if (url.pathname === '/analytics' || url.pathname === '/analytics/config') return await analytics(request,env,headers);
   if (url.pathname === '/envios') return await manualQueuePage(request,env,headers);
   if (url.pathname === '/fontes/telegram') return telegramSourcePage(request,env,headers);
