@@ -331,7 +331,16 @@ class Pipeline(private val ctx: Context) {
                                     if (limit == null) extracted.incrementAndGet()
                                     PipelineState.item(promo.url) { it.copy(name = p.name, price = p.discountedPrice, fullPrice = p.fullPrice, picture = p.picture.ifBlank { null }, status = ItemStatus.Read) }
                                     PipelineState.state.update { s -> s.copy(products = s.products + 1) }
-                                    ready.send(Editor.enrich(ctx, p, storeName, categories))
+                                    val isMl = LocalConfig.canonicalDomain(p.storeDomain) == "mercadolivre.com" || LocalConfig.canonicalDomain(host) == "mercadolivre.com"
+                                    val affiliate = if (isMl) MercadoLivreAffiliate.generate(ctx, p.url) else null
+                                    if (isMl && affiliate == null) {
+                                        PipelineState.item(promo.url) { it.copy(status = ItemStatus.Failed, detail = "Não foi possível gerar o link de afiliado do Mercado Livre") }
+                                        PipelineState.state.update { it.copy(failed = it.failed + 1) }
+                                        oneDone()
+                                        return
+                                    }
+                                    val publishProduct = if (affiliate != null) p.copy(url = affiliate, affiliateVerified = true) else p
+                                    ready.send(Editor.enrich(ctx, publishProduct, storeName, categories))
                                     if (limit != null && extracted.get() >= limit) crawlJob?.cancel()
                                 }
                             } catch (e: CancellationException) { throw e }

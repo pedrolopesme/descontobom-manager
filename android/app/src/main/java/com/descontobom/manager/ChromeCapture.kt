@@ -75,7 +75,15 @@ object ChromeCapture {
                     delay(t.scrollMs.toLong())   // deixa a rolagem terminar e o conteúdo carregar; o print tem limite de ~1 por segundo
                 }
                 val pageArea = if (i == 1) svc.pageRect() else null   // antes de rolar: a barra de endereço ainda está visível
-                val bmp = svc.screenshot()
+                val bmp = try {
+                    svc.screenshot()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (files.isEmpty()) throw e
+                    PipelineState.log("Chrome: print $i/$screens falhou (${e.javaClass.simpleName}); usando ${files.size} captura(s) anterior(es)")
+                    return Result(files, null, clickedUrl, clickedUrl = clickedUrl, partner = partnerPage, pageShot = pageShot)
+                }
                 val file = withContext(Dispatchers.IO) {
                     val dir = File(ctx.filesDir, "captures").apply { mkdirs() }
                     File(dir, "chrome-$stamp-$i.jpg").also { f -> f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) } }
@@ -83,6 +91,7 @@ object ChromeCapture {
                 PipelineState.log("Chrome: print $i/$screens (${bmp.width}x${bmp.height}, ${file.length() / 1024} KB) ${file.name}")
                 files += file
                 if (i == 1) pageShot = withContext(Dispatchers.IO) { cropToPage(bmp, pageArea, File(file.parentFile, "chrome-$stamp-1-page.jpg")) }
+                bmp.recycle()
             }
             // O Chrome esconde a barra de endereço quando a página rola: sobe um pouco para ela voltar antes de ler a URL.
             svc.scrollUp(browserPage = true); delay(t.scrollMs.toLong())
