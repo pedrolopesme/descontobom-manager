@@ -218,6 +218,35 @@ export const uiScript = String.raw`(() => {
   sortState(ol);
  });
 
+ // --- Categorias: prévia da identidade (a mesma derivação de cores do site: fundo 8%, borda 22%, texto com contraste 4,5:1) ---
+ const catForm = $('form.cat-form[data-preview]');
+ if (catForm) {
+  const card = $('[data-preview-card]'), color = $('input[name=color]', catForm), picker = $('[data-color-picker]', catForm);
+  const emoji = $('input[name=emoji]', catForm), tagline = $('input[name=tagline]', catForm), name = $('input[name=name]', catForm), count = $('[data-count]', catForm), derived = $('[data-derived]', catForm);
+  const HEX = /^#[0-9a-fA-F]{6}$/, DEFAULT = '#7732E3';
+  const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const hex = c => '#' + c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+  const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  const lum = c => { const [r, g, b] = c.map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const paint = () => {
+   const value = HEX.test(color.value.trim()) ? color.value.trim() : DEFAULT, base = rgb(value), tint = mix(base, [255, 255, 255], 0.92);
+   let ink = base;
+   for (let i = 0; i < 20 && ratio(ink, tint) < 4.5; i++) ink = mix(ink, [0, 0, 0], 0.06);
+   const set = (k, v) => card.style.setProperty(k, v);
+   set('--cat-color', value); set('--cat-tint', hex(tint)); set('--cat-border', hex(mix(base, [255, 255, 255], 0.78))); set('--cat-ink', hex(ink));
+   if (derived) derived.innerHTML = '<i style="background:' + hex(tint) + '"></i>fundo <i style="background:' + hex(mix(base, [255, 255, 255], 0.78)) + '"></i>borda <i style="background:' + hex(ink) + '"></i>texto · contraste ' + ratio(ink, tint).toFixed(1).replace('.', ',') + ':1 ✓';
+   $$('[data-pv-emoji]', card).forEach(el => { el.textContent = emoji.value.trim(); });
+   $$('[data-pv-tagline]', card).forEach(el => { el.textContent = tagline.value.trim(); });
+   $$('[data-pv-name]', card).forEach(el => { el.textContent = name.value.trim() || 'Nome da categoria'; });
+   const title = $('[data-pv-title]', card); if (title) title.textContent = 'Ofertas de ' + (name.value.trim() || '…');
+   if (count) count.textContent = tagline.value.length + '/80';
+  };
+  catForm.addEventListener('input', e => { if (e.target === picker) color.value = picker.value.toUpperCase(); else if (e.target === color && HEX.test(color.value.trim())) picker.value = color.value.trim(); paint(); });
+  catForm.addEventListener('click', e => { const sw = e.target.closest && e.target.closest('[data-swatch]'); if (!sw) return; color.value = sw.getAttribute('data-swatch'); picker.value = color.value; paint(); });
+  paint();
+ }
+
  document.addEventListener('submit', e => {
   const f = e.target, sub = e.submitter, msg = (sub && sub.getAttribute('data-confirm-msg')) || (f && f.getAttribute && f.getAttribute('data-confirm-msg'));
   if (!msg) return;

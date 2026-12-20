@@ -27,6 +27,9 @@
       "database_id": "2c359b50-7736-4070-9c94-cf70adb792b2"
     }
   ],
+  "r2_buckets": [
+    { "binding": "CATEGORY_MEDIA", "bucket_name": "descontobom-category-media" }
+  ],
   "triggers": {
     "crons": [
       "0 4 * * *",
