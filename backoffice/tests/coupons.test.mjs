@@ -6,7 +6,7 @@ const uri=s=>'data:text/javascript;base64,'+Buffer.from(s).toString('base64');
 const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2022}}).outputText;
 const admin=uri(compile(await readFile(new URL('../src/admin.ts',import.meta.url),'utf8')));
 const code=compile(await readFile(new URL('../src/coupons.ts',import.meta.url),'utf8')).replace("'./admin'",JSON.stringify(admin));
-const {validCouponUrl,ingestCoupons,couponsPage}=await import(uri(code));
+const {validCouponUrl,ingestCoupons,couponsPage,matchesCouponBadWords}=await import(uri(code));
 test('identifica a loja e rejeita outras origens',()=>{
  assert.equal(validCouponUrl('https://www.cuponomia.com.br/desconto/mercado-livre'),true);
  assert.equal(validCouponUrl('https://cuponomia.com.br.exemplo.com/desconto/mercado-livre'),false);
@@ -30,4 +30,15 @@ test('publicações mostra abas e formulário aponta para cupons',async()=>{
  const db={prepare(){return {async all(){return {results:[{id:4,code:'TESTE15',store_domain:'amazon.com.br',title:'Desconto',description:'Teste',status:'pending',last_seen_at:'2026-01-01',copy_count:0}]}}}}};
  const r=await couponsPage(new Request('https://manager.example/publicacoes/cupons'),{CATALOG_DB:db},{});const html=await r.text();
  assert.equal(r.status,200);assert.match(html,/href="\/publicacoes"/);assert.match(html,/href="\/publicacoes\/cupons" aria-current="page"/);assert.match(html,/action="\/publicacoes\/cupons"/);assert.match(html,/class="admin-shell"/);
+});
+
+test('bad words consideram código, título e texto original sem diferenciar acentos',()=>{
+ assert.equal(matchesCouponBadWords({codigo:'MAIS20',source_description:'CUPOM EXCLUSIVO para membros'},['exclúsivo']),true);
+ assert.equal(matchesCouponBadWords({codigo:'TESTE15',descricao:'15% de desconto'},['teste']),true);
+ assert.equal(matchesCouponBadWords({codigo:'TESTE15',descricao:'15% de desconto'},['proibido']),false);
+});
+test('lote ignora apenas cupons com bad words sem gravar os demais indevidamente',async()=>{
+ let writes=[]; const db={prepare(sql){return {sql,args:[],bind(...args){this.args=args;return this},async first(){if(sql.includes('source_urls'))return {store_domain:'mercadolivre.com'};if(sql.includes('app_settings'))return {value:JSON.stringify(['exclusivo'])};return {id:'spider',enabled:1}}}},async batch(stmts){writes=stmts;}};
+ const request=new Request('https://manager.descontobom.com/api/spider/cupons',{method:'POST',headers:{'x-api-key':'7aa87684-8c3d-405f-a748-4a75b2869130'},body:JSON.stringify({source:'cuponomia',url:'https://www.cuponomia.com.br/desconto/mercado-livre',store_domain:'mercadolivre.com',cupons:[{codigo:'VALIDO',source_title:'Oferta',source_description:'Para todos'},{codigo:'EXCLUIDO',source_title:'Oferta',source_description:'Preço EXCLUSÍVO'}]})});
+ const r=await ingestCoupons(request,{DB:db,CATALOG_DB:db});assert.deepEqual(await r.json(),{ok:true,accepted:1,ignored:1,ignored_codes:['EXCLUIDO']});assert.equal(writes.length,1);assert.equal(writes[0].args[1],'VALIDO');
 });

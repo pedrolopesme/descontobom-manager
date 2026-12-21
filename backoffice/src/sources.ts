@@ -110,7 +110,7 @@ const limitChip = (n: number) => n ? `<span class="chip" title="Ofertas únicas 
 
 const sourceName = (name: string) => name === 'amazon_listagens' ? 'Amazon · listagens' : name === 'cuponomia' ? 'Cuponomia' : name;
 
-function listPage(all: Source[], tab: 'descontos' | 'cupons') {
+function listPage(all: Source[], tab: 'descontos' | 'cupons', badWords: string[] = [], saved = false) {
   const sources = all.filter(s => s.type === tab);
   const active = sources.filter(s => s.enabled).length;
   const total = sources.reduce((n, s) => n + s.total, 0), on = sources.reduce((n, s) => n + s.active, 0), custom = sources.reduce((n, s) => n + s.custom, 0);
@@ -123,6 +123,7 @@ function listPage(all: Source[], tab: 'descontos' | 'cupons') {
 <nav aria-label="Tipos de fonte" style="display:flex;gap:8px;margin-bottom:20px"><a class="button${tab === 'descontos' ? '' : ' soft'}" href="/fontes?tipo=descontos" ${tab === 'descontos' ? 'aria-current="page"' : ''}>Descontos</a><a class="button${tab === 'cupons' ? '' : ' soft'}" href="/fontes?tipo=cupons" ${tab === 'cupons' ? 'aria-current="page"' : ''}>Cupons</a></nav>
 <section class="src-stats" aria-label="Resumo"><div class="src-stat"><small>Fontes ativas</small><strong><span data-count-on="src-grid">${active}</span> <em>de ${sources.length}</em></strong><div class="bar"><i data-bar="src-grid" style="width:${pct(active, sources.length)}%"></i></div></div><div class="src-stat"><small>Endereços ativos</small><strong>${fmt(on)} <em>de ${fmt(total)}</em></strong><div class="bar"><i style="width:${pct(on, total)}%"></i></div></div><div class="src-stat"><small>Personalizados</small><strong>${fmt(custom)}</strong><span class="muted">adicionados à mão</span></div></section>
 <div class="notice">As Spiders conectadas recebem estas configurações na próxima sincronização com o Manager.${tab === 'cupons' ? ' <a href="/publicacoes/cupons">Ver cupons coletados →</a>' : ''}</div>
+${tab === 'cupons' ? `<section class="panel" style="margin-bottom:20px"><h2>Configurações de cupons</h2><p class="sub">Cupons cujo código, título ou descrição contenha qualquer palavra ou expressão abaixo serão ignorados nas próximas coletas. A comparação não diferencia maiúsculas nem acentos.</p>${saved ? '<div class="success src-flash" role="status">Configurações salvas.</div>' : ''}<form method="post" action="/fontes?tipo=cupons"><label for="coupon-bad-words" style="display:block;font-size:13px;font-weight:700;margin-bottom:7px">Bad Words</label><textarea id="coupon-bad-words" name="bad_words" rows="5" maxlength="12000" style="display:block;width:100%;padding:10px 12px;border:1px solid #dcd6e3;border-radius:9px;font:inherit;resize:vertical" placeholder="Uma palavra ou expressão por linha">${esc(badWords.join('\n'))}</textarea><p class="muted">Uma palavra ou expressão por linha. Deixe vazio para aceitar todos.</p><button type="submit">Salvar configurações</button></form></section>` : ''}
 <div class="src-grid" id="src-grid">${cards}${tab === 'descontos' ? `<article class="src-card"><div class="src-card-top"><div><a class="src-name" href="/fontes/telegram">Telegram</a><div class="src-card-meta"><span class="chip">Grupo privado</span></div></div></div><p class="muted">Receba links enviados ao grupo e acompanhe a fila de processamento.</p><div class="src-card-foot"><span></span><a href="/fontes/telegram">Configurar e ver fila →</a></div></article>` : ''}</div>`;
   return shell('Fontes', body);
 }
@@ -166,8 +167,25 @@ export async function sourcesPage(request: Request, env: Env, headers: Record<st
   const url = new URL(request.url);
   const stats = `SELECT s.name,s.enabled,s.type,COALESCE((SELECT max_offers FROM source_limits l WHERE l.source=s.name),0) AS max_offers,(SELECT COUNT(*) FROM source_urls u WHERE u.source=s.name) AS total,(SELECT COUNT(*) FROM source_urls u WHERE u.source=s.name AND u.enabled=1) AS active,(SELECT COUNT(*) FROM custom_source_urls c WHERE c.source=s.name) AS custom FROM sources s`;
   if (url.pathname === '/fontes') {
+    const tab = url.searchParams.get('tipo') === 'cupons' ? 'cupons' : 'descontos';
+    if (request.method === 'POST') {
+      if (tab !== 'cupons' || request.headers.get('Origin') !== url.origin) return new Response('Origem inválida', { status: 403, headers });
+      const form = await request.formData();
+      const raw = String(form.get('bad_words') || '');
+      if (raw.length > 12000) return new Response('Lista muito longa', { status: 400, headers });
+      const words = [...new Set(raw.split(/\r?\n/).map(x => x.trim()).filter(Boolean))];
+      if (words.length > 300 || words.some(x => x.length > 120)) return new Response('Use até 300 termos de até 120 caracteres.', { status: 400, headers });
+      await env.DB.prepare('INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind('couponBadWords',JSON.stringify(words)).run();
+      return new Response(null,{status:303,headers:{Location:'/fontes?tipo=cupons&salvo=1','Cache-Control':'no-store'}});
+    }
+    if (request.method !== 'GET') return new Response('Método não permitido', { status: 405, headers });
     const rows = await env.DB.prepare(`${stats} ORDER BY s.enabled DESC, s.name`).all<Source>();
-    return new Response(listPage(rows.results, url.searchParams.get('tipo') === 'cupons' ? 'cupons' : 'descontos'), { headers });
+    let words: string[] = [];
+    if (tab === 'cupons') {
+      const saved = await env.DB.prepare('SELECT value FROM app_settings WHERE key=?').bind('couponBadWords').first<{value:string}>();
+      try { const parsed: unknown = JSON.parse(saved?.value || '[]'); if (Array.isArray(parsed)) words = parsed.filter((x): x is string => typeof x === 'string'); } catch { /* lista vazia */ }
+    }
+    return new Response(listPage(rows.results, tab, words, url.searchParams.has('salvo')), { headers });
   }
   const name = url.searchParams.get('source') || '';
   const source = name ? await env.DB.prepare(`${stats} WHERE s.name=?`).bind(name).first<Source>() : null;

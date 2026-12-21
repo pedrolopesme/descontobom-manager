@@ -86,11 +86,30 @@ ${batch.joinToString("\n")}
                     if (parsed.isNotEmpty()) {
                         val key = SpiderClient.key(ctx)
                         if (key.isBlank()) { log("Cuponomia: chave da Spider ausente; lote não salvo"); continue }
-                        val payload = buildJsonObject { put("source", name); put("url", url); put("store_domain", storeDomain); put("cupons", JsonArray(parsed)) }.toString()
+                        val originals = batch.associate { html ->
+                            val card = Jsoup.parse(html)
+                            card.selectFirst(".js-itemCode")?.text().orEmpty().trim() to card
+                        }
+                        val records = parsed.map { item ->
+                            val code = item["codigo"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                            val card = originals[code]
+                            buildJsonObject {
+                                item.forEach { (key, value) -> put(key, value) }
+                                put("source_title", card?.selectFirst(".js-itemTitle")?.text().orEmpty())
+                                put("source_description", card?.selectFirst(".item-desc")?.text().orEmpty())
+                            }
+                        }
+                        val payload = buildJsonObject { put("source", name); put("url", url); put("store_domain", storeDomain); put("cupons", JsonArray(records)) }.toString()
                         val saved = Http.postJson("https://manager.descontobom.com/api/spider/cupons", payload, mapOf("x-api-key" to key))
                         if (saved.code !in 200..299) { log("Cuponomia: erro ao salvar lote ${index + 1} (HTTP ${saved.code})"); continue }
-                        parsed.forEach { item -> log("Cuponomia: cupom ${item["codigo"]?.jsonPrimitive?.contentOrNull} salvo para revisão") }
-                        total += parsed.size
+                        val response = runCatching { json.parseToJsonElement(saved.body) as JsonObject }.getOrNull()
+                        val ignored = (response?.get("ignored_codes") as? JsonArray).orEmpty().mapNotNull { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }.toSet()
+                        parsed.forEach { item ->
+                            val code = item["codigo"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            if (code.uppercase() in ignored) log("Cuponomia: cupom $code ignorado por Bad Words")
+                            else log("Cuponomia: cupom $code salvo para revisão")
+                        }
+                        total += parsed.count { (it["codigo"]?.jsonPrimitive?.contentOrNull ?: "").uppercase() !in ignored }
                     }
                 }
             } catch (e: CancellationException) { throw e }

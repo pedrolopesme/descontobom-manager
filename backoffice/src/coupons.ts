@@ -5,6 +5,11 @@ const json = (body: object, status = 200) => Response.json(body, {status,headers
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const digest = async (s: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),b=>b.toString(16).padStart(2,'0')).join('');
 const str = (v: unknown, max: number) => typeof v === 'string' ? v.trim().slice(0,max) : '';
+const normalize = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('pt-BR');
+export function matchesCouponBadWords(c: Record<string,unknown>, words: string[]): boolean {
+  const text=normalize([c.codigo,c.titulo,c.descricao,c.restricoes,c.source_title,c.source_description].filter((x):x is string=>typeof x==='string').join('\n'));
+  return words.some(word => { const term=normalize(word.trim()); return !!term && text.includes(term); });
+}
 export function validCouponUrl(url: string): boolean {
   try { const u=new URL(url); return u.protocol === 'https:' && ['cuponomia.com.br','www.cuponomia.com.br'].includes(u.hostname) && !u.username && !u.password; } catch { return false; }
 }
@@ -19,15 +24,20 @@ export async function ingestCoupons(request: Request, env: Env) {
   if(body.source !== 'cuponomia' || typeof body.url !== 'string' || !validCouponUrl(body.url) || !Array.isArray(body.cupons) || !body.cupons.length || body.cupons.length>10) return json({error:'Fonte ou lote inválido'},400);
   const source=await env.DB.prepare('SELECT u.store_domain FROM source_urls u JOIN sources s ON s.name=u.source JOIN stores st ON st.domain=u.store_domain WHERE u.source=? AND u.url=? AND u.enabled=1 AND s.enabled=1').bind(body.source,body.url).first<{store_domain:string}>();
   if(!source?.store_domain || body.store_domain !== source.store_domain) return json({error:'Loja não configurada ou alterada para este endereço'},409);
-  const store=source.store_domain; const now=new Date().toISOString(); const statements:D1PreparedStatement[]=[];
+  const settings=await env.DB.prepare('SELECT value FROM app_settings WHERE key=?').bind('couponBadWords').first<{value:string}>();
+  let badWords: string[]=[];
+  try { const parsed:unknown=JSON.parse(settings?.value || '[]'); if (!Array.isArray(parsed) || parsed.some(x=>typeof x!=='string')) throw new Error('invalid'); badWords=parsed; } catch { return json({error:'Configuração de palavras inválida'},503); }
+  const store=source.store_domain; const now=new Date().toISOString(); const statements:D1PreparedStatement[]=[]; const ignoredCodes:string[]=[];
   for(const v of body.cupons) {
     if(!v || typeof v !== 'object' || Array.isArray(v)) return json({error:'Cupom inválido'},400);
     const c=v as Record<string,unknown>, code=str(c.codigo,100).toUpperCase();
     if(!/^[A-Z0-9_-]{2,100}$/.test(code)) return json({error:'Código inválido'},400);
+    if(badWords.length && (typeof c.source_title !== 'string' || typeof c.source_description !== 'string')) return json({error:'Atualize a Spider para aplicar as Bad Words ao texto original'},409);
+    if(matchesCouponBadWords(c,badWords)){ignoredCodes.push(code);continue;}
     const validity=str(c.validade,500); const expires=/^\d{4}-\d{2}-\d{2}$/.test(validity) && !Number.isNaN(Date.parse(validity+'T23:59:59Z')) ? validity : null;
     statements.push(env.CATALOG_DB.prepare(`INSERT INTO coupons(store_domain,code,title,description,discount,minimum_purchase,maximum_discount,expiration_description,expires_at,usage_conditions,source_status,source,source_url,source_data,first_seen_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(store_domain,code) DO UPDATE SET title=excluded.title,description=excluded.description,discount=excluded.discount,minimum_purchase=excluded.minimum_purchase,maximum_discount=excluded.maximum_discount,expiration_description=excluded.expiration_description,expires_at=excluded.expires_at,usage_conditions=excluded.usage_conditions,source_status=excluded.source_status,source=excluded.source,source_url=excluded.source_url,source_data=excluded.source_data,last_seen_at=excluded.last_seen_at`).bind(store,code,str(c.titulo,500),str(c.descricao,5000),str(c.desconto,500),str(c.compra_minima,500),str(c.desconto_maximo,500),validity,expires,str(c.restricoes,5000),str(c.situacao,1000),'cuponomia',body.url,JSON.stringify(c),now,now));
   }
-  await env.CATALOG_DB.batch(statements); return json({ok:true,accepted:statements.length});
+  if(statements.length) await env.CATALOG_DB.batch(statements); return json({ok:true,accepted:statements.length,ignored:ignoredCodes.length,ignored_codes:ignoredCodes});
 }
 export async function couponsPage(request: Request, env: Env, headers: Record<string,string>) {
   if (request.method === 'POST') {

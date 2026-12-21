@@ -53,3 +53,10 @@ test('salva loja apenas quando endereço e loja pertencem ao cadastro',async()=>
  assert.equal((await manageSource(request(f),e)).status,303);assert.deepEqual(writes[0].args,['amazon.com.br','cuponomia','https://www.cuponomia.com.br/desconto/amazon']);
  f.set('store_domain','inexistente');assert.equal((await manageSource(request(f),e)).status,404);assert.equal(writes.length,1);
 });
+test('bad words aparecem só em cupons e são salvas sem diferenciar a origem do formulário',async()=>{
+ const sourcesCode=(await read('sources')).replace("'./admin'",JSON.stringify(admin));const {sourcesPage}=await import(uri(sourcesCode));let saved=[];
+ const e={DB:{prepare(sql){return {args:[],bind(...args){this.args=args;return this},async first(){return {value:JSON.stringify(['exclusivo'])}},async all(){return {results:[]}},async run(){saved.push(this.args)}}}}};
+ let r=await sourcesPage(new Request('https://manager.example/fontes?tipo=cupons'),e,{}),html=await r.text();assert.match(html,/Bad Words/);assert.match(html,/exclusivo/);
+ const f=new FormData();f.set('bad_words','exclusivo\nblack friday\nexclusivo');r=await sourcesPage(new Request('https://manager.example/fontes?tipo=cupons',{method:'POST',headers:{Origin:'https://manager.example'},body:f}),e,{});assert.equal(r.status,303);assert.deepEqual(saved[0],['couponBadWords',JSON.stringify(['exclusivo','black friday'])]);
+ r=await sourcesPage(new Request('https://manager.example/fontes?tipo=descontos'),e,{});html=await r.text();assert.doesNotMatch(html,/Bad Words/);
+});
