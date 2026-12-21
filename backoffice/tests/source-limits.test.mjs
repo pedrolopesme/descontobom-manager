@@ -47,3 +47,9 @@ test('lista exibe nome existente escapado e campo opcional para edição',async(
  const html=await (await sourcesPage(new Request('https://manager.example/fonte?source=teste'),e,{})).text();
  assert.match(html,/<details class="addr-name-edit"><summary[^>]*>Casa &amp; jardim<\/summary>/);assert.match(html,/Nome \(opcional\)/);assert.match(html,/value="Casa &amp; jardim"/);assert.match(html,/data-search="Casa &amp; jardim"/);assert.match(html,/name="action" value="address_name"/);
 });
+test('salva loja apenas quando endereço e loja pertencem ao cadastro',async()=>{
+ const writes=[]; const e={DB:{prepare(sql){return {args:[],bind(...args){this.args=args;return this},async first(){return this.args[0]==='amazon.com.br' && this.args[1]==='cuponomia' && this.args[2]==='https://www.cuponomia.com.br/desconto/amazon'?{url:this.args[2]}:null},async run(){writes.push({sql,args:this.args})}}}}};
+ const f=new FormData();f.set('source','cuponomia');f.set('action','address_store');f.set('url','https://www.cuponomia.com.br/desconto/amazon');f.set('store_domain','amazon.com.br');
+ assert.equal((await manageSource(request(f),e)).status,303);assert.deepEqual(writes[0].args,['amazon.com.br','cuponomia','https://www.cuponomia.com.br/desconto/amazon']);
+ f.set('store_domain','inexistente');assert.equal((await manageSource(request(f),e)).status,404);assert.equal(writes.length,1);
+});

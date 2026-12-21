@@ -93,3 +93,5 @@ Um horário só dispara se o cron rodar até 10 minutos depois dele no mesmo dia
 ### Fontes de cupons
 
 As fontes usam `sources.type` (`descontos` ou `cupons`). Em um banco anterior a essa coluna, aplicar uma única vez `scripts/add-coupon-source.sql` antes do deploy do Manager. A Cuponomia começa desativada. O Spider coleta os cartões, usa o modelo de texto do OpenRouter e envia os resultados a `/api/spider/cupons` com sua chave. Cupons são guardados no D1 do catálogo (`CATALOG_DB`), no esquema `scripts/add-coupons.sql` do site; novos registros aguardam revisão em `/cupons`. O contador registra cópias no site, não resgates confirmados. Coletas posteriores preservam o estado de revisão e o contador.
+
+Cada endereço de uma fonte de cupons tem uma loja escolhida pelo administrador (`source_urls.store_domain`). Para bancos anteriores à coluna, aplicar uma vez `scripts/add-source-url-store.sql`. Endereços sem loja são ignorados pelo Spider, e o recebimento confere a configuração atual para evitar atribuição incorreta durante alterações concorrentes.

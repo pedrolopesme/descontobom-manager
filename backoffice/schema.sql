@@ -1,6 +1,6 @@
 CREATE TABLE IF NOT EXISTS stores (domain TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)));
 CREATE TABLE IF NOT EXISTS sources (name TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), type TEXT NOT NULL DEFAULT 'descontos' CHECK(type IN ('descontos','cupons')));
-CREATE TABLE IF NOT EXISTS source_urls (source TEXT NOT NULL REFERENCES sources(name), url TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), PRIMARY KEY(source,url));
+CREATE TABLE IF NOT EXISTS source_urls (source TEXT NOT NULL REFERENCES sources(name), url TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), store_domain TEXT REFERENCES stores(domain), PRIMARY KEY(source,url));
 
 -- Padrões iniciais do aplicativo; nunca sobrescrevem ajustes salvos.
 INSERT OR IGNORE INTO stores(domain,name,enabled) VALUES('amazon.com.br','Amazon',1);
@@ -19,7 +19,7 @@ INSERT OR IGNORE INTO stores(domain,name,enabled) VALUES('natura.com.br','Natura
 INSERT OR IGNORE INTO stores(domain,name,enabled) VALUES('lg.com','LG',1);
 -- Fonte de cupons permanece desativada até ser habilitada no Manager.
 INSERT OR IGNORE INTO sources(name,enabled,type) VALUES('cuponomia',0,'cupons');
-INSERT OR IGNORE INTO source_urls(source,url,enabled) VALUES('cuponomia','https://www.cuponomia.com.br/desconto/mercado-livre',1);
+INSERT OR IGNORE INTO source_urls(source,url,enabled,store_domain) VALUES('cuponomia','https://www.cuponomia.com.br/desconto/mercado-livre',1,'mercadolivre.com');
 INSERT OR IGNORE INTO sources(name,enabled) VALUES('promobit',1);
 INSERT OR IGNORE INTO source_urls(source,url,enabled) VALUES('promobit','https://www.promobit.com.br/',1);
 INSERT OR IGNORE INTO source_urls(source,url,enabled) VALUES('promobit','https://www.promobit.com.br/promocoes/loja/aliexpress/',1);

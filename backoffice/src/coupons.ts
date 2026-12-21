@@ -5,9 +5,8 @@ const json = (body: object, status = 200) => Response.json(body, {status,headers
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const digest = async (s: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),b=>b.toString(16).padStart(2,'0')).join('');
 const str = (v: unknown, max: number) => typeof v === 'string' ? v.trim().slice(0,max) : '';
-const domains: Record<string,string> = {'mercado-livre':'mercadolivre.com','amazon':'amazon.com.br','shopee':'shopee.com.br'};
-export function couponStore(url: string): string | null {
-  try { const u=new URL(url); if(u.protocol !== 'https:' || !['cuponomia.com.br','www.cuponomia.com.br'].includes(u.hostname) || u.username || u.password) return null; const parts=u.pathname.split('/').filter(Boolean); if(parts.length !== 2 || parts[0] !== 'desconto') return null; return domains[parts[1]] || null; } catch { return null; }
+export function validCouponUrl(url: string): boolean {
+  try { const u=new URL(url); return u.protocol === 'https:' && ['cuponomia.com.br','www.cuponomia.com.br'].includes(u.hostname) && !u.username && !u.password; } catch { return false; }
 }
 export async function ingestCoupons(request: Request, env: Env) {
   if(request.method !== 'POST') return json({error:'Método não permitido'},405);
@@ -16,9 +15,11 @@ export async function ingestCoupons(request: Request, env: Env) {
   const spider=await env.DB.prepare('SELECT id,enabled FROM spiders WHERE key_hash=?').bind(await digest(key.toLowerCase())).first<{id:string;enabled:number}>();
   if(!spider || !spider.enabled) return json({error:'Spider inválida ou desativada'},403);
   const raw=await request.text(); if(new TextEncoder().encode(raw).length>65536) return json({error:'Lote muito grande'},413);
-  let body: {source?:unknown;url?:unknown;cupons?:unknown}; try { body=JSON.parse(raw); } catch { return json({error:'JSON inválido'},400); }
-  if(body.source !== 'cuponomia' || typeof body.url !== 'string' || !couponStore(body.url) || !Array.isArray(body.cupons) || !body.cupons.length || body.cupons.length>10) return json({error:'Fonte ou lote inválido'},400);
-  const store=couponStore(body.url)!; const now=new Date().toISOString(); const statements:D1PreparedStatement[]=[];
+  let body: {source?:unknown;url?:unknown;store_domain?:unknown;cupons?:unknown}; try { body=JSON.parse(raw); } catch { return json({error:'JSON inválido'},400); }
+  if(body.source !== 'cuponomia' || typeof body.url !== 'string' || !validCouponUrl(body.url) || !Array.isArray(body.cupons) || !body.cupons.length || body.cupons.length>10) return json({error:'Fonte ou lote inválido'},400);
+  const source=await env.DB.prepare('SELECT u.store_domain FROM source_urls u JOIN sources s ON s.name=u.source JOIN stores st ON st.domain=u.store_domain WHERE u.source=? AND u.url=? AND u.enabled=1 AND s.enabled=1').bind(body.source,body.url).first<{store_domain:string}>();
+  if(!source?.store_domain || body.store_domain !== source.store_domain) return json({error:'Loja não configurada ou alterada para este endereço'},409);
+  const store=source.store_domain; const now=new Date().toISOString(); const statements:D1PreparedStatement[]=[];
   for(const v of body.cupons) {
     if(!v || typeof v !== 'object' || Array.isArray(v)) return json({error:'Cupom inválido'},400);
     const c=v as Record<string,unknown>, code=str(c.codigo,100).toUpperCase();

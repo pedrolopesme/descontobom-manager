@@ -61,6 +61,8 @@ object CuponomiaCrawler {
         for (url in source.activeUrls) {
             if (source.maxOffers > 0 && total >= source.maxOffers) break
             try {
+                val storeDomain = source.urls.firstOrNull { it.url == url }?.storeDomain.orEmpty()
+                if (storeDomain.isBlank()) { log("Cuponomia: selecione uma loja no Manager para $url"); continue }
                 require(allowedUrl(url)) { "endereço fora de cuponomia.com.br" }
                 val page = Http.getOk(url, headers)
                 require(allowedUrl(page.finalUrl)) { "redirecionamento para outro domínio" }
@@ -84,7 +86,7 @@ ${batch.joinToString("\n")}
                     if (parsed.isNotEmpty()) {
                         val key = SpiderClient.key(ctx)
                         if (key.isBlank()) { log("Cuponomia: chave da Spider ausente; lote não salvo"); continue }
-                        val payload = buildJsonObject { put("source", name); put("url", url); put("cupons", JsonArray(parsed)) }.toString()
+                        val payload = buildJsonObject { put("source", name); put("url", url); put("store_domain", storeDomain); put("cupons", JsonArray(parsed)) }.toString()
                         val saved = Http.postJson("https://manager.descontobom.com/api/spider/cupons", payload, mapOf("x-api-key" to key))
                         if (saved.code !in 200..299) { log("Cuponomia: erro ao salvar lote ${index + 1} (HTTP ${saved.code})"); continue }
                         parsed.forEach { item -> log("Cuponomia: cupom ${item["codigo"]?.jsonPrimitive?.contentOrNull} salvo para revisão") }

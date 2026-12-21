@@ -7,7 +7,7 @@ import kotlinx.serialization.json.Json
 
 /** Um endereço de listagem de um site de desconto. [custom] = adicionado à mão (pode ser removido). */
 @Serializable
-data class SourceUrl(val url: String, val enabled: Boolean = true, val custom: Boolean = false, val maxOffers: Int = 0)
+data class SourceUrl(val url: String, val enabled: Boolean = true, val custom: Boolean = false, val maxOffers: Int = 0, val storeDomain: String = "")
 
 /** Um site de desconto (crawler) e seus endereços. */
 @Serializable
