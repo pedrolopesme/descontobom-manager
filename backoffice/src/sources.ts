@@ -1,7 +1,7 @@
 import { adminify } from './admin';
 
 interface Env { DB: D1Database }
-type Source = { name: string; enabled: number; total: number; active: number; custom: number; max_offers: number };
+type Source = { name: string; type: 'descontos' | 'cupons'; enabled: number; total: number; active: number; custom: number; max_offers: number };
 type Address = { url: string; enabled: number; custom: number; max_offers: number; name: string | null };
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -107,18 +107,22 @@ function shell(title: string, body: string) {
 const stateChips = (on: string, off: string) => `<span class="chip ok st-on">${on}</span><span class="chip dim st-off">${off}</span>`;
 const limitChip = (n: number) => n ? `<span class="chip" title="Ofertas únicas lidas por execução">Até ${fmt(n)}/execução</span>` : '';
 
-function listPage(sources: Source[]) {
+const sourceName = (name: string) => name === 'amazon_listagens' ? 'Amazon · listagens' : name === 'cuponomia' ? 'Cuponomia' : name;
+
+function listPage(all: Source[], tab: 'descontos' | 'cupons') {
+  const sources = all.filter(s => s.type === tab);
   const active = sources.filter(s => s.enabled).length;
   const total = sources.reduce((n, s) => n + s.total, 0), on = sources.reduce((n, s) => n + s.active, 0), custom = sources.reduce((n, s) => n + s.custom, 0);
   const cards = sources.map(s => {
     const href = `/fonte?source=${encodeURIComponent(s.name)}`;
     const warn = s.total === 0 ? '<span class="chip warn">Sem endereços</span>' : s.active === 0 ? '<span class="chip warn">Nenhum endereço ativo</span>' : '';
-    return `<article class="src-card" data-state="${s.enabled ? 'on' : 'off'}"><div class="src-card-top"><div><a class="src-name" href="${href}">${esc(s.name === "amazon_listagens" ? "Amazon · listagens" : s.name)}</a><div class="src-card-meta">${stateChips('Ativa', 'Desativada')}${warn}${limitChip(s.max_offers)}${s.custom ? `<span class="chip dim" title="Adicionados à mão">${plural(s.custom, 'personalizado', 'personalizados')}</span>` : ''}</div></div>${toggleForm('source', s.name, s.enabled, `a fonte ${s.name}`)}</div><div class="src-progress"><div class="src-progress-label"><span>Endereços ativos</span><span><strong>${s.active}</strong> de ${s.total}</span></div><div class="bar"><i style="width:${pct(s.active, s.total)}%"></i></div></div><div class="src-card-foot"><span class="muted">${s.max_offers ? '' : 'Sem limite por execução'}</span><a href="${href}">Gerenciar endereços →</a></div></article>`;
+    return `<article class="src-card" data-state="${s.enabled ? 'on' : 'off'}"><div class="src-card-top"><div><a class="src-name" href="${href}">${esc(sourceName(s.name))}</a><div class="src-card-meta">${stateChips('Ativa', 'Desativada')}${warn}${limitChip(s.max_offers)}${s.custom ? `<span class="chip dim" title="Adicionados à mão">${plural(s.custom, 'personalizado', 'personalizados')}</span>` : ''}</div></div>${toggleForm('source', s.name, s.enabled, `a fonte ${s.name}`)}</div><div class="src-progress"><div class="src-progress-label"><span>Endereços ativos</span><span><strong>${s.active}</strong> de ${s.total}</span></div><div class="bar"><i style="width:${pct(s.active, s.total)}%"></i></div></div><div class="src-card-foot"><span class="muted">${s.max_offers ? '' : 'Sem limite por execução'}</span><a href="${href}">Gerenciar endereços →</a></div></article>`;
   }).join('');
-  const body = `<div class="page-heading"><div><div class="page-kicker">Gerenciamento</div><h1>Fontes de ofertas</h1><p>Sites de onde as Spiders tiram as ofertas. Ligue ou desligue cada fonte e abra uma para cuidar dos endereços.</p></div></div>
+  const body = `<div class="page-heading"><div><div class="page-kicker">Gerenciamento</div><h1>Fontes de ofertas</h1><p>Gerencie as fontes de descontos e cupons usadas pelas Spiders.</p></div></div>
+<nav aria-label="Tipos de fonte" style="display:flex;gap:8px;margin-bottom:20px"><a class="button${tab === 'descontos' ? '' : ' soft'}" href="/fontes?tipo=descontos" ${tab === 'descontos' ? 'aria-current="page"' : ''}>Descontos</a><a class="button${tab === 'cupons' ? '' : ' soft'}" href="/fontes?tipo=cupons" ${tab === 'cupons' ? 'aria-current="page"' : ''}>Cupons</a></nav>
 <section class="src-stats" aria-label="Resumo"><div class="src-stat"><small>Fontes ativas</small><strong><span data-count-on="src-grid">${active}</span> <em>de ${sources.length}</em></strong><div class="bar"><i data-bar="src-grid" style="width:${pct(active, sources.length)}%"></i></div></div><div class="src-stat"><small>Endereços ativos</small><strong>${fmt(on)} <em>de ${fmt(total)}</em></strong><div class="bar"><i style="width:${pct(on, total)}%"></i></div></div><div class="src-stat"><small>Personalizados</small><strong>${fmt(custom)}</strong><span class="muted">adicionados à mão</span></div></section>
-<div class="notice">As Spiders conectadas recebem estas configurações na próxima sincronização com o Manager.</div>
-<div class="src-grid" id="src-grid">${cards}<article class="src-card"><div class="src-card-top"><div><a class="src-name" href="/fontes/telegram">Telegram</a><div class="src-card-meta"><span class="chip">Grupo privado</span></div></div></div><p class="muted">Receba links enviados ao grupo e acompanhe a fila de processamento.</p><div class="src-card-foot"><span></span><a href="/fontes/telegram">Configurar e ver fila →</a></div></article></div>`;
+<div class="notice">As Spiders conectadas recebem estas configurações na próxima sincronização com o Manager.${tab === 'cupons' ? ' <a href="/cupons">Ver cupons coletados →</a>' : ''}</div>
+<div class="src-grid" id="src-grid">${cards}${tab === 'descontos' ? `<article class="src-card"><div class="src-card-top"><div><a class="src-name" href="/fontes/telegram">Telegram</a><div class="src-card-meta"><span class="chip">Grupo privado</span></div></div></div><p class="muted">Receba links enviados ao grupo e acompanhe a fila de processamento.</p><div class="src-card-foot"><span></span><a href="/fontes/telegram">Configurar e ver fila →</a></div></article>` : ''}</div>`;
   return shell('Fontes', body);
 }
 
@@ -144,8 +148,8 @@ function detailPage(s: Source, addresses: Address[], result = '') {
 <form id="bulk-addr" class="src-bulkbar" method="post" action="/enderecos" data-bulk>${src}<label><input type="checkbox" data-select-all="bulk-addr" aria-label="Selecionar os endereços visíveis"> Selecionar visíveis</label><span class="muted"><span data-bulk-count>0</span> selecionado(s)</span><span class="spacer"></span><button name="action" value="enable_many" disabled>Ativar</button><button name="action" value="disable_many" disabled>Desativar</button><button class="danger" name="action" value="delete_many" data-confirm-msg="Remover {n} endereço(s) selecionado(s)? Essa ação não pode ser desfeita." disabled>Remover</button></form>
 <div id="addr-list" class="addr-list">${items}</div><div class="empty-state" data-filter-none="addr-list" hidden><strong>Nenhum endereço com esses filtros.</strong><p>Limpe a busca ou escolha “Todos”.</p></div>`
     : '<div class="empty-state"><strong>Nenhum endereço ainda.</strong><p>Cole os endereços das listagens desta fonte em “Adicionar endereços”.</p></div>';
-  const body = `<div class="src-page" data-state="${s.enabled ? 'on' : 'off'}"><a class="back" href="/fontes">← Fontes de ofertas</a>
-<div class="src-top"><div><div class="page-kicker">Fonte de ofertas</div><h1>${esc(s.name === "amazon_listagens" ? "Amazon · listagens" : s.name)} ${stateChips('Ativa', 'Desativada')}</h1><p>Endereços que as Spiders leem nesta fonte e quantas ofertas podem tirar de cada um.</p></div><div class="src-master"><span><strong>Fonte ativa</strong><small>Desligada, nenhum endereço é lido.</small></span>${toggleForm('source', s.name, s.enabled, `a fonte ${s.name}`)}</div></div>
+  const body = `<div class="src-page" data-state="${s.enabled ? 'on' : 'off'}"><a class="back" href="/fontes?tipo=${s.type === 'cupons' ? 'cupons' : 'descontos'}">← Fontes de ${s.type === 'cupons' ? 'cupons' : 'descontos'}</a>
+<div class="src-top"><div><div class="page-kicker">Fonte de ofertas</div><h1>${esc(sourceName(s.name))} ${stateChips('Ativa', 'Desativada')}</h1><p>Endereços que as Spiders leem nesta fonte e quantas ofertas podem tirar de cada um.</p></div><div class="src-master"><span><strong>Fonte ativa</strong><small>Desligada, nenhum endereço é lido.</small></span>${toggleForm('source', s.name, s.enabled, `a fonte ${s.name}`)}</div></div>
 ${s.name === "amazon_listagens" ? '<div class="notice">Cadastre URLs de páginas de listagem da Amazon. A Spider lê as ofertas em ordem, rolando a listagem até atingir o limite configurado. É necessário usar o Firefox.</div>' : ''}${flash(result)}<div class="notice warn when-off">Fonte desativada: as Spiders ignoram todos os endereços dela, mesmo os ativos.</div>${s.enabled && s.total > 0 && s.active === 0 ? '<div class="notice warn when-on">A fonte está ligada, mas nenhum endereço está ativo: não há nada para ler.</div>' : ''}
 <section class="src-stats" aria-label="Resumo"><div class="src-stat"><small>Endereços ativos</small><strong><span data-count-on="addr-list">${s.active}</span> <em>de ${s.total}</em></strong><div class="bar"><i data-bar="addr-list" style="width:${pct(s.active, s.total)}%"></i></div></div><div class="src-stat"><small>Personalizados</small><strong>${s.custom}</strong><span class="muted">adicionados à mão</span></div><div class="src-stat"><small>Limite da fonte</small><strong>${s.max_offers ? fmt(s.max_offers) : 'Sem limite'}</strong><span class="muted">${s.max_offers ? 'ofertas únicas por execução' : 'lê tudo o que encontrar'}</span></div></section>
 <div class="src-layout"><section class="panel src-addrs"><div class="src-sechead"><div><h2>Endereços</h2><p class="sub">Ligue, desligue, limite ou remova cada endereço. “Máx.” conta ofertas únicas por execução; 0 = sem limite.</p></div>${addresses.length ? `<div class="src-allbtns"><form method="post" action="/enderecos">${hidden('all')}<button>Ativar todos</button></form><form method="post" action="/enderecos">${hidden('none')}<button>Desativar todos</button></form></div>` : ''}</div>${list}</section>
@@ -157,10 +161,10 @@ ${s.name === "amazon_listagens" ? '<div class="notice">Cadastre URLs de páginas
 
 export async function sourcesPage(request: Request, env: Env, headers: Record<string, string>): Promise<Response> {
   const url = new URL(request.url);
-  const stats = `SELECT s.name,s.enabled,COALESCE((SELECT max_offers FROM source_limits l WHERE l.source=s.name),0) AS max_offers,(SELECT COUNT(*) FROM source_urls u WHERE u.source=s.name) AS total,(SELECT COUNT(*) FROM source_urls u WHERE u.source=s.name AND u.enabled=1) AS active,(SELECT COUNT(*) FROM custom_source_urls c WHERE c.source=s.name) AS custom FROM sources s`;
+  const stats = `SELECT s.name,s.enabled,s.type,COALESCE((SELECT max_offers FROM source_limits l WHERE l.source=s.name),0) AS max_offers,(SELECT COUNT(*) FROM source_urls u WHERE u.source=s.name) AS total,(SELECT COUNT(*) FROM source_urls u WHERE u.source=s.name AND u.enabled=1) AS active,(SELECT COUNT(*) FROM custom_source_urls c WHERE c.source=s.name) AS custom FROM sources s`;
   if (url.pathname === '/fontes') {
     const rows = await env.DB.prepare(`${stats} ORDER BY s.enabled DESC, s.name`).all<Source>();
-    return new Response(listPage(rows.results), { headers });
+    return new Response(listPage(rows.results, url.searchParams.get('tipo') === 'cupons' ? 'cupons' : 'descontos'), { headers });
   }
   const name = url.searchParams.get('source') || '';
   const source = name ? await env.DB.prepare(`${stats} WHERE s.name=?`).bind(name).first<Source>() : null;

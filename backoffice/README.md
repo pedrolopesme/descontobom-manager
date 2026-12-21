@@ -89,3 +89,7 @@ Um cron a cada minuto (`* * * * *`, no mesmo Worker) lê os agendamentos ativos 
 Para acrescentar outro canal (WhatsApp, por exemplo), implemente `ChannelAdapter` em `src/adapters.ts` e registre em `adapters`; agendamento, filtros e histórico não mudam.
 
 Um horário só dispara se o cron rodar até 10 minutos depois dele no mesmo dia; horários perto da meia-noite não atravessam o dia.
+
+### Fontes de cupons
+
+As fontes usam `sources.type` (`descontos` ou `cupons`). Em um banco anterior a essa coluna, aplicar uma única vez `scripts/add-coupon-source.sql` antes do deploy do Manager. A Cuponomia começa desativada. O Spider coleta os cartões, usa o modelo de texto do OpenRouter e envia os resultados a `/api/spider/cupons` com sua chave. Cupons são guardados no D1 do catálogo (`CATALOG_DB`), no esquema `scripts/add-coupons.sql` do site; novos registros aguardam revisão em `/cupons`. O contador registra cópias no site, não resgates confirmados. Coletas posteriores preservam o estado de revisão e o contador.

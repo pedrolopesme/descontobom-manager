@@ -242,6 +242,12 @@ class Pipeline(private val ctx: Context) {
                             queued.incrementAndGet()
                             candidates.send(UrlUtils.host(clean), Promotion(clean, singleUrl, "manual"))
                         } else coroutineScope {
+                            val coupons = local.sources.firstOrNull { it.name == com.descontobom.manager.crawlers.CuponomiaCrawler.name }
+                            if (coupons != null && coupons.enabled && (selectedSources == null || coupons.name in selectedSources)) {
+                                launch {
+                                    com.descontobom.manager.crawlers.CuponomiaCrawler.crawl(ctx, coupons) { PipelineState.log(it) }
+                                }
+                            }
                             for (crawler in Crawlers.all + com.descontobom.manager.crawlers.AmazonListingCrawler(ctx)) {
                                 if (selectedSources != null && crawler.name !in selectedSources) { PipelineState.log("${crawler.name}: fora das fontes desta agenda"); continue }
                                 val src = local.sources.firstOrNull { it.name == crawler.name }
