@@ -281,7 +281,7 @@ export async function publications(request: Request, env: Env, headers: Record<s
   const id = Number(match[1]);
   if (match[2] === 'reclassificar') return reclassify(request, env, id);
   if (match[2] === 'otimizar-descricao') return optimizeDescription(request, env, id);
-  const row = await db.prepare(`SELECT pb.id,cl.product_id,cl.slug,p.name,p.discounted_price,p.full_price,p.picture,p.url,s.name AS store_name,pb.publish_on,pb.html_description,pb.seo_title,pb.seo_description,COALESCE(pd.technical_specs,'[]') AS technical_specs,COALESCE(pd.selling_points,'[]') AS selling_points,COALESCE(pd.usage_steps,'[]') AS usage_steps FROM publishings pb JOIN catalog_latest cl ON cl.product_id=pb.product_id AND cl.publishing_id=pb.id JOIN products p ON p.id=cl.product_id LEFT JOIN stores s ON s.id=cl.store_id LEFT JOIN publication_details pd ON pd.publishing_id=pb.id WHERE pb.id=? AND pb.deleted_at IS NULL AND p.deleted_at IS NULL`).bind(id).first<Row>();
+  const row = await db.prepare(`SELECT pb.id,cl.product_id,cl.slug,p.name,p.discounted_price,p.full_price,p.picture,p.url,s.name AS store_name,pb.publish_on,pb.html_description,pb.seo_title,pb.seo_description,COALESCE(pb.technical_specs,'[]') AS technical_specs,COALESCE(pb.selling_points,'[]') AS selling_points,COALESCE(pb.usage_steps,'[]') AS usage_steps FROM publishings pb JOIN catalog_latest cl ON cl.product_id=pb.product_id AND cl.publishing_id=pb.id JOIN products p ON p.id=cl.product_id LEFT JOIN stores s ON s.id=cl.store_id WHERE pb.id=? AND pb.deleted_at IS NULL AND p.deleted_at IS NULL`).bind(id).first<Row>();
   if (!row) return new Response(wrap('Oferta não encontrada', `<a class="back-link" href="/publicacoes">← Publicações</a><div class="card empty-state"><strong>Oferta não encontrada</strong><p>Ela pode ter sido desativada ou substituída por uma publicação mais recente.</p></div>`), { status: 404, headers });
   const back = safeBack(url.searchParams.get('de'));
 
@@ -332,7 +332,7 @@ export async function publications(request: Request, env: Env, headers: Record<s
     db.prepare('UPDATE publishings SET name=?,price=?,full_price=?,discount=?,picture=?,url=?,html_description=?,seo_title=?,seo_description=?,updated_at=? WHERE id=? AND EXISTS (SELECT 1 FROM catalog_latest WHERE product_id=? AND publishing_id=?)').bind(name, price, full, discount, picture, link, desc, seoTitle, seoDescription, now, id, row.product_id, id),
     db.prepare('UPDATE catalog_latest SET price=?,discount=? WHERE product_id=? AND publishing_id=?').bind(price, discount, row.product_id, id),
   ];
-  if (structured) statements.push(db.prepare(`INSERT INTO publication_details(publishing_id,technical_specs,selling_points,usage_steps) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM catalog_latest WHERE product_id=? AND publishing_id=?) ON CONFLICT(publishing_id) DO UPDATE SET technical_specs=excluded.technical_specs,selling_points=excluded.selling_points,usage_steps=excluded.usage_steps`).bind(id, ...structured, row.product_id, id));
+  if (structured) statements.push(db.prepare(`UPDATE publishings SET technical_specs=?,selling_points=?,usage_steps=? WHERE id=? AND EXISTS (SELECT 1 FROM catalog_latest WHERE product_id=? AND publishing_id=?)`).bind(...structured, id, row.product_id, id));
   if (data.has('taxonomy_present')) {
     const current = 'EXISTS (SELECT 1 FROM catalog_latest WHERE product_id=? AND publishing_id=?)';
     const selected = JSON.stringify(categoryIds.map(Number)), removed = JSON.stringify(removeIds.map(Number));
