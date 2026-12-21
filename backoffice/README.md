@@ -54,6 +54,26 @@ A lista de Spiders mostra **Rodando**, **Parada** ou **Desconectada** e atualiza
 
 A página da chave exibe um QR Code gerado no próprio Manager. No Android, abra **Configurar Spider → Ler QR Code**, aponte a câmera e confirme em **Salvar e conectar**. Também é possível digitar a chave.
 
+## Lojas: leitura e vitrine no site
+
+A gestão de cada loja (`/loja?domain=…`) tem duas abas. **Leitura (Spiders)** são os limites e o método de leitura de sempre.
+**Vitrine no site** é a cara da loja em `descontobom.com/lojas` e na página dela: categoria de loja, posição em "Lojas em destaque"
+(1 a 6; escolher uma posição ocupada tira a outra loja), cor da marca, frase de destaque (até 80 caracteres), texto "Sobre a loja"
+(até 1.500), ícone quadrado, logo horizontal e banner. A aba acha a loja do catálogo do site pelo domínio (sem `www.`); se a loja
+ainda não tem oferta publicada no site, a aba avisa. Os arquivos são validados pelo conteúdo (tipo, dimensão e peso, ver
+`src/store-media.ts`) e vão para o mesmo bucket R2 da mídia das categorias (`CATEGORY_MEDIA`), na pasta `lojas/`; o site serve em
+`/midia/lojas/<arquivo>`. A página `/lojas` ganhou a aba **Categorias de loja** (`/lojas/categorias`): são os filtros do topo de
+`descontobom.com/lojas`; o slug fica fixo depois de criado e remover uma categoria deixa as lojas dela sem categoria.
+
+Antes de publicar o código, aplique a migração no catálogo:
+
+```sh
+npx wrangler d1 execute descontobom-catalogo-mongo-2025 --remote --file=migrations/0003_store_identity.sql
+```
+
+Ela cria `store_categories` (Marketplaces, Moda e Esporte, Eletrônicos, Beleza), adiciona `category_id`, `featured_rank`, `tagline`,
+`about` e `banner_url` em `stores`, classifica as 15 lojas atuais e destaca Amazon, Mercado Livre e Shopee.
+
 ## Canais e agendamento de envios
 
 A seção **Canais** (`/canais`) substitui o antigo publicador em Go. Cada canal tem um tipo (hoje só Telegram), um destino (`@canal` ou ID do chat) e uma credencial (token do bot), cifrada com AES-GCM como as demais credenciais e nunca exibida depois de salva. O bot precisa ser administrador do canal.

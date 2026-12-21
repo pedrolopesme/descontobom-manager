@@ -218,7 +218,7 @@ export const uiScript = String.raw`(() => {
   sortState(ol);
  });
 
- // --- Categorias: prévia da identidade (a mesma derivação de cores do site: fundo 8%, borda 22%, texto com contraste 4,5:1) ---
+ // --- Categorias e lojas da vitrine: prévia da identidade (a mesma derivação de cores do site: fundo 8%, borda 22%, texto com contraste 4,5:1) ---
  const catForm = $('form.cat-form[data-preview]');
  if (catForm) {
   const card = $('[data-preview-card]'), color = $('input[name=color]', catForm), picker = $('[data-color-picker]', catForm);
@@ -236,7 +236,7 @@ export const uiScript = String.raw`(() => {
    const set = (k, v) => card.style.setProperty(k, v);
    set('--cat-color', value); set('--cat-tint', hex(tint)); set('--cat-border', hex(mix(base, [255, 255, 255], 0.78))); set('--cat-ink', hex(ink));
    if (derived) derived.innerHTML = '<i style="background:' + hex(tint) + '"></i>fundo <i style="background:' + hex(mix(base, [255, 255, 255], 0.78)) + '"></i>borda <i style="background:' + hex(ink) + '"></i>texto · contraste ' + ratio(ink, tint).toFixed(1).replace('.', ',') + ':1 ✓';
-   $$('[data-pv-emoji]', card).forEach(el => { el.textContent = emoji.value.trim(); });
+   $$('[data-pv-emoji]', card).forEach(el => { el.textContent = emoji ? emoji.value.trim() : ''; });
    $$('[data-pv-tagline]', card).forEach(el => { el.textContent = tagline.value.trim(); });
    $$('[data-pv-name]', card).forEach(el => { el.textContent = name.value.trim() || 'Nome da categoria'; });
    const title = $('[data-pv-title]', card); if (title) title.textContent = 'Ofertas de ' + (name.value.trim() || '…');
