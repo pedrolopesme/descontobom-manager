@@ -65,14 +65,18 @@ ainda não tem oferta publicada no site, a aba avisa. Os arquivos são validados
 `/midia/lojas/<arquivo>`. A página `/lojas` ganhou a aba **Categorias de loja** (`/lojas/categorias`): são os filtros do topo de
 `descontobom.com/lojas`; o slug fica fixo depois de criado e remover uma categoria deixa as lojas dela sem categoria.
 
-Antes de publicar o código, aplique a migração no catálogo:
-
-```sh
-npx wrangler d1 execute descontobom-catalogo-mongo-2025 --remote --file=migrations/0003_store_identity.sql
-```
-
-Ela cria `store_categories` (Marketplaces, Moda e Esporte, Eletrônicos, Beleza), adiciona `category_id`, `featured_rank`, `tagline`,
+A migração `0003_store_identity.sql` (aplicada pelo deploy) cria `store_categories` (Marketplaces, Moda e Esporte, Eletrônicos, Beleza), adiciona `category_id`, `featured_rank`, `tagline`,
 `about` e `banner_url` em `stores`, classifica as 15 lojas atuais e destaca Amazon, Mercado Livre e Shopee.
+
+## Tags
+
+Em **Tags** (`/tags`) ficam todas as tags do catálogo com o total de produtos, a busca e o filtro por tema. Como as tags são muitas
+e pulverizadas, só as marcadas como **principais** aparecem em `descontobom.com/tags` (em "Tags em alta", por tema e de A a Z); as
+demais continuam com página própria e saem na busca de tags do site. Na edição de cada tag: principal, tema, posição em "Tags em
+alta" (1 a 6), nome de exibição (ex.: "50% OFF"), cor, emoji, subtítulo (até 120), texto "Sobre a tag" (até 1.500) e até 6 tags
+relacionadas. A aba **Temas** (`/tags/temas`) cria os grupos de "Explore por tema". A migração `0004_tag_identity.sql` é aplicada pelo
+deploy (passo "Apply catalog migrations"): ela cria os 7 temas, marca 51 tags principais entre as com mais produtos e preenche os textos
+das 6 em alta. **Não rode migrações deste diretório à mão com `d1 execute`**: elas não ficam registradas e o deploy seguinte falha.
 
 ## Canais e agendamento de envios
 

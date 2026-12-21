@@ -17,6 +17,7 @@ import { uiScript } from './ui';
 import { uploadImage } from './upload';
 import { publications } from './publications';
 import { categories } from './categories';
+import { tags } from './tags';
 import { storeCategoriesPage, storesTabs, TABS_CSS } from './storefront';
 import { publicationsDashboard, todayChannelSchedules } from './dashboard';
 import { channels, channelsScript } from './channels';
@@ -80,6 +81,7 @@ const worker = { async fetch(request: Request, env: Env): Promise<Response> {
   if (url.pathname === '/imagem/upload') return await uploadImage(request,env);
   if (url.pathname === '/categorias' || url.pathname.startsWith('/categorias/')) return await categories(request,env,headers);
   if (url.pathname === '/lojas/categorias' || url.pathname.startsWith('/lojas/categorias/')) return await storeCategoriesPage(request,env,headers);
+  if (url.pathname === '/tags' || url.pathname.startsWith('/tags/')) return await tags(request,env,headers);
   if (url.pathname === '/publicacoes' || url.pathname.startsWith('/publicacoes/')) return await publications(request,env,headers);
   if (url.pathname === '/lojas/toggle-all' && request.method === 'POST') {
    if (request.headers.get('Origin') !== url.origin) return new Response('Origem inválida',{status:403});
