@@ -66,7 +66,7 @@ const worker = { async fetch(request: Request, env: Env): Promise<Response> {
   if (url.pathname === '/analytics/busca') return await searchConsole(request,env,headers);
   if (url.pathname === '/analytics' || url.pathname === '/analytics/config') return await analytics(request,env,headers);
   if (url.pathname === '/envios') return await manualQueuePage(request,env,headers);
-  if (url.pathname === '/cupons') return await couponsPage(request,env,headers);
+  if (url.pathname === '/publicacoes/cupons' || url.pathname === '/cupons') return await couponsPage(request,env,headers);
   if (url.pathname === '/fontes/telegram') return telegramSourcePage(request,env,headers);
   if (url.pathname === '/spiders/agenda') return await spiderSchedulePage(request,env,headers);
   if (url.pathname === '/spiders/detalhes' || url.pathname === '/spiders/nome' || url.pathname === '/spiders' || url.pathname === '/spiders/toggle' || url.pathname === '/spiders/key' || url.pathname === '/spiders/delete' || url.pathname === '/spiders/control') return await spiders(request,env,headers);

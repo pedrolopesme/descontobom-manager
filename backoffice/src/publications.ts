@@ -1,4 +1,4 @@
-import { adminify } from './admin';
+import { adminify, publicationTabs } from './admin';
 import { reclassify, optimizeDescription } from './classify';
 
 interface Env { CATALOG_DB: D1Database; DB: D1Database; SETTINGS_ENCRYPTION_KEY?: string }
@@ -163,6 +163,7 @@ async function listPage(url: URL, db: D1Database, headers: Record<string, string
   const page = Math.floor(f.offset / PER_PAGE) + 1;
 
   const body = `<div class="page-heading"><div><div class="page-kicker">Catálogo</div><h1>Publicações</h1><p>Encontre, revise e ajuste as ofertas publicadas no site.</p></div><div class="page-actions" style="display:flex;gap:8px;align-items:center"><a class="button" href="${esc(here)}" title="Recarregar a lista com os filtros atuais">↻ Atualizar</a><a class="button soft" href="/publicacoes/configuracoes">⚙ Configurações</a></div></div>
+${publicationTabs('descontos')}
 ${flash}
 <section class="pub-stats" aria-label="Resumo"><div class="pub-stat"><small>No site agora</small><strong>${(stats?.total || 0).toLocaleString('pt-BR')}</strong></div><div class="pub-stat"><small>Publicadas nas últimas 24 h</small><strong>${(stats?.recent || 0).toLocaleString('pt-BR')}</strong></div><div class="pub-stat"><small>Última publicação</small><strong title="${esc(last.abs)}">${esc(last.rel)}</strong></div></section>
 <form class="pub-filters" method="get" action="/publicacoes" role="search">
