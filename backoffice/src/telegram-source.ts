@@ -1,6 +1,6 @@
 import { adminify } from './admin';
 import { encrypt, decrypt } from './crypto';
-interface Env { DB: D1Database; CATALOG_DB: D1Database; SETTINGS_ENCRYPTION_KEY?: string }
+interface Env { DB: D1Database; CATALOG_DB: D1Database; SETTINGS_ENCRYPTION_KEY?: string; CATEGORY_MEDIA?: R2Bucket }
 const esc = (x: unknown) => String(x ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const response = (x: object, status = 200) => Response.json(x, {status, headers:{'Cache-Control':'no-store'}});
 const digest = async (s:string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),b=>b.toString(16).padStart(2,'0')).join('');
@@ -54,15 +54,39 @@ export async function telegramQueue(req:Request,env:Env):Promise<Response> {
  const now=new Date().toISOString();
  if(data.action==='claim') {
   const token=crypto.randomUUID(),until=new Date(Date.now()+2*60*60*1000).toISOString();
-  const row=await env.DB.prepare(`UPDATE telegram_source_queue SET status='leased',lease_token=?,lease_spider=?,lease_until=?,attempts=attempts+1 WHERE id=(SELECT id FROM telegram_source_queue WHERE (status='pending' OR (status='leased' AND lease_until<?)) AND (chat_id='__manager__' OR (?=1 AND (chat_id LIKE '__coupon_list__:%' OR chat_id LIKE '__coupon_product__:%')) OR (chat_id NOT LIKE '__coupon_%' AND EXISTS(SELECT 1 FROM telegram_source WHERE id=1 AND enabled=1))) ORDER BY id LIMIT 1) RETURNING id,url,lease_token,chat_id`).bind(token,spider.id,until,now,data.coupon_lists===true?1:0).first();
+  const row=await env.DB.prepare(`UPDATE telegram_source_queue SET status='leased',lease_token=?,lease_spider=?,lease_until=?,attempts=attempts+1 WHERE id=(SELECT id FROM telegram_source_queue WHERE (status='pending' OR (status='leased' AND lease_until<?)) AND (chat_id='__manager__' OR (?=1 AND chat_id='__coupon_input__') OR (?=1 AND (chat_id LIKE '__coupon_list__:%' OR chat_id LIKE '__coupon_product__:%')) OR (chat_id NOT LIKE '__coupon_%' AND EXISTS(SELECT 1 FROM telegram_source WHERE id=1 AND enabled=1))) ORDER BY id LIMIT 1) RETURNING id,url,lease_token,chat_id`).bind(token,spider.id,until,now,data.coupon_input===true?1:0,data.coupon_lists===true?1:0).first();
   return response({item:row||null});
+ }
+ if((data.action==='coupon_input_get' || data.action==='coupon_input_submit') && Number.isSafeInteger(data.id) && idPattern.test(data.lease_token||'')) {
+  const lease=await env.DB.prepare("SELECT url,message_id FROM telegram_source_queue WHERE id=? AND chat_id='__coupon_input__' AND status='leased' AND lease_token=? AND lease_spider=? AND lease_until>?").bind(data.id,data.lease_token,spider.id,now).first<{url:string;message_id:number}>();
+  if(!lease)return response({error:'Reserva inválida'},409);
+  const key=/^https:\/\/manager\.descontobom\.com\/coupon-input\/([0-9a-f-]+)$/.exec(lease.url)?.[1];
+  if(!key || !env.CATEGORY_MEDIA)return response({error:'Conteúdo indisponível'},503);
+  if(data.action==='coupon_input_get') { const obj=await env.CATEGORY_MEDIA.get(`coupon-input/${key}`); return obj ? new Response(obj.body,{headers:{'Content-Type':'application/json','Cache-Control':'no-store'}}) : response({error:'Conteúdo não encontrado'},404); }
+  const c=data.coupon||{}, text=(x:unknown,n:number)=>typeof x==='string'?x.trim().slice(0,n):'', code=text(c.code,100).toUpperCase(), address=text(c.url,2048);
+  let url:URL;try{url=new URL(address)}catch{return response({error:'Link do cupom não identificado'},400)}
+  if(!/^[A-Z0-9_-]{2,100}$/.test(code) || url.protocol!=='https:' || url.username || url.password || !['bit.ly','meli.la','lista.mercadolivre.com.br','www.mercadolivre.com.br'].includes(url.hostname))return response({error:'Código ou link inválido'},400);
+  const source=await env.CATEGORY_MEDIA.get(`coupon-input/${key}`); if(!source)return response({error:'Conteúdo não encontrado'},404);
+  const original=await source.json() as {text?:string}; const raw=original.text||'';
+  if(!raw.toUpperCase().includes(code) || !extractLinks({text:raw}).includes(address))return response({error:'Código ou link não encontrado na mensagem original'},400);
+  const expiration=text(c.expiration,500), expires=/^\d{4}-\d{2}-\d{2}$/.test(expiration)&&!Number.isNaN(Date.parse(expiration+'T23:59:59Z'))?expiration:null;
+  const coupon=await env.CATALOG_DB.prepare(`INSERT INTO coupons(store_domain,code,title,discount,minimum_purchase,maximum_discount,expiration_description,expires_at,usage_conditions,source,source_url,first_seen_at,last_seen_at,eligibility_type) VALUES('mercadolivre.com',?,?,?,?,?,?,?,?,'manual',?,?,?,'specific') ON CONFLICT(store_domain,code) DO UPDATE SET title=excluded.title,discount=excluded.discount,minimum_purchase=excluded.minimum_purchase,maximum_discount=excluded.maximum_discount,expiration_description=excluded.expiration_description,expires_at=excluded.expires_at,usage_conditions=excluded.usage_conditions,source_url=excluded.source_url,last_seen_at=excluded.last_seen_at,eligibility_type='specific',status='active' WHERE coupons.status='disabled' RETURNING id,status`).bind(code,text(c.title,500),text(c.discount,500),text(c.minimum,500),text(c.maximum,500),expiration,expires,text(c.conditions,5000),address,now,now).first<{id:number;status:string}>();
+  if(!coupon) {
+   const done=await env.DB.prepare("UPDATE telegram_source_queue SET status='done',error='Cupom já ativo ou em revisão; envio ignorado',completed_at=?,lease_token=NULL,lease_spider=NULL,lease_until=NULL WHERE id=? AND lease_token=? AND lease_spider=?").bind(now,data.id,data.lease_token,spider.id).run();
+   if(!done.meta.changes)return response({error:'Reserva expirada'},409);
+   await env.CATEGORY_MEDIA.delete(`coupon-input/${key}`).catch(()=>{});
+   return response({ok:true,ignored:true});
+  }
+  try {await env.DB.batch([env.DB.prepare("INSERT INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES(?,?,?,?,'pending')").bind(`__coupon_list__:${coupon.id}`,lease.message_id,address,now),env.DB.prepare("UPDATE telegram_source_queue SET status='done',completed_at=?,lease_token=NULL,lease_spider=NULL,lease_until=NULL WHERE id=? AND lease_token=? AND lease_spider=?").bind(now,data.id,data.lease_token,spider.id)]);}catch{if(coupon.status==='active')await env.CATALOG_DB.prepare("UPDATE coupons SET status='disabled' WHERE id=? AND status='active'").bind(coupon.id).run();return response({error:'Não foi possível enfileirar a lista; confira se já foi enviada'},409)}
+  await env.CATEGORY_MEDIA.delete(`coupon-input/${key}`).catch(()=>{});
+  return response({ok:true,coupon_id:coupon.id});
  }
  if(data.action==='coupon_discovered' && Number.isSafeInteger(data.id) && idPattern.test(data.lease_token||'') && Array.isArray(data.urls) && data.urls.length>0 && data.urls.length<=10) {
   const lease=await env.DB.prepare("SELECT chat_id,message_id FROM telegram_source_queue WHERE id=? AND status='leased' AND lease_token=? AND lease_spider=?").bind(data.id,data.lease_token,spider.id).first<{chat_id:string;message_id:number}>();
   const match=/^__coupon_list__:(\d+)$/.exec(lease?.chat_id||''); if(!match)return response({error:'Reserva inválida'},409);
   const urls=[...new Set(data.urls)] as unknown[];
   if(urls.some(x=>{if(typeof x!=='string'||x.length>2048)return true;try{const u=new URL(x);return u.protocol!=='https:'||!(u.hostname==='mercadolivre.com.br'||u.hostname.endsWith('.mercadolivre.com.br'))||!/MLBU?[-_]?\d+/i.test(x)}catch{return true}})) return response({error:'Produto inválido'},400);
-  const inserts=urls.map(url=>env.DB.prepare("INSERT INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES(?,?,?,?,'pending')").bind(`__coupon_product__:${match[1]}`,lease!.message_id,url,now));
+  const inserts=urls.map(url=>env.DB.prepare("INSERT OR IGNORE INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES(?,?,?,?,'pending')").bind(`__coupon_product__:${match[1]}`,lease!.message_id,url,now));
   const complete=env.DB.prepare("UPDATE telegram_source_queue SET status='done',completed_at=?,lease_token=NULL,lease_spider=NULL,lease_until=NULL WHERE id=? AND lease_token=? AND lease_spider=?").bind(now,data.id,data.lease_token,spider.id);
   try { const results=await env.DB.batch([...inserts,complete]); if(!results.at(-1)?.meta.changes)return response({error:'Reserva expirada'},409); } catch { return response({error:'Um produto já está na fila; confira antes de tentar novamente'},409); }
   return response({ok:true,queued:urls.length});

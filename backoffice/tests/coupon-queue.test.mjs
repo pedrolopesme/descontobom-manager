@@ -26,3 +26,30 @@ test('rejeita produtos de outros domínios sem escrever na fila',async()=>{
   const e=env();const r=await telegramQueue(request({action:'coupon_discovered',id:7,lease_token:token,urls:['https://evil.example/MLB123']}),e);
   assert.equal(r.status,400);assert.equal(e.batches.length,0);
 });
+
+test('rejeita código ou link inventado pela IA antes de salvar o cupom',async()=>{
+  const e=env();let catalogWrites=0;
+  e.DB.prepare=query=>({query,args:[],bind(...args){this.args=args;return this},async first(){if(query.includes('FROM spiders'))return{id:'spider'};if(query.includes('SELECT url,message_id'))return{url:'https://manager.descontobom.com/coupon-input/12345678-1234-4123-8123-123456789abc',message_id:1};return null}});
+  e.CATEGORY_MEDIA={async get(){return {async json(){return {text:'OFERTAMELI25 25% OFF https://bit.ly/49RWMrI'}}}}};
+  e.CATALOG_DB={prepare(){catalogWrites++;throw new Error('não deve gravar')}};
+  const r=await telegramQueue(request({action:'coupon_input_submit',id:7,lease_token:token,coupon:{code:'OFERTAMELI25',url:'https://bit.ly/invalid'}}),e);
+  assert.equal(r.status,400);assert.equal(catalogWrites,0);
+});
+
+test('ignora cupom ativo ou em revisão sem alterar dados ou enfileirar lista',async()=>{
+ const e=env();let deleted=false;const sql=[];
+ e.DB.prepare=query=>({query,args:[],bind(...args){this.args=args;return this},async first(){if(query.includes('FROM spiders'))return{id:'spider'};if(query.includes('SELECT url,message_id'))return{url:'https://manager.descontobom.com/coupon-input/12345678-1234-4123-8123-123456789abc',message_id:1};return null},async run(){sql.push(query);return{meta:{changes:1}}}});
+ e.CATEGORY_MEDIA={async get(){return{async json(){return{text:'OFERTAMELI25 25% OFF https://bit.ly/49RWMrI'}}}},async delete(){deleted=true}};
+ e.CATALOG_DB={prepare(query){assert.match(query,/WHERE coupons.status='disabled'/);return{bind(){return this},async first(){return null}}}};
+ const r=await telegramQueue(request({action:'coupon_input_submit',id:7,lease_token:token,coupon:{code:'OFERTAMELI25',url:'https://bit.ly/49RWMrI'}}),e);
+ assert.equal(r.status,200);assert.equal((await r.json()).ignored,true);assert.equal(deleted,true);assert.equal(e.batches.length,0);assert.match(sql[0],/status='done'/);
+});
+
+test('reativa cupom desativado e enfileira a lista',async()=>{
+ const e=env();
+ e.DB.prepare=query=>({query,args:[],bind(...args){this.args=args;return this},async first(){if(query.includes('FROM spiders'))return{id:'spider'};if(query.includes('SELECT url,message_id'))return{url:'https://manager.descontobom.com/coupon-input/12345678-1234-4123-8123-123456789abc',message_id:1};return null}});
+ e.CATEGORY_MEDIA={async get(){return{async json(){return{text:'OFERTAMELI25 25% OFF https://bit.ly/49RWMrI'}}}},async delete(){}};
+ e.CATALOG_DB={prepare(query){assert.match(query,/status='active' WHERE coupons.status='disabled'/);return{bind(){return this},async first(){return{id:42,status:'active'}}}}};
+ const r=await telegramQueue(request({action:'coupon_input_submit',id:7,lease_token:token,coupon:{code:'OFERTAMELI25',url:'https://bit.ly/49RWMrI'}}),e);
+ assert.equal(r.status,200);assert.equal(e.batches.length,1);assert.equal(e.batches[0][0].args[0],'__coupon_list__:42');
+});

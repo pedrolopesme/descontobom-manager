@@ -1,7 +1,7 @@
 import { adminify, publicationTabs } from './admin';
 import { renderCouponDetail } from './coupon-detail';
 import { couponList } from './coupon-list';
-interface Env { DB: D1Database; CATALOG_DB: D1Database }
+interface Env { DB: D1Database; CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket }
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const json = (body: object, status = 200) => Response.json(body, {status,headers:{'Cache-Control':'no-store'}});
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -72,16 +72,26 @@ export async function couponsPage(request: Request, env: Env, headers: Record<st
   if (request.method === 'POST') {
     if (request.headers.get('Origin') !== new URL(request.url).origin) return new Response('Origem inválida',{status:403,headers});
     const form=await request.formData();
+    if (form.get('action') === 'submit-coupon-input') {
+      const text=str(form.get('message'),12000);
+      if(!text) return new Response('Envie uma mensagem.',{status:400,headers});
+      if(!env.CATEGORY_MEDIA) return new Response('Armazenamento indisponível.',{status:503,headers});
+      const key=crypto.randomUUID(), payload={text};
+      await env.CATEGORY_MEDIA.put(`coupon-input/${key}`,JSON.stringify(payload));
+      try { await env.DB.prepare("INSERT INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES(?,?,?,?,'pending')").bind('__coupon_input__',Date.now()*1000+crypto.getRandomValues(new Uint32Array(1))[0]%1000,`https://manager.descontobom.com/coupon-input/${key}`,new Date().toISOString()).run(); }
+      catch(e) { await env.CATEGORY_MEDIA.delete(`coupon-input/${key}`); throw e; }
+      return new Response(null,{status:303,headers:{Location:'/publicacoes/cupons?enviado=1','Cache-Control':'no-store'}});
+    }
     if (form.get('action') === 'create-list') {
       const code=str(form.get('code'),100).toUpperCase(), title=str(form.get('title'),500), discount=str(form.get('discount'),500), minimum=str(form.get('minimum_purchase'),500), maximum=str(form.get('maximum_discount'),500), expiration=str(form.get('expiration_description'),500), conditions=str(form.get('usage_conditions'),5000), address=str(form.get('url'),2048);
       let url:URL; try { url=new URL(address); } catch { return new Response('URL inválida',{status:400,headers}); }
       if(!/^[A-Z0-9_-]{2,100}$/.test(code) || url.protocol!=='https:' || url.username || url.password || !['bit.ly','meli.la','lista.mercadolivre.com.br','www.mercadolivre.com.br'].includes(url.hostname)) return new Response('Cupom ou endereço inválido',{status:400,headers});
       const now=new Date().toISOString(); const expires=/^\d{4}-\d{2}-\d{2}$/.test(expiration) && !Number.isNaN(Date.parse(expiration+'T23:59:59Z')) ? expiration : null;
-      const coupon=await env.CATALOG_DB.prepare(`INSERT INTO coupons(store_domain,code,title,discount,minimum_purchase,maximum_discount,expiration_description,expires_at,usage_conditions,source,source_url,first_seen_at,last_seen_at,eligibility_type) VALUES('mercadolivre.com',?,?,?,?,?,?,?,?,'manual',?,?,?,'specific') ON CONFLICT(store_domain,code) DO UPDATE SET title=excluded.title,discount=excluded.discount,minimum_purchase=excluded.minimum_purchase,maximum_discount=excluded.maximum_discount,expiration_description=excluded.expiration_description,expires_at=excluded.expires_at,usage_conditions=excluded.usage_conditions,source_url=excluded.source_url,last_seen_at=excluded.last_seen_at,eligibility_type='specific' RETURNING id`).bind(code,title,discount,minimum,maximum,expiration,expires,conditions,address,now,now).first<{id:number}>();
-      if(!coupon)return new Response('Não foi possível salvar o cupom',{status:500,headers});
+      const coupon=await env.CATALOG_DB.prepare(`INSERT INTO coupons(store_domain,code,title,discount,minimum_purchase,maximum_discount,expiration_description,expires_at,usage_conditions,source,source_url,first_seen_at,last_seen_at,eligibility_type) VALUES('mercadolivre.com',?,?,?,?,?,?,?,?,'manual',?,?,?,'specific') ON CONFLICT(store_domain,code) DO UPDATE SET title=excluded.title,discount=excluded.discount,minimum_purchase=excluded.minimum_purchase,maximum_discount=excluded.maximum_discount,expiration_description=excluded.expiration_description,expires_at=excluded.expires_at,usage_conditions=excluded.usage_conditions,source_url=excluded.source_url,last_seen_at=excluded.last_seen_at,eligibility_type='specific',status='active' WHERE coupons.status='disabled' RETURNING id,status`).bind(code,title,discount,minimum,maximum,expiration,expires,conditions,address,now,now).first<{id:number;status:string}>();
+      if(!coupon) { const existing=await env.CATALOG_DB.prepare("SELECT id FROM coupons WHERE store_domain='mercadolivre.com' AND code=?").bind(code).first<{id:number}>(); return new Response(null,{status:303,headers:{Location:existing?`/publicacoes/cupons/${existing.id}`:'/publicacoes/cupons','Cache-Control':'no-store'}}); }
       const messageId=Date.now()*1000+crypto.getRandomValues(new Uint32Array(1))[0]%1000;
       const queued=await env.DB.prepare("INSERT OR IGNORE INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES(?,?,?,?,'pending')").bind(`__coupon_list__:${coupon.id}`,messageId,address,now).run();
-      if(!queued.meta.changes)return new Response('Cupom salvo, mas este endereço já está na fila.',{status:409,headers});
+      if(!queued.meta.changes){if(coupon.status==='active')await env.CATALOG_DB.prepare("UPDATE coupons SET status='disabled' WHERE id=? AND status='active'").bind(coupon.id).run();return new Response('Este endereço já está na fila.',{status:409,headers});}
       return new Response(null,{status:303,headers:{Location:`/publicacoes/cupons/${coupon.id}`,'Cache-Control':'no-store'}});
     }
     const id=Number(form.get('id')); const status=String(form.get('status')||'');
@@ -93,6 +103,7 @@ export async function couponsPage(request: Request, env: Env, headers: Record<st
   const rows=await env.CATALOG_DB.prepare('SELECT id,code,store_domain,title,description,discount,minimum_purchase,maximum_discount,expiration_description,usage_conditions,status,last_seen_at,copy_count FROM coupons ORDER BY last_seen_at DESC,id DESC LIMIT 200').all<Record<string,string>>();
   const params=new URL(request.url).searchParams;
   const query=(params.get('q') || '').trim().slice(0,200), status=params.get('situacao') || '';
+  const inputJobs=await env.DB.prepare("SELECT id,status,error,created_at FROM telegram_source_queue WHERE chat_id='__coupon_input__' ORDER BY id DESC LIMIT 10").all<Record<string,string>>();
   const list=couponList(rows.results,query,['pending','active','disabled'].includes(status) ? status : '');
-  return new Response(adminify(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cupons | Manager</title><style>${list.css}</style></head><body><header></header><main>${list.html.replace('__TABS__',publicationTabs('cupons'))}</main></body></html>`,'publications'),{headers});
+  return new Response(adminify(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cupons | Manager</title><style>${list.css}</style></head><body><header></header><main>${list.html.replace('__TABS__',publicationTabs('cupons')).replace('__INPUT_JOBS__',inputJobs.results.map(j=>`<p>Envio #${esc(j.id)} · ${esc(({pending:'Aguardando Spider',leased:'Em processamento',done:'Interpretado',failed:'Falhou'} as Record<string,string>)[j.status]||j.status)}${j.error?' · '+esc(j.error):''}</p>`).join(''))}</main></body></html>`,'publications'),{headers});
 }

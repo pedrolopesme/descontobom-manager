@@ -119,6 +119,26 @@ class PipelineService : Service() {
                     val message = authorization.exceptionOrNull()?.message ?: "Não foi possível autorizar a Spider."
                     PipelineState.log("Spider: $message")
                     PipelineState.state.update { it.copy(running = false, stage = message) }
+                } else if (intent.getStringExtra("queue_chat_id") == "__coupon_input__") {
+                    val item = TelegramQueue.Item(intent.getLongExtra("telegram_id",0), intent.getStringExtra(EXTRA_URL).orEmpty(), intent.getStringExtra("telegram_token").orEmpty(), "__coupon_input__")
+                    PipelineState.state.update { it.copy(running = true, stage = "Interpretando cupom") }
+                    try {
+                        val message = TelegramQueue.input(applicationContext,item)
+                        val settings = AppSettings.load(applicationContext)
+                        val prompt = """Extraia de UMA mensagem de cupom do Mercado Livre um objeto JSON com campos code, url, title, discount, minimum, maximum, expiration, conditions. Use apenas valores presentes no texto, sem inventar. O campo url deve ser um link HTTPS literal da mensagem (sem alterar ou expandir). code deve ser o código literal do cupom. Se houver vários cupons ou links sem associação inequívoca, devolva code e url vazios. Campos desconhecidos devem ser strings vazias. Não inclua publicidade de afiliado em title ou conditions. Mensagem:
+$message"""
+                        val result = Llm.complete(applicationContext,settings.visionModel,prompt,true,1000,"interpretação de cupom")
+                        val raw = result.text ?: error(result.error ?: "A IA não retornou dados")
+                        val start=raw.indexOf('{'); val end=raw.lastIndexOf('}')
+                        if(start<0 || end<=start) error("A IA não retornou JSON válido")
+                        val parsed=org.json.JSONObject(raw.substring(start,end+1))
+                        val queued = TelegramQueue.submitInput(applicationContext,item,parsed)
+                        PipelineState.log(if (queued) "Cupom interpretado; lista encaminhada para coleta" else "Cupom já ativo ou em revisão; envio ignorado")
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                      catch (e: Exception) {
+                        PipelineState.log("Cupom: falha ao interpretar: ${e.message}")
+                        runCatching { TelegramQueue.finish(applicationContext,item,false,e.message ?: "Falha ao interpretar cupom",null) }
+                    } finally { PipelineState.state.update { it.copy(running = false, stage = "Parado") } }
                 } else if (intent.getStringExtra("queue_chat_id")?.startsWith("__coupon_list__:") == true) {
                     val item = TelegramQueue.Item(intent.getLongExtra("telegram_id",0), intent.getStringExtra(EXTRA_URL).orEmpty(), intent.getStringExtra("telegram_token").orEmpty(), intent.getStringExtra("queue_chat_id").orEmpty())
                     PipelineState.state.update { it.copy(running = true, stage = "Lendo lista do cupom") }
