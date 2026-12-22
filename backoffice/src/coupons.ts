@@ -1,6 +1,7 @@
 import { adminify, publicationTabs } from './admin';
 import { renderCouponDetail } from './coupon-detail';
 import { couponList } from './coupon-list';
+import { splitCouponMessages } from './coupon-message';
 interface Env { DB: D1Database; CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket }
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const validRedirect=(value:string)=>{try{const u=new URL(value);return u.protocol==='https:'&&!u.username&&!u.password}catch{return false}};
@@ -75,13 +76,16 @@ export async function couponsPage(request: Request, env: Env, headers: Record<st
     if (request.headers.get('Origin') !== new URL(request.url).origin) return new Response('Origem inválida',{status:403,headers});
     const form=await request.formData();
     if (form.get('action') === 'submit-coupon-input') {
-      const text=str(form.get('message'),12000);
+      const message=form.get('message'); if(typeof message==='string' && message.length>12000) return new Response('Mensagem muito longa; envie até 12.000 caracteres por vez.',{status:400,headers});
+      const text=str(message,12000);
       if(!text) return new Response('Envie uma mensagem.',{status:400,headers});
       if(!env.CATEGORY_MEDIA) return new Response('Armazenamento indisponível.',{status:503,headers});
-      const key=crypto.randomUUID(), payload={text};
-      await env.CATEGORY_MEDIA.put(`coupon-input/${key}`,JSON.stringify(payload));
-      try { await env.DB.prepare("INSERT INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES(?,?,?,?,'pending')").bind('__coupon_input__',Date.now()*1000+crypto.getRandomValues(new Uint32Array(1))[0]%1000,`https://manager.descontobom.com/coupon-input/${key}`,new Date().toISOString()).run(); }
-      catch(e) { await env.CATEGORY_MEDIA.delete(`coupon-input/${key}`); throw e; }
+      let messages:string[]; try { messages=splitCouponMessages(text); } catch(e) {return new Response(e instanceof Error ? e.message : 'Mensagem inválida',{status:400,headers});}
+      const keys=messages.map(()=>crypto.randomUUID()),now=new Date().toISOString(),uploaded:string[]=[];
+      try {
+        for(let i=0;i<messages.length;i++){await env.CATEGORY_MEDIA.put(`coupon-input/${keys[i]}`,JSON.stringify({text:messages[i]}));uploaded.push(keys[i]);}
+        await env.DB.batch(keys.map((key,i)=>env.DB.prepare("INSERT INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES(?,?,?,?,'pending')").bind('__coupon_input__',Date.now()*1000+(crypto.getRandomValues(new Uint32Array(1))[0]%1000),`https://manager.descontobom.com/coupon-input/${key}`,now)));
+      } catch(e) {await Promise.allSettled(uploaded.map(key=>env.CATEGORY_MEDIA!.delete(`coupon-input/${key}`)));throw e;}
       return new Response(null,{status:303,headers:{Location:'/publicacoes/cupons?enviado=1','Cache-Control':'no-store'}});
     }
     if (form.get('action') === 'create-list') {
