@@ -83,7 +83,7 @@ class PipelineService : Service() {
                             val item = TelegramQueue.claim(applicationContext)
                             if (item != null) {
                                 PipelineState.log("Telegram: processando link da fila: ${item.url.take(150)}")
-                                startPipeline(Intent(applicationContext, PipelineService::class.java).putExtra(EXTRA_URL,item.url).putExtra("telegram_id",item.id).putExtra("telegram_token",item.token))
+                                startPipeline(Intent(applicationContext, PipelineService::class.java).putExtra(EXTRA_URL,item.url).putExtra("telegram_id",item.id).putExtra("telegram_token",item.token).putExtra("queue_chat_id",item.chatId))
                             }
                         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                           catch (e: Exception) { PipelineState.log("Telegram: fila indisponível: ${e.message}") }
@@ -119,12 +119,25 @@ class PipelineService : Service() {
                     val message = authorization.exceptionOrNull()?.message ?: "Não foi possível autorizar a Spider."
                     PipelineState.log("Spider: $message")
                     PipelineState.state.update { it.copy(running = false, stage = message) }
+                } else if (intent.getStringExtra("queue_chat_id")?.startsWith("__coupon_list__:") == true) {
+                    val item = TelegramQueue.Item(intent.getLongExtra("telegram_id",0), intent.getStringExtra(EXTRA_URL).orEmpty(), intent.getStringExtra("telegram_token").orEmpty(), intent.getStringExtra("queue_chat_id").orEmpty())
+                    PipelineState.state.update { it.copy(running = true, stage = "Lendo lista do cupom") }
+                    try {
+                        val urls = com.descontobom.manager.crawlers.MercadoLivreCouponListing.collect(applicationContext,item.url,10)
+                        TelegramQueue.discovered(applicationContext,item,urls)
+                        PipelineState.log("Cupom: ${urls.size} produtos enviados para publicação")
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                      catch (e: Exception) {
+                        PipelineState.log("Cupom: falha ao ler lista: ${e.message}")
+                        runCatching { TelegramQueue.finish(applicationContext,item,false,e.message ?: "Falha na lista",null) }
+                    } finally { PipelineState.state.update { it.copy(running = false, stage = "Parado") } }
                 } else coroutineScope {
                     val pipeline = launch {
                         Pipeline(applicationContext).run(
                             singleUrl = intent.getStringExtra(EXTRA_URL)?.takeIf { it.isNotBlank() },
                             limit = intent.getIntExtra(EXTRA_LIMIT, 0).takeIf { it > 0 },
                             selectedSources = intent.getStringArrayListExtra("schedule_sources")?.toSet(),
+                            couponProduct = intent.getStringExtra("queue_chat_id")?.startsWith("__coupon_product__:") == true,
                         )
                     }
                     val sync = launch {

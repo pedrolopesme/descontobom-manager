@@ -10,7 +10,7 @@ import org.json.JSONObject
 
 /** Fila persistente no Manager; cada item tem uma reserva exclusiva por Spider. */
 object TelegramQueue {
-    data class Item(val id: Long, val url: String, val token: String)
+    data class Item(val id: Long, val url: String, val token: String, val chatId: String = "")
     private const val ENDPOINT = "https://manager.descontobom.com/api/spider/telegram-queue"
     private suspend fun post(ctx: Context, body: JSONObject): JSONObject = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(ENDPOINT).header("x-api-key", SpiderClient.key(ctx))
@@ -21,8 +21,13 @@ object TelegramQueue {
         }
     }
     suspend fun claim(ctx: Context): Item? {
-        val item = post(ctx, JSONObject().put("action", "claim")).optJSONObject("item") ?: return null
-        return Item(item.getLong("id"), item.getString("url"), item.getString("lease_token"))
+        // Listas e produtos do cupom exigem o navegador controlado pela acessibilidade.
+        // Sem o serviço, deixa os itens na fila até que o Android o reconecte.
+        val item = post(ctx, JSONObject().put("action", "claim").put("coupon_lists", ChromeControlService.instance != null)).optJSONObject("item") ?: return null
+        return Item(item.getLong("id"), item.getString("url"), item.getString("lease_token"), item.optString("chat_id"))
+    }
+    suspend fun discovered(ctx: Context, item: Item, urls: List<String>) {
+        post(ctx, JSONObject().put("action", "coupon_discovered").put("id",item.id).put("lease_token",item.token).put("urls",org.json.JSONArray(urls)))
     }
     suspend fun finish(ctx: Context, item: Item, success: Boolean, error: String, siteUrl: String?) {
         post(ctx, JSONObject().put("action", "finish").put("id",item.id).put("lease_token",item.token)

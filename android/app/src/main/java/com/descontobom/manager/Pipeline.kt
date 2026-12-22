@@ -137,7 +137,7 @@ class Pipeline(private val ctx: Context) {
      * @param singleUrl se informado, publica só essa oferta (pula os crawlers e a deduplicação).
      * @param limit se informado, para assim que tiver essa quantidade de produtos prontos.
      */
-    suspend fun run(singleUrl: String? = null, limit: Int? = null, selectedSources: Set<String>? = null) {
+    suspend fun run(singleUrl: String? = null, limit: Int? = null, selectedSources: Set<String>? = null, couponProduct: Boolean = false) {
         PipelineState.state.value = RunState(running = true, stage = "Iniciando")
         val app = AppSettings.load(ctx)
         PipelineState.log("Início: modo=${if (singleUrl != null) "link" else if (limit != null) "1 oferta" else "tudo"}, site=${app.siteUrl}, chave do site=${if (app.siteApiKey.isBlank()) "NÃO definida" else "definida"}, API de config=${if (app.configApiUrl.isBlank()) "não" else app.configApiUrl}")
@@ -310,7 +310,9 @@ class Pipeline(private val ctx: Context) {
                                             StoreApiVision.merge(api, visual)
                                         }
                                     }
-                                } else if (useVision) VisionImport.fetch(ctx, promo) else ProductExtractor.extract(promo, cfg.settings))?.let { f ->
+                                } else if (useVision) VisionImport.fetch(ctx, promo) else ProductExtractor.extract(promo, cfg.settings))?.let { raw ->
+                                    // O selo de afiliado da lista é dado interno; as regras do cupom ficam no Manager.
+                                    val f = if (couponProduct) raw.copy(coupon = "", tags = raw.tags.filterNot { it.slug == "cupom" }) else raw
                                     if (priceLooksValid(f)) {
                                         // O Vision não passa pelo ProductExtractor: o link de afiliado da Magalu é aplicado aqui (idempotente).
                                         if (useVision && host.endsWith("magazineluiza.com.br")) f.copy(url = Affiliate.magalu(f.url, cfg.settings)) else f

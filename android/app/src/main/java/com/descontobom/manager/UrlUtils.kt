@@ -8,6 +8,14 @@ object UrlUtils {
 
     fun host(url: String): String = runCatching { URI(url).host.orEmpty().removePrefix("www.") }.getOrDefault("")
 
+    /** Listas de afiliados dependem da URL completa para identificar a seleção original. */
+    fun isMercadoLivreAffiliateListing(url: String): Boolean {
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        return (host == "lista.mercadolivre.com.br" || host == "www.mercadolivre.com.br") &&
+            uri.path.orEmpty().startsWith("/_Container_aff-list-", ignoreCase = true)
+    }
+
     /** Página de parceiro/afiliado do Mercado Livre (/social/...): nunca é a página de um produto. */
     fun isMercadoLivrePartnerPage(url: String): Boolean {
         val u = url.lowercase()
@@ -60,6 +68,10 @@ object UrlUtils {
             return if (asin != null) "https://www.amazon.com.br/dp/$asin" else null
         }
         if (host.endsWith("mercadolivre.com.br") || host.endsWith("mercadolivre.com")) {
+            if (isMercadoLivreAffiliateListing(url)) {
+                val query = uri.rawQuery?.let { "?$it" }.orEmpty()
+                return "${uri.scheme}://${uri.rawAuthority}${uri.rawPath.orEmpty()}$query"
+            }
             // Em /social/ a consulta identifica a oferta exibida. Não é só rastreamento:
             // remover ref e os demais parâmetros pode abrir a lista geral do parceiro.
             if (isMercadoLivrePartnerPage(url)) {
@@ -67,7 +79,14 @@ object UrlUtils {
                 return "${uri.scheme}://${uri.rawAuthority}${uri.rawPath.orEmpty()}$query"
             }
             // O anúncio vem no parâmetro (pdp_filters=item_id:MLB… ou wid=MLB…): mantém só ele.
-            val keep = uri.rawQuery?.split("&")?.filter { it.startsWith("pdp_filters=") || it.startsWith("wid=") }.orEmpty()
+            val keep = uri.rawQuery?.split("&")?.filter {
+                it.substringBefore('=').lowercase() in setOf("pdp_filters", "wid", "searchvariation", "variation", "variation_id", "attributes")
+            }.orEmpty().toMutableList()
+            // Em listagens do ML, o identificador do anúncio também pode aparecer só no fragmento.
+            val fragmentWid = Regex("(?:^|&)wid=(MLB[0-9]+)(?:&|$)", RegexOption.IGNORE_CASE).find(uri.rawFragment.orEmpty())?.groupValues?.get(1)
+            if (fragmentWid != null && keep.none { it.startsWith("wid=", true) || it.contains("item_id%3a", true) || it.contains("item_id:", true) }) {
+                keep.add("pdp_filters=item_id%3A$fragmentWid")
+            }
             val q = if (keep.isEmpty()) "" else "?" + keep.joinToString("&")
             return "${uri.scheme}://${uri.host}${uri.path.orEmpty()}$q"
         }
