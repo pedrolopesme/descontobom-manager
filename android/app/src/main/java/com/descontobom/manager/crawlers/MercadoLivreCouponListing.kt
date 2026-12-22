@@ -87,23 +87,16 @@ internal object MercadoLivreCouponListing {
         root.refresh()
         val result = mutableListOf<Card>()
         var visits = 0
-        var candidates = 0
-        var sponsored = 0
-        var titleNodes = 0
-        var matchingTitles = 0
-        var sample = ""
         fun walk(n: AccessibilityNodeInfo?, depth: Int) {
             if (n == null || depth > 60 || ++visits > 6000) return
             val aggregate = n.text?.toString().orEmpty()
             if (aggregate.contains("produtos vendidos", true)) {
-                candidates++
-                if (aggregate.contains("Patrocinado", true)) { sponsored++; return }
+                if (aggregate.contains("Patrocinado", true)) return
                 val box = Rect().also(n::getBoundsInScreen)
                 fun title(node: AccessibilityNodeInfo?, level: Int) {
                     if (node == null || level > 25 || ++visits > 6000) return
                     val label = node.contentDescription?.toString()?.trim().orEmpty()
                     val r = Rect().also(node::getBoundsInScreen)
-                    if (label.length >= 12) { titleNodes++; if (aggregate.contains(label)) { matchingTitles++; if (sample.isEmpty()) sample="${node.isClickable}:$r:${label.take(25)}" } }
                     if (node.isClickable && label.length >= 12 && aggregate.contains(label) && r.width() > 0 && r.height() > 0 && r.top >= page.top && r.bottom <= page.bottom) {
                         result.add(Card(label, box.top, box.left, r.exactCenterX(), r.exactCenterY()))
                         return
@@ -116,7 +109,6 @@ internal object MercadoLivreCouponListing {
             for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
         }
         walk(root, 0)
-        PipelineState.log("Cupom: cartões=$candidates, patrocinados=$sponsored, títulos=$titleNodes, compatíveis=$matchingTitles, links visíveis=${result.size}, área=$page, exemplo=$sample")
         return result.distinctBy { it.title }.sortedWith(compareBy<Card> { it.top / 100 }.thenBy { it.left })
     }
 
