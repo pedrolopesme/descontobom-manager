@@ -91,6 +91,8 @@ export async function couponsPage(request: Request, env: Env, headers: Record<st
   }
   if(request.method !== 'GET') return new Response('Método não permitido',{status:405,headers});
   const rows=await env.CATALOG_DB.prepare('SELECT id,code,store_domain,title,description,discount,minimum_purchase,maximum_discount,expiration_description,usage_conditions,status,last_seen_at,copy_count FROM coupons ORDER BY last_seen_at DESC,id DESC LIMIT 200').all<Record<string,string>>();
-  const list=couponList(rows.results);
+  const params=new URL(request.url).searchParams;
+  const query=(params.get('q') || '').trim().slice(0,200), status=params.get('situacao') || '';
+  const list=couponList(rows.results,query,['pending','active','disabled'].includes(status) ? status : '');
   return new Response(adminify(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cupons | Manager</title><style>${list.css}</style></head><body><header></header><main>${list.html.replace('__TABS__',publicationTabs('cupons'))}</main></body></html>`,'publications'),{headers});
 }
