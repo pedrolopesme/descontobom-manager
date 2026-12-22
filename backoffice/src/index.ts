@@ -65,6 +65,7 @@ const worker = { async fetch(request: Request, env: Env): Promise<Response> {
   if (url.pathname === '/analytics/parceiros') return await partnerAnalytics(request,env,headers);
   if (url.pathname === '/analytics/busca') return await searchConsole(request,env,headers);
   if (url.pathname === '/analytics' || url.pathname === '/analytics/config') return await analytics(request,env,headers);
+  if (url.pathname === '/envios' && url.searchParams.get('tipo') === 'cupons' && request.method === 'POST') return await couponsPage(request,env,headers);
   if (url.pathname === '/envios') return await manualQueuePage(request,env,headers);
   if (url.pathname === '/publicacoes/cupons' || url.pathname === '/cupons' || /^\/publicacoes\/cupons\/\d+$/.test(url.pathname)) return await couponsPage(request,env,headers);
   if (url.pathname === '/fontes/telegram') return telegramSourcePage(request,env,headers);
