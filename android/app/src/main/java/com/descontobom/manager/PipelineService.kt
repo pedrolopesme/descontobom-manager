@@ -125,7 +125,7 @@ class PipelineService : Service() {
                     try {
                         val message = TelegramQueue.input(applicationContext,item)
                         val settings = AppSettings.load(applicationContext)
-                        val prompt = """Extraia de UMA mensagem de cupom do Mercado Livre um objeto JSON com campos code, url, title, discount, minimum, maximum, expiration, conditions. Use apenas valores presentes no texto, sem inventar. O campo url deve ser um link HTTPS literal da mensagem (sem alterar ou expandir). code deve ser o código literal do cupom. Se houver vários cupons ou links sem associação inequívoca, devolva code e url vazios. Campos desconhecidos devem ser strings vazias. Não inclua publicidade de afiliado em title ou conditions. Mensagem:
+                        val prompt = """Extraia de UMA mensagem de cupom do Mercado Livre um objeto JSON com campos code, url, title, discount, minimum, maximum, expiration, conditions. Use apenas valores presentes no texto, sem inventar. O campo url deve ser o link HTTPS literal da lista de produtos na mensagem (sem alterar ou expandir); não use links explicitamente identificados como destino do cupom ou link da loja. code deve ser o código literal do cupom. Se houver vários cupons ou links de lista sem associação inequívoca, devolva code e url vazios. Campos desconhecidos devem ser strings vazias. Não inclua publicidade de afiliado em title ou conditions. Mensagem:
 $message"""
                         val result = Llm.complete(applicationContext,settings.visionModel,prompt,true,1000,"interpretação de cupom")
                         val raw = result.text ?: error(result.error ?: "A IA não retornou dados")

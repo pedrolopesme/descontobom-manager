@@ -47,6 +47,7 @@ async function sendNotice(env:Env,id:number):Promise<boolean> {
   await env.DB.prepare("UPDATE telegram_source_notices SET status='failed',error=? WHERE queue_id=? AND status='sending'").bind(String(e instanceof Error?e.message:'Falha ao enviar').slice(0,200),id).run();return false;
  }
 }
+const couponDestinationPattern=/(?:url|link)\s+(?:de\s+destino|da\s+loja|de\s+compra|de\s+afiliado|para\s+(?:usar|resgatar|comprar|a\s+loja|redirecionar)|de\s+redirecionamento)\s*[:\-]\s*(https:\/\/[^\s<>"']+)/i;
 export async function telegramQueue(req:Request,env:Env):Promise<Response> {
  if(req.method!=='POST')return response({error:'Método não permitido'},405);
  const spider=await authSpider(req,env);if(!spider)return response({error:'Não autorizado'},401);
@@ -62,15 +63,17 @@ export async function telegramQueue(req:Request,env:Env):Promise<Response> {
   if(!lease)return response({error:'Reserva inválida'},409);
   const key=/^https:\/\/manager\.descontobom\.com\/coupon-input\/([0-9a-f-]+)$/.exec(lease.url)?.[1];
   if(!key || !env.CATEGORY_MEDIA)return response({error:'Conteúdo indisponível'},503);
-  if(data.action==='coupon_input_get') { const obj=await env.CATEGORY_MEDIA.get(`coupon-input/${key}`); return obj ? new Response(obj.body,{headers:{'Content-Type':'application/json','Cache-Control':'no-store'}}) : response({error:'Conteúdo não encontrado'},404); }
+  if(data.action==='coupon_input_get') { const obj=await env.CATEGORY_MEDIA.get(`coupon-input/${key}`); if(!obj)return response({error:'Conteúdo não encontrado'},404); const payload=await obj.json() as {text?:string}; return response({text:(payload.text||'').replace(couponDestinationPattern,'[destino do cupom informado separadamente]')}); }
   const c=data.coupon||{}, text=(x:unknown,n:number)=>typeof x==='string'?x.trim().slice(0,n):'', code=text(c.code,100).toUpperCase(), address=text(c.url,2048);
   let url:URL;try{url=new URL(address)}catch{return response({error:'Link do cupom não identificado'},400)}
   if(!/^[A-Z0-9_-]{2,100}$/.test(code) || url.protocol!=='https:' || url.username || url.password || !['bit.ly','meli.la','lista.mercadolivre.com.br','www.mercadolivre.com.br'].includes(url.hostname))return response({error:'Código ou link inválido'},400);
   const source=await env.CATEGORY_MEDIA.get(`coupon-input/${key}`); if(!source)return response({error:'Conteúdo não encontrado'},404);
   const original=await source.json() as {text?:string}; const raw=original.text||'';
   if(!raw.toUpperCase().includes(code) || !extractLinks({text:raw}).includes(address))return response({error:'Código ou link não encontrado na mensagem original'},400);
+  const destination=couponDestinationPattern.exec(raw)?.[1]?.replace(/[.,!?;:)\]}]+$/,'') || '';
+  const redirect=destination && destination!==address && extractLinks({text:raw}).includes(destination) ? destination : '';
   const expiration=text(c.expiration,500), expires=/^\d{4}-\d{2}-\d{2}$/.test(expiration)&&!Number.isNaN(Date.parse(expiration+'T23:59:59Z'))?expiration:null;
-  const coupon=await env.CATALOG_DB.prepare(`INSERT INTO coupons(store_domain,code,title,discount,minimum_purchase,maximum_discount,expiration_description,expires_at,usage_conditions,source,source_url,first_seen_at,last_seen_at,eligibility_type) VALUES('mercadolivre.com',?,?,?,?,?,?,?,?,'manual',?,?,?,'specific') ON CONFLICT(store_domain,code) DO UPDATE SET title=excluded.title,discount=excluded.discount,minimum_purchase=excluded.minimum_purchase,maximum_discount=excluded.maximum_discount,expiration_description=excluded.expiration_description,expires_at=excluded.expires_at,usage_conditions=excluded.usage_conditions,source_url=excluded.source_url,last_seen_at=excluded.last_seen_at,eligibility_type='specific',status='active' WHERE coupons.status='disabled' RETURNING id,status`).bind(code,text(c.title,500),text(c.discount,500),text(c.minimum,500),text(c.maximum,500),expiration,expires,text(c.conditions,5000),address,now,now).first<{id:number;status:string}>();
+  const coupon=await env.CATALOG_DB.prepare(`INSERT INTO coupons(store_domain,code,title,discount,minimum_purchase,maximum_discount,expiration_description,expires_at,usage_conditions,source,source_url,first_seen_at,last_seen_at,eligibility_type,redirect_url) VALUES('mercadolivre.com',?,?,?,?,?,?,?,?,'manual',?,?,?,'specific',?) ON CONFLICT(store_domain,code) DO UPDATE SET title=excluded.title,discount=excluded.discount,minimum_purchase=excluded.minimum_purchase,maximum_discount=excluded.maximum_discount,expiration_description=excluded.expiration_description,expires_at=excluded.expires_at,usage_conditions=excluded.usage_conditions,source_url=excluded.source_url,last_seen_at=excluded.last_seen_at,eligibility_type='specific',redirect_url=excluded.redirect_url,status='active' WHERE coupons.status='disabled' RETURNING id,status`).bind(code,text(c.title,500),text(c.discount,500),text(c.minimum,500),text(c.maximum,500),expiration,expires,text(c.conditions,5000),address,now,now,redirect).first<{id:number;status:string}>();
   if(!coupon) {
    const done=await env.DB.prepare("UPDATE telegram_source_queue SET status='done',error='Cupom já ativo ou em revisão; envio ignorado',completed_at=?,lease_token=NULL,lease_spider=NULL,lease_until=NULL WHERE id=? AND lease_token=? AND lease_spider=?").bind(now,data.id,data.lease_token,spider.id).run();
    if(!done.meta.changes)return response({error:'Reserva expirada'},409);

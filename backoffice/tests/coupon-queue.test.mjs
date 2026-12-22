@@ -53,3 +53,11 @@ test('reativa cupom desativado e enfileira a lista',async()=>{
  const r=await telegramQueue(request({action:'coupon_input_submit',id:7,lease_token:token,coupon:{code:'OFERTAMELI25',url:'https://bit.ly/49RWMrI'}}),e);
  assert.equal(r.status,200);assert.equal(e.batches.length,1);assert.equal(e.batches[0][0].args[0],'__coupon_list__:42');
 });
+
+test('separa o destino explícito do link de coleta antes de enviar para a IA',async()=>{
+ const e=env();
+ e.DB.prepare=query=>({bind(){return this},async first(){if(query.includes('FROM spiders'))return{id:'spider'};if(query.includes('SELECT url,message_id'))return{url:'https://manager.descontobom.com/coupon-input/12345678-1234-4123-8123-123456789abc',message_id:1};return null}});
+ e.CATEGORY_MEDIA={async get(){return{async json(){return{text:'CUPOM30 https://bit.ly/4AlJO0g\nLink da loja: https://loja.example/oferta'}}}}};
+ const r=await telegramQueue(request({action:'coupon_input_get',id:7,lease_token:token}),e);
+ const body=await r.json();assert.equal(r.status,200);assert.match(body.text,/bit\.ly\/4AlJO0g/);assert.doesNotMatch(body.text,/loja\.example/);
+});
