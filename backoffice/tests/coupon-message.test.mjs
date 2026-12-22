@@ -17,3 +17,17 @@ test('preserva envio único com link de coleta e destino explícito',()=>{
 test('recusa lote com cupom sem link, em vez de descartar dados',()=>{
  assert.throws(()=>splitCouponMessages('🎟️ CUPOM25 25% OFF\nhttps://bit.ly/1\n🎟️ CUPOM30 30% OFF'),/próprio link/);
 });
+
+test('compartilha a validade plural após o último link entre todos os cupons',()=>{
+ const text='🎟️ CUPOM25 👉 25% OFF\nCompra mínima: R$1\n🔗 https://bit.ly/um\n\n🎟️ CUPOM30 👉 30% OFF\nCompra mínima: R$2\n🔗 https://bit.ly/dois\n\nVálidos até 04.01, enquanto durarem os estoques, em produtos elegíveis.';
+ const result=splitCouponMessages(text);assert.equal(result.length,2);
+ for(const item of result)assert.match(item,/Válidos até 04\.01/);
+ assert.match(result[0],/bit\.ly\/um/);assert.doesNotMatch(result[0],/bit\.ly\/dois/);
+});
+test('mantém validades individuais separadas, antes dos respectivos links',()=>{
+ const text='🎟️ PRECOSPECIALML 👉 25% OFF\nCompra mínima: R$1\nVálido até 01.01, enquanto durarem os estoques.\n🔗 https://bit.ly/um\n\n🎟️ CUPOMNAHORA30 👉 30% OFF\nCompra mínima: R$1\nVálido até 05.01, enquanto durarem os estoques.\n🔗 https://bit.ly/dois';
+ const result=splitCouponMessages(text);assert.equal(result.length,2);assert.match(result[0],/01\.01/);assert.doesNotMatch(result[0],/05\.01/);assert.match(result[1],/05\.01/);assert.doesNotMatch(result[1],/01\.01/);
+});
+test('não compartilha observação singular do último cupom após seu link',()=>{
+ const result=splitCouponMessages('🎟️ CUPOM25 👉 25%\nhttps://bit.ly/um\n🎟️ CUPOM30 👉 30%\nhttps://bit.ly/dois\nVálido até 05.01');assert.doesNotMatch(result[0],/05\.01/);assert.match(result[1],/05\.01/);
+});
