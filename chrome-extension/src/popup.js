@@ -4,6 +4,13 @@ const statusEl = document.getElementById('status');
 const sendButton = document.getElementById('send');
 const titleEl = document.getElementById('page-title');
 const urlEl = document.getElementById('page-url');
+const versionEl = document.getElementById('version');
+const historySection = document.getElementById('history');
+const historyList = document.getElementById('history-list');
+
+const STATUS_LABELS = { pending: 'Aguardando', leased: 'Processando', done: 'Publicado', failed: 'Falhou' };
+
+versionEl.textContent = 'v' + (chrome.runtime.getManifest().version || '');
 
 /** Roda na página (mundo isolado): HTML visível, título e os itens de OpenGraph/Twitter Card relevantes. */
 function captureFn() {
@@ -26,6 +33,71 @@ function setStatus(text, kind) {
   statusEl.className = kind || '';
 }
 
+function hostOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
+}
+
+/** Monta cada linha do histórico via DOM (não innerHTML): título/url vêm do que o usuário navegou, sem confiar neles como HTML. */
+function renderHistory(items) {
+  historyList.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement('p');
+    empty.className = 'history-empty';
+    empty.textContent = 'Nenhum envio ainda.';
+    historyList.append(empty);
+    return;
+  }
+  for (const item of items.slice(0, 6)) {
+    const row = document.createElement('div');
+    row.className = 'history-item';
+
+    const status = document.createElement('span');
+    status.className = 'history-status ' + item.status;
+    status.textContent = STATUS_LABELS[item.status] || item.status;
+
+    const info = document.createElement('div');
+    info.className = 'history-info';
+    const title = document.createElement('strong');
+    title.textContent = item.title || hostOf(item.url);
+    title.title = item.title || item.url;
+    info.append(title);
+    if (item.status === 'done' && item.site_url) {
+      const link = document.createElement('a');
+      link.href = item.site_url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = 'Ver oferta publicada →';
+      info.append(link);
+    } else {
+      const sub = document.createElement('span');
+      sub.textContent = hostOf(item.url);
+      sub.title = item.url;
+      info.append(sub);
+    }
+
+    row.append(status, info);
+    historyList.append(row);
+  }
+}
+
+async function loadHistory() {
+  const { apiBase, apiKey } = await getConfig();
+  if (!apiKey) { historySection.hidden = true; return; }
+  historySection.hidden = false;
+  try {
+    const response = await fetch(new URL('/api/extension/submissions', apiBase), { headers: { 'x-api-key': apiKey } });
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    renderHistory(Array.isArray(data.items) ? data.items : []);
+  } catch {
+    historyList.replaceChildren();
+    const failed = document.createElement('p');
+    failed.className = 'history-empty';
+    failed.textContent = 'Não foi possível carregar os envios recentes.';
+    historyList.append(failed);
+  }
+}
+
 async function activeTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   return tab;
@@ -38,12 +110,15 @@ async function activeTab() {
     sendButton.disabled = true;
     setStatus('Abra uma página de produto em um site para enviar.', 'error');
   }
+  loadHistory();
 })();
 
 document.getElementById('options-link').addEventListener('click', (event) => {
   event.preventDefault();
   chrome.runtime.openOptionsPage();
 });
+
+document.getElementById('history-refresh').addEventListener('click', () => loadHistory());
 
 sendButton.addEventListener('click', async () => {
   sendButton.disabled = true;
@@ -70,6 +145,7 @@ sendButton.addEventListener('click', async () => {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `Falha ao enviar (HTTP ${response.status}).`);
     setStatus(data.status === 'duplicate' ? 'Este produto já estava na fila de processamento.' : 'Oferta enviada! Acompanhe em Fontes → Extensão do Chrome no Manager.', 'ok');
+    loadHistory();
   } catch (error) {
     setStatus(error instanceof Error ? error.message : 'Não foi possível enviar a oferta.', 'error');
   } finally {

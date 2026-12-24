@@ -106,6 +106,18 @@ export async function extensionCapture(req: Request, env: Env): Promise<Response
   return response({ ok: true, status: 'queued' });
 }
 
+/** GET /api/extension/submissions — últimos envios desta extensão, para a lista rápida no popup. */
+export async function extensionSubmissions(req: Request, env: Env): Promise<Response> {
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
+  if (req.method !== 'GET') return response({ error: 'Método não permitido' }, 405);
+  const key = req.headers.get('x-api-key') || ''; if (!idPattern.test(key)) return response({ error: 'Chave inválida' }, 401);
+  const ext = await env.DB.prepare('SELECT id FROM extensions WHERE key_hash=?').bind(await digest(key.toLowerCase())).first<{ id: string }>();
+  if (!ext) return response({ error: 'Chave inválida' }, 401);
+  const rows = await env.DB.prepare("SELECT q.id,q.url,q.status,q.created_at,c.page_title,n.site_url FROM telegram_source_queue q JOIN extension_captures c ON c.queue_id=q.id LEFT JOIN telegram_source_notices n ON n.queue_id=q.id WHERE q.chat_id=? ORDER BY q.id DESC LIMIT 20")
+    .bind(CHAT_PREFIX + ext.id).all<{ id: number; url: string; status: string; created_at: string; page_title: string | null; site_url: string | null }>();
+  return response({ items: rows.results.map(r => ({ id: r.id, url: r.url, title: r.page_title, status: r.status, created_at: r.created_at, site_url: r.site_url || null })) });
+}
+
 /** Remove, periodicamente, as capturas de itens já concluídos (sucesso ou falha) há mais de 30 dias. */
 export async function cleanExtensionCaptures(env: Env): Promise<void> {
   const cutoff = new Date(Date.now() - 30 * 86_400_000).toISOString();

@@ -9,7 +9,7 @@ const read=async n=>compile(await readFile(new URL('../src/'+n+'.ts',import.meta
 const admin=uri(await read('admin')),cryptoModule=uri(await read('crypto'));
 const extensionSource=await import(uri((await read('extension-source')).replace("'./admin'",JSON.stringify(admin)).replace("'./crypto'",JSON.stringify(cryptoModule))));
 const telegram=await import(uri((await read('telegram-source')).replace("'./admin'",JSON.stringify(admin)).replace("'./crypto'",JSON.stringify(cryptoModule))));
-const {extensionCapture,parseCaptureBody,validCaptureUrl,pngBytesFromDataUrl}=extensionSource;
+const {extensionCapture,extensionSubmissions,parseCaptureBody,validCaptureUrl,pngBytesFromDataUrl}=extensionSource;
 const {telegramQueue}=telegram;
 
 function database(){
@@ -101,4 +101,21 @@ test('uma Spider conectada reserva o produto enviado pela extensão e não reser
  sql.prepare("UPDATE extensions SET enabled=1 WHERE id='ext-2'").run();
  next=await (await telegramQueue(claimReq(),env)).json();
  assert.equal(next.item.url,'https://loja.example/p/10','reativar a extensão volta a liberar seus produtos para a fila');
+});
+
+test('lista os envios da extensão com status e link de publicação quando houver', async () => {
+ const {sql,db}=database(); await setupExtension(sql); sql.prepare('INSERT INTO spiders VALUES(?,?,1)').run('spider',await hash(spiderKey)); const env={DB:db};
+ await extensionCapture(captureReq({url:'https://loja.example/p/1',title:'Produto A'}),env);
+ await extensionCapture(captureReq({url:'https://loja.example/p/2',title:'Produto B'}),env);
+ const claim=await (await telegramQueue(claimReq(),env)).json();
+ await telegramQueue(new Request('https://manager.example/api/spider/telegram-queue',{method:'POST',headers:{'x-api-key':spiderKey},body:JSON.stringify({action:'finish',id:claim.item.id,lease_token:claim.item.lease_token,status:'done',site_url:'https://descontobom.com/promocao/produto-a'})}),env);
+
+ const listReq=(key=extKey)=>new Request('https://manager.example/api/extension/submissions',{method:'GET',headers:{'x-api-key':key}});
+ const unauthorized=await extensionSubmissions(listReq('00000000-0000-4000-8000-000000000000'),env); assert.equal(unauthorized.status,401);
+ const preflight=await extensionSubmissions(new Request('https://manager.example/api/extension/submissions',{method:'OPTIONS'}),env); assert.equal(preflight.status,204); assert.equal(preflight.headers.get('Access-Control-Allow-Origin'),'*');
+ const ok=await extensionSubmissions(listReq(),env); assert.equal(ok.headers.get('Access-Control-Allow-Origin'),'*');
+ const {items}=await ok.json();
+ assert.equal(items.length,2);
+ assert.equal(items[0].url,'https://loja.example/p/2'); assert.equal(items[0].title,'Produto B'); assert.equal(items[0].status,'pending'); assert.equal(items[0].site_url,null);
+ assert.equal(items[1].url,'https://loja.example/p/1'); assert.equal(items[1].status,'done'); assert.equal(items[1].site_url,'https://descontobom.com/promocao/produto-a');
 });

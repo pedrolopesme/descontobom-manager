@@ -5,7 +5,7 @@ import { partnerAnalytics } from './partner-analytics';
 import { searchConsole } from './search-console';
 import { analytics, analyticsScript } from './analytics';
 import { telegramWebhook, telegramQueue, telegramSourcePage } from './telegram-source';
-import { extensionCapture, extensionSourcePage, cleanExtensionCaptures } from './extension-source';
+import { extensionCapture, extensionSubmissions, extensionSourcePage, cleanExtensionCaptures } from './extension-source';
 import { manualQueuePage } from './manual-queue';
 import { logStreamScript } from './log-stream';
 import { ingest, logsPage, cleanLogs } from './logs';
@@ -56,6 +56,7 @@ const worker = { async fetch(request: Request, env: Env): Promise<Response> {
  if (new URL(request.url).pathname === '/api/spider/control') { try { return await spiderControl(request,env); } catch(e) { console.error('Spider control failed',e); return Response.json({error:'Serviço indisponível'},{status:503,headers:{'Cache-Control':'no-store'}}); } }
  if (new URL(request.url).pathname === '/api/spider/config') { try { return await spiderApi(request,env); } catch(e) { console.error('Spider API failed',e); return Response.json({error:'Serviço indisponível'},{status:503,headers:{'Cache-Control':'no-store'}}); } }
  if (new URL(request.url).pathname === '/api/extension/capture') { try { return await extensionCapture(request,env); } catch(e) { console.error('Extension capture failed',e); return Response.json({error:'Serviço indisponível'},{status:503,headers:{'Cache-Control':'no-store'}}); } }
+ if (new URL(request.url).pathname === '/api/extension/submissions') { try { return await extensionSubmissions(request,env); } catch(e) { console.error('Extension submissions failed',e); return Response.json({error:'Serviço indisponível'},{status:503,headers:{'Cache-Control':'no-store'}}); } }
  if (new URL(request.url).pathname === '/api/telegram/source') return telegramWebhook(request,env);
  if (new URL(request.url).pathname === '/api/spider/telegram-queue') return telegramQueue(request,env);
  if (!auth(request, env)) return new Response('Autenticação necessária', { status:401, headers:{'WWW-Authenticate':'Basic realm="DescontoBom Manager", charset="UTF-8"','Cache-Control':'no-store'} });
