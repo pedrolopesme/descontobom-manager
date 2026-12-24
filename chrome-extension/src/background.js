@@ -1,0 +1,111 @@
+// Service worker: tira o print da página inteira (rolando quando ela não cabe na tela e colando os pedaços),
+// já que chrome.tabs.captureVisibleTab só enxerga o que está visível na janela. Fica aqui (e não no popup) porque
+// a captura rola por vários segundos em páginas longas e o popup é fechado se o usuário clicar fora dele.
+const MAX_SEGMENTS = 20; // teto de segurança para páginas com rolagem infinita
+const SETTLE_MS = 180; // espera o repintar/lazy-load depois de cada rolagem
+const MAX_DATA_URL_LENGTH = 7_500_000; // margem abaixo do limite do Manager (8_000_000 base64)
+
+function measurePage() {
+  const body = document.body;
+  const scrollHeight = Math.max(document.documentElement.scrollHeight, body ? body.scrollHeight : 0);
+  return {
+    scrollHeight,
+    viewportHeight: window.innerHeight,
+    originalScrollY: window.scrollY,
+  };
+}
+
+function scrollToY(y) {
+  window.scrollTo(0, y);
+}
+
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function captureSegments(tabId, windowId, viewportHeight, scrollHeight) {
+  const segments = [];
+  let y = 0;
+  let count = 0;
+  while (y < scrollHeight && count < MAX_SEGMENTS) {
+    await chrome.scripting.executeScript({ target: { tabId }, func: scrollToY, args: [y] });
+    await wait(SETTLE_MS);
+    const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
+    segments.push({ y, dataUrl });
+    if (y + viewportHeight >= scrollHeight) break;
+    y += viewportHeight;
+    count += 1;
+  }
+  return segments;
+}
+
+/** Cola os pedaços num canvas só, na resolução real capturada (pode ter DPI maior que a CSS). */
+async function stitch(segments, viewportHeightCss, totalHeightCss) {
+  const bitmaps = await Promise.all(segments.map((segment) => fetch(segment.dataUrl).then((r) => r.blob()).then(createImageBitmap)));
+  const pixelScale = bitmaps[0].height / viewportHeightCss;
+  const canvas = new OffscreenCanvas(bitmaps[0].width, Math.max(1, Math.round(totalHeightCss * pixelScale)));
+  const ctx = canvas.getContext('2d');
+  for (let i = 0; i < segments.length; i++) {
+    const bitmap = bitmaps[i];
+    const destY = Math.round(segments[i].y * pixelScale);
+    const drawHeight = Math.min(bitmap.height, canvas.height - destY);
+    if (drawHeight <= 0) continue;
+    ctx.drawImage(bitmap, 0, 0, bitmap.width, drawHeight, 0, destY, bitmap.width, drawHeight);
+  }
+  return canvas;
+}
+
+function bufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function canvasToDataUrl(canvas) {
+  const blob = await canvas.convertToBlob({ type: 'image/png' });
+  const buffer = await blob.arrayBuffer();
+  return 'data:image/png;base64,' + bufferToBase64(buffer);
+}
+
+async function downscale(canvas, factor) {
+  const width = Math.max(1, Math.round(canvas.width * factor));
+  const height = Math.max(1, Math.round(canvas.height * factor));
+  const smaller = new OffscreenCanvas(width, height);
+  smaller.getContext('2d').drawImage(canvas, 0, 0, width, height);
+  return smaller;
+}
+
+/** Tira o print da página inteira da aba e devolve um data URL PNG dentro do limite de envio (ou null se não coube). */
+async function captureFullPage(tabId, windowId) {
+  const [{ result: metrics }] = await chrome.scripting.executeScript({ target: { tabId }, func: measurePage });
+  const { scrollHeight, viewportHeight, originalScrollY } = metrics;
+  const totalHeightCss = Math.min(scrollHeight, viewportHeight * MAX_SEGMENTS);
+  let segments;
+  try {
+    segments = await captureSegments(tabId, windowId, viewportHeight, totalHeightCss);
+  } finally {
+    await chrome.scripting.executeScript({ target: { tabId }, func: scrollToY, args: [originalScrollY] }).catch(() => {});
+  }
+  if (!segments.length) return null;
+  let canvas = await stitch(segments, viewportHeight, totalHeightCss);
+  let dataUrl = await canvasToDataUrl(canvas);
+  let attempts = 0;
+  while (dataUrl.length > MAX_DATA_URL_LENGTH && attempts < 4) {
+    canvas = await downscale(canvas, 0.75);
+    dataUrl = await canvasToDataUrl(canvas);
+    attempts += 1;
+  }
+  return dataUrl.length > MAX_DATA_URL_LENGTH ? null : dataUrl;
+}
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.type !== 'capture-full-page') return undefined;
+  captureFullPage(message.tabId, message.windowId)
+    .then((dataUrl) => sendResponse({ dataUrl }))
+    .catch((error) => sendResponse({ error: error instanceof Error ? error.message : 'Falha ao tirar o print da página.' }));
+  return true; // mantém o canal aberto até sendResponse (captura é assíncrona)
+});

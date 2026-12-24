@@ -56,7 +56,11 @@ sendButton.addEventListener('click', async () => {
     const [injection] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: captureFn });
     const captured = injection?.result || { html: '', opengraph: {}, title: tab.title || '' };
     let screenshot = null;
-    try { screenshot = await chrome.tabs.captureVisibleTab({ format: 'png' }); } catch { /* o print é só um complemento; segue sem ele */ }
+    setStatus('Tirando o print da página (rolando se for preciso)…');
+    try {
+      const capture = await chrome.runtime.sendMessage({ type: 'capture-full-page', tabId: tab.id, windowId: tab.windowId });
+      if (capture?.dataUrl) screenshot = capture.dataUrl;
+    } catch { /* o print é só um complemento; segue sem ele */ }
     setStatus('Enviando para o Manager…');
     const response = await fetch(new URL('/api/extension/capture', apiBase), {
       method: 'POST',

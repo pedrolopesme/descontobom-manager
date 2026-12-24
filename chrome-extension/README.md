@@ -7,7 +7,7 @@ Extensão privada (Manifest V3), instalada manualmente, que envia o produto da a
 Ao clicar no ícone da extensão em uma página de produto e depois em **Enviar oferta**, ela captura, só daquela aba:
 
 - o HTML renderizado (`document.documentElement.outerHTML`, até 2 MB);
-- um print PNG da área visível (`chrome.tabs.captureVisibleTab`);
+- um print PNG da página inteira, não só o que está visível: o service worker (`src/background.js`) rola a página em pedaços, tira um print de cada um (`chrome.tabs.captureVisibleTab`) e cola tudo num canvas único; se a imagem final passar do limite de envio, ela é reduzida até caber. Elementos fixos/sticky (ex.: cabeçalho fixo) podem aparecer repetidos em cada pedaço — limitação conhecida dessa técnica sem usar o Chrome DevTools Protocol;
 - os itens relevantes do OpenGraph/Twitter Card (`og:title`, `og:description`, `og:image`, `og:price:amount`, `product:price:amount`, `twitter:*`, até 20 itens).
 
 e envia tudo para `POST {Manager}/api/extension/capture`, autenticada por uma chave UUID própria desta instalação (cabeçalho `x-api-key`). Nenhum outro dado da navegação é lido ou enviado; a extensão só age quando o usuário clica no ícone (permissão `activeTab`, sem acesso amplo a todos os sites).

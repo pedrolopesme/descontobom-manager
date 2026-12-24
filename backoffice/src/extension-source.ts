@@ -19,7 +19,7 @@ const response = (x: object, status = 200) => Response.json(x, { status, headers
 export const CHAT_PREFIX = '__ext__:';
 const R2_PREFIX = 'extensoes/';
 const MAX_HTML = 3_000_000;
-const MAX_SCREENSHOT = 5_000_000;
+const MAX_SCREENSHOT = 8_000_000; // print da página inteira (rola e cola); a extensão já reduz a imagem para caber aqui
 
 /** Mesmas regras do envio manual: endereço público http(s), sem credenciais nem IP local. */
 export function validCaptureUrl(value: unknown): value is string {
@@ -66,7 +66,7 @@ export function pngBytesFromDataUrl(value: string): Uint8Array | null {
   let bytes: Uint8Array;
   try { bytes = Uint8Array.from(atob(match[1]), c => c.charCodeAt(0)); } catch { return null; }
   const signature = [137, 80, 78, 71, 13, 10, 26, 10];
-  if (bytes.length < 8 || bytes.length > 4 * 1024 * 1024 || !signature.every((v, i) => bytes[i] === v)) return null;
+  if (bytes.length < 8 || bytes.length > 6 * 1024 * 1024 || !signature.every((v, i) => bytes[i] === v)) return null;
   return bytes;
 }
 
@@ -79,12 +79,12 @@ async function authExtension(req: Request, env: Env) {
 export async function extensionCapture(req: Request, env: Env): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
   if (req.method !== 'POST') return response({ error: 'Método não permitido' }, 405);
-  const size = Number(req.headers.get('Content-Length') || 0); if (size > 9 * 1024 * 1024) return response({ error: 'Envio muito grande' }, 413);
+  const size = Number(req.headers.get('Content-Length') || 0); if (size > 14 * 1024 * 1024) return response({ error: 'Envio muito grande' }, 413);
   const ext = await authExtension(req, env);
   if (!ext) return response({ error: 'Chave inválida' }, 401);
   if (!ext.enabled) return response({ error: 'Extensão desativada' }, 403);
   let raw: string; try { raw = await req.text(); } catch { return response({ error: 'Dados inválidos' }, 400); }
-  if (raw.length > 9 * 1024 * 1024) return response({ error: 'Envio muito grande' }, 413);
+  if (raw.length > 14 * 1024 * 1024) return response({ error: 'Envio muito grande' }, 413);
   let data: unknown; try { data = JSON.parse(raw); } catch { return response({ error: 'JSON inválido' }, 400); }
   const body = parseCaptureBody(data); if (!body) return response({ error: 'Dados inválidos' }, 400);
   let screenshotKey: string | null = null, htmlKey: string | null = null;

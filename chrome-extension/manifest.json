@@ -19,6 +19,9 @@
     }
   },
   "options_page": "src/options.html",
+  "background": {
+    "service_worker": "src/background.js"
+  },
   "permissions": ["activeTab", "scripting", "storage"],
   "minimum_chrome_version": "102"
 }
