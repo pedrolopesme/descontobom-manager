@@ -12,7 +12,7 @@ Ao clicar no ícone da extensão em uma página de produto e depois em **Enviar 
 
 e envia tudo para `POST {Manager}/api/extension/capture`, autenticada por uma chave UUID própria desta instalação (cabeçalho `x-api-key`). Nenhum outro dado da navegação é lido ou enviado; a extensão só age quando o usuário clica no ícone (permissão `activeTab`, sem acesso amplo a todos os sites).
 
-No Manager, o produto entra na mesma fila dos envios manuais e do Telegram, mas é processado pelo próprio Worker (sem precisar de uma Spider conectada): classificação por IA, descrição/SEO e publicação direto em `descontobom.com/api/promotions`. Veja `../backoffice/README.md`, seção "Fonte: Extensão do Chrome".
+No Manager, o produto entra numa fila própria (não a do Telegram/envio manual) e é processado pelo próprio Worker (sem precisar de uma Spider conectada): classificação por IA, descrição/SEO e publicação direto em `descontobom.com/api/promotions`. Exceção: Mercado Livre precisa de uma Spider conectada (o link de afiliado só ela consegue gerar), então esses produtos entram na fila do Telegram/Spider em vez disso. Veja `../backoffice/README.md`, seção "Fonte: Extensão do Chrome".
 
 O popup mostra a versão instalada (`vX.Y.Z`, no canto superior direito) e, logo abaixo do botão, uma lista rápida com os últimos envios feitos por esta chave: título/loja, status (Aguardando, Processando, Publicado, Falhou) e um link para a oferta publicada quando já houver uma (`GET /api/extension/submissions`, mesma autenticação por `x-api-key`). A lista atualiza sozinha após cada envio e tem um botão "⟳" para atualizar na hora.
 

@@ -2,7 +2,8 @@
 // A extensão captura o HTML visível, um print da aba e os itens relevantes do OpenGraph e envia para /api/extension/capture
 // autenticada por uma chave UUID por instalação (tabela extensions, igual ao padrão das Spiders). O link entra em uma fila
 // própria (discount_queue), processada pelo próprio Worker (offer-pipeline.ts, cron por minuto): classificação por IA,
-// descrição/SEO e publicação — sem depender de uma Spider conectada nem compartilhar fila com o Telegram/envio manual.
+// descrição/SEO e publicação — sem depender de uma Spider conectada. Exceção: Mercado Livre, cujo link de afiliado só uma
+// Spider consegue gerar (sessão logada + automação do navegador); esses vão para a fila do Telegram/Spider em vez disso.
 import { encrypt, decrypt } from './crypto';
 import { adminify } from './admin';
 
@@ -17,6 +18,14 @@ const response = (x: object, status = 200) => Response.json(x, { status, headers
 const R2_PREFIX = 'extensoes/';
 const MAX_HTML = 3_000_000;
 const MAX_SCREENSHOT = 8_000_000; // print da página inteira (rola e cola); a extensão já reduz a imagem para caber aqui
+/** Prefixo do chat_id usado só para o desvio do Mercado Livre pra fila do Telegram/Spider (ver extensionCapture). */
+const CHAT_PREFIX = '__ext__:';
+
+/** Mesma checagem de domínio/apelidos do Mercado Livre em store-settings.ts; link de afiliado exige Spider conectada. */
+function isMercadoLivre(host: string): boolean {
+  const h = host.toLowerCase().replace(/^www\./, '');
+  return h === 'mercadolivre.com.br' || h.endsWith('.mercadolivre.com.br') || h === 'mercadolivre.com' || h.endsWith('.mercadolivre.com') || h === 'mercadolibre.com' || h.endsWith('.mercadolibre.com') || h === 'meli.la' || h.endsWith('.meli.la');
+}
 
 /** Mesmas regras do envio manual: endereço público http(s), sem credenciais nem IP local. */
 export function validCaptureUrl(value: unknown): value is string {
@@ -84,6 +93,16 @@ export async function extensionCapture(req: Request, env: Env): Promise<Response
   if (raw.length > 14 * 1024 * 1024) return response({ error: 'Envio muito grande' }, 413);
   let data: unknown; try { data = JSON.parse(raw); } catch { return response({ error: 'JSON inválido' }, 400); }
   const body = parseCaptureBody(data); if (!body) return response({ error: 'Dados inválidos' }, 400);
+  const now = new Date().toISOString();
+  let host = ''; try { host = new URL(body.url).hostname; } catch { /* validCaptureUrl já garantiu uma URL válida */ }
+  if (isMercadoLivre(host)) {
+    // Sem Vision/Worker: o link de afiliado do Mercado Livre precisa de uma sessão logada + automação do navegador,
+    // só a Spider consegue. A Spider recrawleia a página sozinha, então não precisa do print/HTML capturados aqui.
+    const messageId = Date.now() * 1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 1000);
+    const insert = await env.DB.prepare("INSERT OR IGNORE INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES(?,?,?,?,'pending')").bind(CHAT_PREFIX + ext.id, messageId, body.url, now).run();
+    await env.DB.prepare('UPDATE extensions SET last_seen=? WHERE id=?').bind(now, ext.id).run();
+    return response({ ok: true, status: insert.meta.changes ? 'queued' : 'duplicate' });
+  }
   let screenshotKey: string | null = null, htmlKey: string | null = null;
   if (body.screenshot) {
     const bytes = pngBytesFromDataUrl(body.screenshot);
@@ -93,7 +112,6 @@ export async function extensionCapture(req: Request, env: Env): Promise<Response
   if (body.html) {
     if (env.CATEGORY_MEDIA) { htmlKey = `${R2_PREFIX}${ext.id}/${crypto.randomUUID()}.html`; await env.CATEGORY_MEDIA.put(htmlKey, new TextEncoder().encode(body.html), { httpMetadata: { contentType: 'text/plain; charset=utf-8' } }); }
   }
-  const now = new Date().toISOString();
   const insert = await env.DB.prepare("INSERT OR IGNORE INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,page_title,created_at,status) VALUES(?,?,?,?,?,?,?,'pending')")
     .bind(ext.id, body.url, JSON.stringify(body.opengraph), htmlKey, screenshotKey, body.title || null, now).run();
   await env.DB.prepare('UPDATE extensions SET last_seen=? WHERE id=?').bind(now, ext.id).run();
@@ -108,8 +126,12 @@ export async function extensionSubmissions(req: Request, env: Env): Promise<Resp
   const key = req.headers.get('x-api-key') || ''; if (!idPattern.test(key)) return response({ error: 'Chave inválida' }, 401);
   const ext = await env.DB.prepare('SELECT id FROM extensions WHERE key_hash=?').bind(await digest(key.toLowerCase())).first<{ id: string }>();
   if (!ext) return response({ error: 'Chave inválida' }, 401);
-  const rows = await env.DB.prepare('SELECT id,url,status,created_at,page_title,site_url FROM discount_queue WHERE extension_id=? ORDER BY id DESC LIMIT 20')
-    .bind(ext.id).all<{ id: number; url: string; status: string; created_at: string; page_title: string | null; site_url: string | null }>();
+  const rows = await env.DB.prepare(
+    "SELECT id AS id,url AS url,status AS status,created_at AS created_at,page_title AS page_title,site_url AS site_url FROM discount_queue WHERE extension_id=? " +
+    "UNION ALL " +
+    "SELECT q.id AS id,q.url AS url,q.status AS status,q.created_at AS created_at,NULL AS page_title,n.site_url AS site_url FROM telegram_source_queue q LEFT JOIN telegram_source_notices n ON n.queue_id=q.id WHERE q.chat_id=? " +
+    "ORDER BY created_at DESC LIMIT 20",
+  ).bind(ext.id, CHAT_PREFIX + ext.id).all<{ id: number; url: string; status: string; created_at: string; page_title: string | null; site_url: string | null }>();
   return response({ items: rows.results.map(r => ({ id: r.id, url: r.url, title: r.page_title, status: r.status, created_at: r.created_at, site_url: r.site_url || null })) });
 }
 
@@ -133,7 +155,7 @@ const STYLE = `.ext-card{padding:24px;margin:20px 0}.ext-form{display:flex;gap:1
 
 const statusLabels: Record<string, string> = { pending: 'Aguardando', leased: 'Em processamento', done: 'Publicado', failed: 'Falhou' };
 
-function queueCard(rows: { id: number; url: string; status: string; error: string | null; created_at: string; name: string; opengraph: string; html_key: string | null; screenshot_key: string | null; page_title: string | null }[]) {
+function queueCard(rows: { id: number; url: string; status: string; error: string | null; created_at: string; name: string; opengraph: string; html_key: string | null; screenshot_key: string | null; page_title: string | null; source: string }[]) {
   const items = rows.map(r => {
     let host = 'Produto enviado', address = r.url, link = '';
     try { const u = new URL(r.url); host = u.hostname.replace(/^www\./, ''); address = u.hostname + u.pathname; link = r.url; } catch { /* mantém o texto sem link */ }
@@ -141,9 +163,10 @@ function queueCard(rows: { id: number; url: string; status: string; error: strin
     const title = r.page_title || og['og:title'] || host;
     const date = new Date(r.created_at); const time = Number.isNaN(date.getTime()) ? 'Data indisponível' : new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' }).format(date);
     const thumb = r.screenshot_key ? `<img class="ext-thumb" src="/fontes/extensao-chrome/captura?id=${r.id}&amp;tipo=print" alt="Print da página enviada">` : '';
-    return `<article class="queue-item"><div class="queue-top"><span class="queue-status queue-${esc(r.status)}">${esc(statusLabels[r.status] || r.status)}</span><time datetime="${esc(r.created_at)}">${esc(time)} · Brasília</time></div><div class="queue-content"><div class="queue-icon" aria-hidden="true">🧩</div><div class="queue-link"><strong title="${esc(title)}">${esc(title)}</strong><span>${esc(r.name)} · ${esc(host)}</span><span title="${esc(r.url)}">${esc(address)}</span></div>${link ? `<a class="queue-open" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Abrir página ↗</a>` : ''}${r.html_key ? `<a class="queue-open" href="/fontes/extensao-chrome/captura?id=${r.id}&amp;tipo=html">Baixar HTML</a>` : ''}</div>${thumb}${r.error ? `<p class="queue-error">${esc(r.error)}</p>` : ''}${r.status === 'failed' ? `<form method="post" action="/fontes/extensao-chrome/retry"><input type="hidden" name="id" value="${r.id}"><button>Tentar novamente</button></form>` : ''}</article>`;
+    const viaSpider = r.source === 'telegram' ? `<span>· Mercado Livre: processado por uma Spider conectada (link de afiliado)</span>` : '';
+    return `<article class="queue-item"><div class="queue-top"><span class="queue-status queue-${esc(r.status)}">${esc(statusLabels[r.status] || r.status)}</span><time datetime="${esc(r.created_at)}">${esc(time)} · Brasília</time></div><div class="queue-content"><div class="queue-icon" aria-hidden="true">🧩</div><div class="queue-link"><strong title="${esc(title)}">${esc(title)}</strong><span>${esc(r.name)} · ${esc(host)}</span><span title="${esc(r.url)}">${esc(address)}</span>${viaSpider}</div>${link ? `<a class="queue-open" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Abrir página ↗</a>` : ''}${r.html_key ? `<a class="queue-open" href="/fontes/extensao-chrome/captura?id=${r.id}&amp;tipo=html">Baixar HTML</a>` : ''}</div>${thumb}${r.error ? `<p class="queue-error">${esc(r.error)}</p>` : ''}${r.status === 'failed' && r.source === 'discount' ? `<form method="post" action="/fontes/extensao-chrome/retry"><input type="hidden" name="id" value="${r.id}"><button>Tentar novamente</button></form>` : ''}</article>`;
   }).join('');
-  return `<section class="card ext-card"><h2>Produtos recebidos</h2><p class="sub">Até 100 envios recentes, do mais novo ao mais antigo. Processado automaticamente pelo Manager (sem precisar de Spider).</p>${items || '<div class="queue-empty">Nenhum produto recebido ainda.</div>'}</section>`;
+  return `<section class="card ext-card"><h2>Produtos recebidos</h2><p class="sub">Até 100 envios recentes, do mais novo ao mais antigo. Processado automaticamente pelo Manager (sem precisar de Spider), exceto Mercado Livre, que precisa de uma Spider conectada pra gerar o link de afiliado.</p>${items || '<div class="queue-empty">Nenhum produto recebido ainda.</div>'}</section>`;
 }
 
 /** Rotas de /fontes/extensao-chrome: cadastro/ativação das extensões (uuids) e a fila de produtos recebidos. */
@@ -226,14 +249,14 @@ export async function extensionSourcePage(request: Request, env: Env, headers: R
   if (request.method !== 'GET') return new Response('Método não permitido', { status: 405, headers });
   const [extensions, queue] = await Promise.all([
     env.DB.prepare('SELECT id,name,enabled,created_at,last_seen FROM extensions ORDER BY created_at DESC').all<{ id: string; name: string; enabled: number; created_at: string; last_seen: string | null }>(),
-    env.DB.prepare("SELECT q.id,q.url,q.status,q.error,q.created_at,q.extension_id,e.name,q.opengraph,q.html_key,q.screenshot_key,q.page_title FROM discount_queue q LEFT JOIN extensions e ON e.id=q.extension_id ORDER BY q.id DESC LIMIT 100").all<{ id: number; url: string; status: string; error: string | null; created_at: string; extension_id: string; name: string | null; opengraph: string; html_key: string | null; screenshot_key: string | null; page_title: string | null }>(),
+    env.DB.prepare("SELECT q.id AS id,q.url AS url,q.status AS status,q.error AS error,q.created_at AS created_at,q.extension_id AS extension_id,e.name AS name,q.opengraph AS opengraph,q.html_key AS html_key,q.screenshot_key AS screenshot_key,q.page_title AS page_title,'discount' AS source FROM discount_queue q LEFT JOIN extensions e ON e.id=q.extension_id UNION ALL SELECT q.id AS id,q.url AS url,q.status AS status,q.error AS error,q.created_at AS created_at,SUBSTR(q.chat_id,9) AS extension_id,e.name AS name,'{}' AS opengraph,NULL AS html_key,NULL AS screenshot_key,NULL AS page_title,'telegram' AS source FROM telegram_source_queue q LEFT JOIN extensions e ON e.id=SUBSTR(q.chat_id,9) WHERE q.chat_id LIKE '__ext__:%' ORDER BY created_at DESC LIMIT 100").all<{ id: number; url: string; status: string; error: string | null; created_at: string; extension_id: string; name: string | null; opengraph: string; html_key: string | null; screenshot_key: string | null; page_title: string | null; source: string }>(),
   ]);
   const rows = extensions.results.map(e => {
     const last = e.last_seen ? esc(e.last_seen.replace('T', ' ').slice(0, 16)) + ' UTC' : 'Nunca recebeu um envio';
     return `<div class="ext-row"><div><strong>${esc(e.name)}</strong><span class="status">${e.enabled ? 'Ativa' : 'Desativada'} · Cadastrada em ${esc(e.created_at.replace('T', ' ').slice(0, 16))} UTC · Último envio: ${last}</span></div><div class="ext-actions"><a class="button" href="${back}/chave?id=${encodeURIComponent(e.id)}">Ver chave</a><form method="post" action="${back}/toggle"><input type="hidden" name="id" value="${esc(e.id)}"><input type="hidden" name="enabled" value="${e.enabled ? '0' : '1'}"><button>${e.enabled ? 'Desativar' : 'Ativar'}</button></form>${!e.enabled ? `<form method="post" action="${back}/delete" onsubmit="return confirm('Excluir esta extensão? A chave deixará de funcionar.')"><input type="hidden" name="id" value="${esc(e.id)}"><button class="danger">Excluir</button></form>` : ''}</div></div>`;
   }).join('');
   const queueRows = queue.results.map(r => ({ ...r, name: r.name || 'Extensão removida' }));
-  const body = `<a href="/fontes">← Fontes</a><h1>Fonte: Extensão do Chrome</h1><p>Produtos enviados pela extensão do Chrome instalada manualmente nos navegadores do time entram numa fila própria, processada automaticamente pelo Manager a cada minuto (sem precisar de Spider), com classificação por IA, descrição/SEO e publicação.</p>` +
+  const body = `<a href="/fontes">← Fontes</a><h1>Fonte: Extensão do Chrome</h1><p>Produtos enviados pela extensão do Chrome instalada manualmente nos navegadores do time entram numa fila própria, processada automaticamente pelo Manager a cada minuto (sem precisar de Spider), com classificação por IA, descrição/SEO e publicação. Mercado Livre é exceção: o link de afiliado só uma Spider conectada consegue gerar, então esses produtos vão para a fila da Spider em vez de serem processados aqui.</p>` +
     `<section class="card ext-card"><h2>Nova extensão</h2><p>Uma chave UUID exclusiva será gerada para configurar a extensão no navegador.</p><form class="ext-form" method="post" action="${back}"><label>Nome<input name="name" required maxlength="100" placeholder="Ex.: Notebook do João"></label><button>Cadastrar extensão</button></form></section>` +
     `<section class="card ext-card"><h2>Extensões cadastradas</h2>${rows || '<div class="queue-empty">Nenhuma extensão cadastrada ainda.</div>'}</section>` +
     queueCard(queueRows);

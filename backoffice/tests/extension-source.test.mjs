@@ -8,7 +8,7 @@ const uri=s=>'data:text/javascript;base64,'+Buffer.from(s).toString('base64');
 const read=async n=>compile(await readFile(new URL('../src/'+n+'.ts',import.meta.url),'utf8'));
 const admin=uri(await read('admin')),cryptoModule=uri(await read('crypto'));
 const extensionSource=await import(uri((await read('extension-source')).replace("'./admin'",JSON.stringify(admin)).replace("'./crypto'",JSON.stringify(cryptoModule))));
-const {extensionCapture,extensionSubmissions,parseCaptureBody,validCaptureUrl,pngBytesFromDataUrl}=extensionSource;
+const {extensionCapture,extensionSubmissions,extensionSourcePage,parseCaptureBody,validCaptureUrl,pngBytesFromDataUrl}=extensionSource;
 
 function database(){
  const sql=new DatabaseSync(':memory:');
@@ -16,6 +16,9 @@ function database(){
   CREATE TABLE extensions(id TEXT PRIMARY KEY,name TEXT,key_hash TEXT UNIQUE,enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT,last_seen TEXT);
   CREATE TABLE discount_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,extension_id TEXT NOT NULL,url TEXT NOT NULL,opengraph TEXT NOT NULL DEFAULT '{}',html_key TEXT,screenshot_key TEXT,page_title TEXT,status TEXT NOT NULL DEFAULT 'pending',lease_token TEXT,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,site_url TEXT,created_at TEXT NOT NULL,completed_at TEXT);
   CREATE UNIQUE INDEX active_url ON discount_queue(url) WHERE status IN ('pending','leased');
+  CREATE TABLE telegram_source_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id TEXT NOT NULL,message_id INTEGER NOT NULL,url TEXT NOT NULL,created_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',lease_token TEXT,lease_spider TEXT,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,completed_at TEXT,UNIQUE(chat_id,message_id,url));
+  CREATE UNIQUE INDEX idx_telegram_source_pending_url ON telegram_source_queue(url) WHERE status IN ('pending','leased');
+  CREATE TABLE telegram_source_notices(queue_id INTEGER PRIMARY KEY,status TEXT NOT NULL,site_url TEXT NOT NULL DEFAULT '',error TEXT);
  `);
  const db={prepare(query){return {args:[],bind(...args){this.args=args;return this},async first(){return sql.prepare(query).get(...this.args)??null},async run(){const r=sql.prepare(query).run(...this.args);return {meta:{changes:Number(r.changes),last_row_id:Number(r.lastInsertRowid)}}},async all(){return {results:sql.prepare(query).all(...this.args)}}}},async batch(stmts){const out=[];for(const s of stmts)out.push(await s.run());return out}};
  return {sql,db};
@@ -79,18 +82,57 @@ test('fila própria (discount_queue), independente do Telegram: a captura nunca 
  assert.equal(row.status,'pending'); // aguarda prepareExtensionOffers (offer-pipeline.ts) processar, sem Spider envolvida
 });
 
-test('lista os envios da extensão com status e link de publicação quando houver', async () => {
+test('Mercado Livre vai pra fila do Telegram/Spider (link de afiliado só a Spider gera), não pro discount_queue', async () => {
+ const {sql,db}=database(); await setupExtension(sql); const env={DB:db};
+ const body={url:'https://produto.mercadolivre.com.br/MLB-123-exemplo',title:'Produto ML',html:'<html></html>',screenshot:png,opengraph:{}};
+ let r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued'});
+ assert.equal(sql.prepare("SELECT count(*) AS n FROM discount_queue").get().n,0); // nada no discount_queue
+ const row=sql.prepare("SELECT chat_id,url,status FROM telegram_source_queue WHERE chat_id='__ext__:ext-1'").get();
+ assert.equal(row.url,'https://produto.mercadolivre.com.br/MLB-123-exemplo'); assert.equal(row.status,'pending');
+ r=await extensionCapture(captureReq(body),env); assert.deepEqual(await r.json(),{ok:true,status:'duplicate'}); // mesma URL pendente
+ // variantes do domínio (www, .com sem .br, encurtador meli.la) também desviam
+ for (const url of ['https://www.mercadolivre.com.br/outro-produto','https://mercadolivre.com/MLB-9','https://meli.la/abc123']) {
+  await extensionCapture(captureReq({ ...body, url }), env);
+ }
+ assert.equal(sql.prepare("SELECT count(*) AS n FROM telegram_source_queue WHERE chat_id='__ext__:ext-1'").get().n,4);
+ assert.equal(sql.prepare("SELECT count(*) AS n FROM discount_queue").get().n,0);
+});
+
+test('lista os envios da extensão com status e link de publicação quando houver (unifica discount_queue e Mercado Livre)', async () => {
  const {sql,db}=database(); await setupExtension(sql); const env={DB:db};
  await extensionCapture(captureReq({url:'https://loja.example/p/1',title:'Produto A'}),env);
  await extensionCapture(captureReq({url:'https://loja.example/p/2',title:'Produto B'}),env);
+ await extensionCapture(captureReq({url:'https://produto.mercadolivre.com.br/MLB-1',title:'Produto ML'}),env);
  sql.prepare("UPDATE discount_queue SET status='done',site_url=? WHERE url='https://loja.example/p/1'").run('https://descontobom.com/promocao/produto-a');
+ sql.prepare("INSERT INTO telegram_source_notices(queue_id,status,site_url) SELECT id,'internal',? FROM telegram_source_queue WHERE chat_id='__ext__:ext-1'").run('https://descontobom.com/promocao/produto-ml');
+ sql.prepare("UPDATE telegram_source_queue SET status='done' WHERE chat_id='__ext__:ext-1'").run();
 
  const listReq=(key=extKey)=>new Request('https://manager.example/api/extension/submissions',{method:'GET',headers:{'x-api-key':key}});
  const unauthorized=await extensionSubmissions(listReq('00000000-0000-4000-8000-000000000000'),env); assert.equal(unauthorized.status,401);
  const preflight=await extensionSubmissions(new Request('https://manager.example/api/extension/submissions',{method:'OPTIONS'}),env); assert.equal(preflight.status,204); assert.equal(preflight.headers.get('Access-Control-Allow-Origin'),'*');
  const ok=await extensionSubmissions(listReq(),env); assert.equal(ok.headers.get('Access-Control-Allow-Origin'),'*');
  const {items}=await ok.json();
- assert.equal(items.length,2);
- assert.equal(items[0].url,'https://loja.example/p/2'); assert.equal(items[0].title,'Produto B'); assert.equal(items[0].status,'pending'); assert.equal(items[0].site_url,null);
- assert.equal(items[1].url,'https://loja.example/p/1'); assert.equal(items[1].status,'done'); assert.equal(items[1].site_url,'https://descontobom.com/promocao/produto-a');
+ assert.equal(items.length,3);
+ const ml=items.find(i=>i.url.includes('mercadolivre'));
+ assert.ok(ml); assert.equal(ml.status,'done'); assert.equal(ml.site_url,'https://descontobom.com/promocao/produto-ml');
+ const a=items.find(i=>i.url==='https://loja.example/p/1'), b=items.find(i=>i.url==='https://loja.example/p/2');
+ assert.equal(b.title,'Produto B'); assert.equal(b.status,'pending'); assert.equal(b.site_url,null);
+ assert.equal(a.status,'done'); assert.equal(a.site_url,'https://descontobom.com/promocao/produto-a');
+});
+test('tela de fila mostra itens do Mercado Livre sem botão de tentar de novo (a rota de retry só sabe falar com discount_queue)', async () => {
+ const {sql,db}=database(); await setupExtension(sql); const env={DB:db};
+ await extensionCapture(captureReq({url:'https://loja.example/p/falhou'}),env);
+ sql.prepare("UPDATE discount_queue SET status='failed',error='deu ruim' WHERE url='https://loja.example/p/falhou'").run();
+ const discountId=sql.prepare("SELECT id FROM discount_queue WHERE url='https://loja.example/p/falhou'").get().id;
+
+ await extensionCapture(captureReq({url:'https://produto.mercadolivre.com.br/MLB-falhou'}),env);
+ sql.prepare("UPDATE telegram_source_queue SET status='failed',error='sem link de afiliado' WHERE chat_id='__ext__:ext-1'").run();
+
+ const res=await extensionSourcePage(new Request('https://manager.example/fontes/extensao-chrome'),env,{});
+ const html=await res.text();
+ assert.match(html,new RegExp(`name="id" value="${discountId}"[\\s\\S]{0,40}Tentar novamente`));
+ const retryForms=(html.match(/action="\/fontes\/extensao-chrome\/retry"/g)||[]).length;
+ assert.equal(retryForms,1); // só o item do discount_queue; o do Mercado Livre (mesmo id, outra tabela) não ganha botão
+ assert.match(html,/Mercado Livre: processado por uma Spider conectada/);
+ assert.match(html,/sem link de afiliado/); // erro do item do Mercado Livre aparece mesmo sem botão de retry
 });
