@@ -231,6 +231,40 @@ export async function mirrorImage(imageUrl: string, config: { account: string; b
   try { return await uploadBytesToFirebase(config, bytes, detected.type, detected.ext, 'extensao-chrome'); } catch { return null; }
 }
 
+// ---- imagem: Amazon não tem og:image no PDP; extrai a foto real do #landingImage do HTML capturado -----------------
+// Mesma prioridade de atributos do AmazonPage.read() da Spider (ProductExtractor.kt): data-old-hires > primeira chave
+// de data-a-dynamic-image > src. Usa HTMLRewriter (nativo do Worker); não testável no Node — ver sanitizeDescriptionHtml.
+
+const AMAZON_IMAGE_IDS: Record<string, true> = { landingImage: true, imgBlkFront: true, 'main-image': true };
+
+/** Só a parte pura (parse do JSON de data-a-dynamic-image), testável fora do HTMLRewriter. */
+export function firstDynamicImageUrl(json: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const key = Object.keys(parsed)[0];
+    return key && /^https?:\/\//i.test(key) ? key : null;
+  } catch { return null; }
+}
+
+export async function extractAmazonImage(html: string): Promise<string | null> {
+  let found: string | null = null;
+  await new HTMLRewriter().on('img', {
+    element(el) {
+      if (found) return;
+      const id = el.getAttribute('id');
+      if (!id || !AMAZON_IMAGE_IDS[id]) return;
+      const hires = el.getAttribute('data-old-hires');
+      if (hires && /^https?:\/\//i.test(hires)) { found = hires; return; }
+      const dynamic = el.getAttribute('data-a-dynamic-image');
+      if (dynamic) { const key = firstDynamicImageUrl(dynamic); if (key) { found = key; return; } }
+      const src = el.getAttribute('src');
+      if (src && /^https?:\/\//i.test(src)) found = src;
+    },
+  }).transform(new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })).text();
+  return found;
+}
+
 // ---- orquestração ---------------------------------------------------------------------------------------------------
 
 type QueueItem = { id: number; url: string; opengraph: string; html_key: string | null; screenshot_key: string | null; page_title: string | null };
@@ -320,9 +354,16 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
 
   let pictureUrl: string | null = null;
   const ogImage = opengraph['og:image'];
-  if (ogImage && /^https?:\/\//i.test(ogImage)) {
+  const needsImage = (ogImage && /^https?:\/\//i.test(ogImage)) || (item.html_key && host.endsWith('amazon.com.br'));
+  if (needsImage) {
     const firebase = await firebaseConfig(env);
-    if (firebase) pictureUrl = await mirrorImage(ogImage, firebase);
+    if (firebase) {
+      if (ogImage && /^https?:\/\//i.test(ogImage)) pictureUrl = await mirrorImage(ogImage, firebase);
+      if (!pictureUrl && item.html_key && host.endsWith('amazon.com.br')) {
+        const htmlObj = await env.CATEGORY_MEDIA.get(item.html_key);
+        if (htmlObj) { const amazonImage = await extractAmazonImage(await htmlObj.text()); if (amazonImage) pictureUrl = await mirrorImage(amazonImage, firebase); }
+      }
+    }
   }
 
   const tags = mergeTags(staticTags(product.priceOriginal ?? product.priceCurrent, product.priceCurrent), product.tags, aiTags);

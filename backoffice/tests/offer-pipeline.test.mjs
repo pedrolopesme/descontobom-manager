@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { generateKeyPairSync } from 'node:crypto';
 import {
   staticTags, mergeTags, priceLooksValid, matchStore, offerSlug, parseVisionProduct,
-  fallbackDescriptionHtml, visionExtract, mirrorImage, prepareExtensionOffers,
+  fallbackDescriptionHtml, visionExtract, mirrorImage, firstDynamicImageUrl, prepareExtensionOffers,
 } from '../src/offer-pipeline.ts';
 
 // ---- funções puras --------------------------------------------------------------------------------------------
@@ -58,6 +58,14 @@ test('descrição: usa o HTML do Editor de IA com o cupom em destaque, ou embrul
   assert.equal(fallbackDescriptionHtml('qualquer coisa', 'Nome', '<p>gerado pela IA</p>', 'Cupom ABC'), '<p>gerado pela IA</p><p><strong>Cupom ABC</strong></p>');
   assert.equal(fallbackDescriptionHtml('Primeiro parágrafo.\n\nSegundo parágrafo.', 'Nome', '', ''), '<p>Primeiro parágrafo.</p><p>Segundo parágrafo.</p>');
   assert.equal(fallbackDescriptionHtml('', 'Nome do Produto', '', ''), '<p>Nome do Produto</p>');
+});
+
+test('firstDynamicImageUrl: primeira chave do JSON de data-a-dynamic-image da Amazon', () => {
+  const real = '{"https://m.media-amazon.com/images/I/61WEmg4XpBL._AC_SX342_.jpg":[342,342],"https://m.media-amazon.com/images/I/61WEmg4XpBL._AC_SX679_.jpg":[679,679]}';
+  assert.equal(firstDynamicImageUrl(real), 'https://m.media-amazon.com/images/I/61WEmg4XpBL._AC_SX342_.jpg');
+  assert.equal(firstDynamicImageUrl('{}'), null);
+  assert.equal(firstDynamicImageUrl('não é json'), null);
+  assert.equal(firstDynamicImageUrl('[1,2,3]'), null);
 });
 
 // ---- visionExtract (mocka só a chamada ao OpenRouter) ----------------------------------------------------------
