@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { generateKeyPairSync } from 'node:crypto';
 import {
   staticTags, mergeTags, priceLooksValid, matchStore, offerSlug, parseVisionProduct,
-  fallbackDescriptionHtml, visionExtract, mirrorImage, cropTopOfScreenshotAndUpload, prepareExtensionOffers,
+  fallbackDescriptionHtml, visionExtract, mirrorImage, prepareExtensionOffers,
 } from '../src/offer-pipeline.ts';
 
 // ---- funções puras --------------------------------------------------------------------------------------------
@@ -106,12 +106,6 @@ test('mirrorImage baixa a imagem, assina o JWT e sobe pro Firebase', async (t) =
 
   globalThis.fetch = async () => new Response('', { status: 404 });
   assert.equal(await mirrorImage('https://img.example/sumiu.png', { account, bucket: 'meu-bucket' }), null);
-});
-
-test('cropTopOfScreenshotAndUpload degrada para null sem derrubar o pipeline quando o WASM não carrega (caso deste harness Node)', async () => {
-  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-  const url = await cropTopOfScreenshotAndUpload(png, { account: '{}', bucket: 'meu-bucket' });
-  assert.equal(url, null); // correção do recorte em si: só verificável sob o Workers (wrangler dev), não aqui
 });
 
 // ---- orquestração completa: reserva -> extrai -> classifica -> SEO -> publica -> conclui -----------------------

@@ -221,38 +221,14 @@ export function fallbackDescriptionHtml(description: string, name: string, aiHtm
   return body + couponHtml;
 }
 
-// ---- imagem: espelha a foto do OpenGraph no Firebase; sem og:image, recorta o topo do próprio print ----------------
-
-async function uploadMirroredBytes(bytes: Uint8Array, config: { account: string; bucket: string }): Promise<string | null> {
-  const detected = detectImageType(bytes); if (!detected) return null;
-  try { return await uploadBytesToFirebase(config, bytes, detected.type, detected.ext, 'extensao-chrome'); } catch { return null; }
-}
+// ---- imagem: espelha a foto do OpenGraph no Firebase (mesmo arquivo nos dois slots; sem recorte/variantes) ----------
 
 export async function mirrorImage(imageUrl: string, config: { account: string; bucket: string }): Promise<string | null> {
   let response: Response; try { response = await fetch(imageUrl); } catch { return null; }
   if (!response.ok) return null;
-  return uploadMirroredBytes(new Uint8Array(await response.arrayBuffer()), config);
-}
-
-/**
- * Sem og:image: recorta o topo do próprio print da extensão (a primeira "tela" da página, onde costuma estar a foto
- * principal do produto) como imagem de fallback, com @cf-wasm/photon (WASM). Import dinâmico porque esse módulo só
- * resolve sob o empacotador do Workers (o wrangler inclui o .wasm no build); sob o Node puro dos testes ele falha ao
- * carregar — aqui isso só degrada esta função pra null, sem quebrar o resto do pipeline nem os outros testes do arquivo.
- * Correção real do recorte: verificada manualmente (wrangler dev/smoke test em produção), não neste harness.
- */
-export async function cropTopOfScreenshotAndUpload(screenshotBytes: Uint8Array, config: { account: string; bucket: string }): Promise<string | null> {
-  try {
-    const { PhotonImage, crop } = await import('@cf-wasm/photon/workerd');
-    const image = PhotonImage.new_from_byteslice(screenshotBytes);
-    try {
-      const width = image.get_width(), height = image.get_height();
-      if (!width || !height) return null;
-      const cropped = crop(image, 0, 0, width, Math.min(width, height));
-      try { return await uploadMirroredBytes(cropped.get_bytes(), config); }
-      finally { cropped.free(); }
-    } finally { image.free(); }
-  } catch (e) { console.error('Falha ao recortar o print para imagem de fallback', e); return null; }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const detected = detectImageType(bytes); if (!detected) return null;
+  try { return await uploadBytesToFirebase(config, bytes, detected.type, detected.ext, 'extensao-chrome'); } catch { return null; }
 }
 
 // ---- orquestração ---------------------------------------------------------------------------------------------------
@@ -344,10 +320,9 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
 
   let pictureUrl: string | null = null;
   const ogImage = opengraph['og:image'];
-  const firebase = await firebaseConfig(env);
-  if (firebase) {
-    if (ogImage && /^https?:\/\//i.test(ogImage)) pictureUrl = await mirrorImage(ogImage, firebase);
-    if (!pictureUrl) pictureUrl = await cropTopOfScreenshotAndUpload(screenshotBytes, firebase);
+  if (ogImage && /^https?:\/\//i.test(ogImage)) {
+    const firebase = await firebaseConfig(env);
+    if (firebase) pictureUrl = await mirrorImage(ogImage, firebase);
   }
 
   const tags = mergeTags(staticTags(product.priceOriginal ?? product.priceCurrent, product.priceCurrent), product.tags, aiTags);
