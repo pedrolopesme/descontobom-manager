@@ -286,6 +286,19 @@ test('mirrorImage baixa a imagem, assina o JWT e sobe pro Firebase', async (t) =
 
   globalThis.fetch = async () => new Response('', { status: 404 });
   assert.equal(await mirrorImage('https://img.example/sumiu.png', { account, bucket: 'meu-bucket' }), null);
+
+
+  // falha transitória na primeira tentativa (ex.: a CDN da loja caiu por um instante): recupera na segunda
+  let attempts = 0;
+  globalThis.fetch = async (u) => {
+    if (String(u) === 'https://img.example/foto.png') { attempts++; return attempts === 1 ? new Response('', { status: 503 }) : new Response(png, { status: 200 }); }
+    if (String(u) === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'tok-123' });
+    if (String(u).startsWith('https://storage.googleapis.com/upload/storage/v1/b/meu-bucket/o')) return new Response('{}', { status: 200 });
+    throw new Error('fetch inesperado: ' + u);
+  };
+  const recovered = await mirrorImage('https://img.example/foto.png', { account, bucket: 'meu-bucket' });
+  assert.match(recovered, /^https:\/\/firebasestorage\.googleapis\.com\/v0\/b\/meu-bucket\/o\/extensao-chrome%2F/);
+  assert.equal(attempts, 2);
 });
 
 // ---- orquestração completa: reserva -> extrai -> classifica -> SEO -> publica -> conclui -----------------------

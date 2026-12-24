@@ -292,12 +292,18 @@ export function fallbackDescriptionHtml(description: string, name: string, aiHtm
 
 // ---- imagem: espelha a foto do OpenGraph no Firebase (mesmo arquivo nos dois slots; sem recorte/variantes) ----------
 
-export async function mirrorImage(imageUrl: string, config: { account: string; bucket: string }): Promise<string | null> {
+async function mirrorImageOnce(imageUrl: string, config: { account: string; bucket: string }): Promise<string | null> {
   let response: Response; try { response = await fetch(imageUrl); } catch { return null; }
   if (!response.ok) return null;
   const bytes = new Uint8Array(await response.arrayBuffer());
   const detected = detectImageType(bytes); if (!detected) return null;
   try { return await uploadBytesToFirebase(config, bytes, detected.type, detected.ext, 'extensao-chrome'); } catch { return null; }
+}
+
+/** Repete uma vez em caso de falha transitória (download da CDN da loja ou upload pro Firebase), mesmo espírito do
+ * retry de fetchStructuredDetails: uma falha pontual nessa etapa publicava a oferta sem nenhuma imagem, em silêncio. */
+export async function mirrorImage(imageUrl: string, config: { account: string; bucket: string }): Promise<string | null> {
+  return (await mirrorImageOnce(imageUrl, config)) ?? (await mirrorImageOnce(imageUrl, config));
 }
 
 // ---- imagem: Amazon não tem og:image no PDP; extrai a foto real do #landingImage do HTML capturado -----------------
