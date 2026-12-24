@@ -5,7 +5,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import {
   staticTags, mergeTags, priceLooksValid, matchStore, offerSlug, parseVisionProduct,
   fallbackDescriptionHtml, visionExtract, mirrorImage, firstDynamicImageUrl, prepareExtensionOffers,
-  parseStructuredDetails,
+  parseStructuredDetails, fetchStructuredDetails,
 } from '../src/offer-pipeline.ts';
 
 // ---- funções puras --------------------------------------------------------------------------------------------
@@ -90,6 +90,23 @@ test('parseStructuredDetails: filtro anti-alucinação (só aceita valor/texto q
   assert.deepEqual(valid.technicalSpecs, [{ label: 'Tipo', value: 'sem óleo' }]);
   assert.deepEqual(valid.sellingPoints, [{ title: 'Fácil de limpar', description: 'Praticidade no dia a dia' }]);
   assert.deepEqual(valid.usageSteps, [{ text: '10% OFF com o código FRITA10', couponCode: 'FRITA10' }]);
+});
+
+test('fetchStructuredDetails: repete uma vez em caso de falha de rede/HTTP antes de desistir (regressão: falha transitória do OpenRouter deixava a oferta sem detalhes)', async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const product = { name: 'Produto X', description: 'Tela de 6 polegadas e bateria de longa duração.', coupon: '' };
+
+  let attempts = 0;
+  globalThis.fetch = async () => { attempts++; if (attempts === 1) return new Response('', { status: 429 }); return Response.json({ choices: [{ message: { content: '{"response":{"technical_specs":[{"label":"Tela","value":"6 polegadas"}],"selling_points":[],"usage_steps":[]}}' } }] }); };
+  const recovered = await fetchStructuredDetails('key', 'model', product, 'instruções');
+  assert.equal(attempts, 2);
+  assert.deepEqual(recovered.technicalSpecs, [{ label: 'Tela', value: '6 polegadas' }]);
+
+  attempts = 0;
+  globalThis.fetch = async () => { attempts++; return new Response('', { status: 429 }); };
+  assert.equal(await fetchStructuredDetails('key', 'model', product, 'instruções'), null);
+  assert.equal(attempts, 2); // repete uma vez, não mais
 });
 
 // ---- visionExtract (mocka só a chamada ao OpenRouter) ----------------------------------------------------------

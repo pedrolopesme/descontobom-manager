@@ -240,12 +240,14 @@ export function parseStructuredDetails(raw: unknown, product: { name: string; de
   return { technicalSpecs, sellingPoints, usageSteps };
 }
 
-/** Chama a IA (modelo do Editor) e devolve os detalhes já filtrados, ou null se a extração falhar (mantém sem detalhes). */
+/** Chama a IA (modelo do Editor) e devolve os detalhes já filtrados, ou null se a extração falhar (mantém sem detalhes).
+ * Essa chamada é a última de uma sequência longa (visão, classificação, descrição, SEO) no mesmo ciclo do item,
+ * então repete uma vez em caso de falha de rede/HTTP (ex.: limite de requisições transitório do OpenRouter). */
 export async function fetchStructuredDetails(apiKey: string, model: string, product: { name: string; description: string; coupon: string }, instructions: string): Promise<StructuredDetails | null> {
   const prompt = instructions + STRUCTURED_SUFFIX + `\nTítulo: ${product.name}\nDescrição: ${product.description}\nCondições extraídas: ${product.coupon}`;
+  const call = () => post('/api/v1/chat/completions', apiKey, { model, temperature: 0.4, max_tokens: 2500, response_format: { type: 'json_object' }, usage: { include: true }, messages: [{ role: 'user', content: prompt }] });
   let result: any;
-  try { result = await post('/api/v1/chat/completions', apiKey, { model, temperature: 0.4, max_tokens: 2500, response_format: { type: 'json_object' }, usage: { include: true }, messages: [{ role: 'user', content: prompt }] }); }
-  catch { return null; }
+  try { result = await call(); } catch { try { result = await call(); } catch { return null; } }
   const text = result?.choices?.[0]?.message?.content;
   if (typeof text !== 'string') return null;
   const a = text.indexOf('{'), b = text.lastIndexOf('}'); if (a < 0 || b <= a) return null;
