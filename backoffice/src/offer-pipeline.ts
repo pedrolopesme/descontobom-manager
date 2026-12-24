@@ -258,19 +258,13 @@ export async function prepareExtensionOffers(env: Env): Promise<void> {
 
 async function claimNext(env: Env): Promise<QueueItem | null> {
   const now = new Date().toISOString(), until = new Date(Date.now() + LEASE_MS).toISOString(), token = crypto.randomUUID();
-  const row = await env.DB.prepare(`UPDATE telegram_source_queue SET status='leased',lease_token=?,lease_spider='__worker__',lease_until=?,attempts=attempts+1 WHERE id=(SELECT q.id FROM telegram_source_queue q JOIN extensions e ON e.id=SUBSTR(q.chat_id,9) WHERE q.chat_id LIKE '__ext__:%' AND (q.status='pending' OR (q.status='leased' AND q.lease_until<?)) AND e.enabled=1 ORDER BY q.id ASC LIMIT 1) RETURNING id,url`)
-    .bind(token, until, now).first<{ id: number; url: string }>();
-  if (!row) return null;
-  const capture = await env.DB.prepare('SELECT opengraph,html_key,screenshot_key,page_title FROM extension_captures WHERE queue_id=?').bind(row.id).first<{ opengraph: string; html_key: string | null; screenshot_key: string | null; page_title: string | null }>();
-  return { id: row.id, url: row.url, opengraph: capture?.opengraph || '{}', html_key: capture?.html_key || null, screenshot_key: capture?.screenshot_key || null, page_title: capture?.page_title || null };
+  return await env.DB.prepare(`UPDATE discount_queue SET status='leased',lease_token=?,lease_until=?,attempts=attempts+1 WHERE id=(SELECT q.id FROM discount_queue q JOIN extensions e ON e.id=q.extension_id WHERE (q.status='pending' OR (q.status='leased' AND q.lease_until<?)) AND e.enabled=1 ORDER BY q.id ASC LIMIT 1) RETURNING id,url,opengraph,html_key,screenshot_key,page_title`)
+    .bind(token, until, now).first<QueueItem>();
 }
 
 async function finish(env: Env, id: number, status: 'done' | 'failed', error: string | null, siteUrl: string | null = null): Promise<void> {
   const now = new Date().toISOString();
-  await env.DB.batch([
-    env.DB.prepare("INSERT INTO telegram_source_notices(queue_id,status,site_url,error) VALUES(?,'internal',?,NULL) ON CONFLICT(queue_id) DO UPDATE SET status='internal',site_url=excluded.site_url,error=NULL").bind(id, siteUrl || ''),
-    env.DB.prepare('UPDATE telegram_source_queue SET status=?,error=?,completed_at=?,lease_token=NULL,lease_spider=NULL,lease_until=NULL WHERE id=?').bind(status, error, now, id),
-  ]);
+  await env.DB.prepare('UPDATE discount_queue SET status=?,error=?,completed_at=?,site_url=?,lease_token=NULL,lease_until=NULL WHERE id=?').bind(status, error, now, siteUrl || '', id).run();
 }
 
 async function processOne(env: Env, item: QueueItem): Promise<void> {

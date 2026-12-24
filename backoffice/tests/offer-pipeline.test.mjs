@@ -115,9 +115,7 @@ function databases() {
   dbSql.exec(`
     CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE extensions(id TEXT PRIMARY KEY, name TEXT, key_hash TEXT, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT, last_seen TEXT);
-    CREATE TABLE extension_captures(queue_id INTEGER PRIMARY KEY, extension_id TEXT, opengraph TEXT, html_key TEXT, screenshot_key TEXT, page_title TEXT, created_at TEXT);
-    CREATE TABLE telegram_source_queue(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, url TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL, lease_token TEXT, lease_spider TEXT, lease_until TEXT, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, completed_at TEXT, UNIQUE(chat_id,message_id,url));
-    CREATE TABLE telegram_source_notices(queue_id INTEGER PRIMARY KEY, status TEXT NOT NULL, site_url TEXT NOT NULL DEFAULT '', error TEXT);
+    CREATE TABLE discount_queue(id INTEGER PRIMARY KEY AUTOINCREMENT, extension_id TEXT NOT NULL, url TEXT NOT NULL, opengraph TEXT NOT NULL DEFAULT '{}', html_key TEXT, screenshot_key TEXT, page_title TEXT, status TEXT NOT NULL DEFAULT 'pending', lease_token TEXT, lease_until TEXT, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, site_url TEXT, created_at TEXT NOT NULL, completed_at TEXT);
   `);
   const db = sqliteEnv(dbSql);
   const catalogSql = new DatabaseSync(':memory:');
@@ -147,8 +145,8 @@ test('prepara e publica uma oferta da extensão de ponta a ponta (sem imagem, co
 
   dbSql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').run('ext-1', 'Notebook', 'hash', new Date().toISOString());
   const now = new Date().toISOString();
-  dbSql.prepare("INSERT INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES('__ext__:ext-1',1,'https://www.aliexpress.com/item/123.html',?,'pending')").run(now);
-  dbSql.prepare('INSERT INTO extension_captures(queue_id,extension_id,opengraph,html_key,screenshot_key,page_title,created_at) VALUES(1,?,?,NULL,?,?,?)').run('ext-1', JSON.stringify({ 'og:title': 'Fritadeira Elétrica X' }), 'extensoes/ext-1/print.png', 'Fritadeira Elétrica X', now);
+  dbSql.prepare("INSERT INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,page_title,created_at,status) VALUES(?,?,?,NULL,?,?,?,'pending')")
+    .run('ext-1', 'https://www.aliexpress.com/item/123.html', JSON.stringify({ 'og:title': 'Fritadeira Elétrica X' }), 'extensoes/ext-1/print.png', 'Fritadeira Elétrica X', now);
   for (const [key, value] of Object.entries({ siteUrl: 'https://descontobom.com', visionModel: 'test/vision', editorModel: 'test/editor', categoryEnabled: '1', editorTags: '1', editorSeoTitle: '1', editorSeoDescription: '1' })) dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run(key, value);
   dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('visionApiKey', await encrypt('openrouter-key'));
   dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('siteApiKey', await encrypt('site-key'));
@@ -176,10 +174,9 @@ test('prepara e publica uma oferta da extensão de ponta a ponta (sem imagem, co
 
   await prepareExtensionOffers(env);
 
-  const row = dbSql.prepare('SELECT status,error,lease_token FROM telegram_source_queue WHERE id=1').get();
+  const row = dbSql.prepare('SELECT status,error,lease_token,site_url FROM discount_queue WHERE id=1').get();
   assert.equal(row.status, 'done'); assert.equal(row.error, null); assert.equal(row.lease_token, null);
-  const notice = dbSql.prepare('SELECT status,site_url FROM telegram_source_notices WHERE queue_id=1').get();
-  assert.equal(notice.status, 'internal'); assert.match(notice.site_url, /^https:\/\/descontobom\.com\/promocao\//);
+  assert.match(row.site_url, /^https:\/\/descontobom\.com\/promocao\//);
 
   const [, publishBody] = calls.find(([kind]) => kind === 'publish');
   assert.equal(publishBody.name, 'Fritadeira Elétrica X');
@@ -198,14 +195,13 @@ test('sem print capturado falha sem chamar nenhuma IA', async (t) => {
   const { dbSql, db, catalogDb } = databases();
   const now = new Date().toISOString();
   dbSql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').run('ext-1', 'X', 'hash', now);
-  dbSql.prepare("INSERT INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES('__ext__:ext-1',1,'https://loja.example/p/1',?,'pending')").run(now);
-  dbSql.prepare('INSERT INTO extension_captures(queue_id,extension_id,opengraph,html_key,screenshot_key,page_title,created_at) VALUES(1,?,?,NULL,NULL,NULL,?)').run('ext-1', '{}', now);
+  dbSql.prepare("INSERT INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,page_title,created_at,status) VALUES('ext-1','https://loja.example/p/1','{}',NULL,NULL,NULL,?,'pending')").run(now);
   let fetchCalled = false;
   const original = globalThis.fetch; globalThis.fetch = async () => { fetchCalled = true; throw new Error('não deveria chamar fetch'); };
   t.after(() => { globalThis.fetch = original; });
   await prepareExtensionOffers({ DB: db, CATALOG_DB: catalogDb });
   assert.equal(fetchCalled, false);
-  const row = dbSql.prepare('SELECT status,error FROM telegram_source_queue WHERE id=1').get();
+  const row = dbSql.prepare('SELECT status,error FROM discount_queue WHERE id=1').get();
   assert.equal(row.status, 'failed'); assert.match(row.error, /print/i);
 });
 
@@ -213,9 +209,8 @@ test('não reserva item de extensão desativada', async () => {
   const { dbSql, db, catalogDb } = databases();
   const now = new Date().toISOString();
   dbSql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,0,?)').run('ext-1', 'X', 'hash', now);
-  dbSql.prepare("INSERT INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES('__ext__:ext-1',1,'https://loja.example/p/1',?,'pending')").run(now);
-  dbSql.prepare('INSERT INTO extension_captures(queue_id,extension_id,opengraph,html_key,screenshot_key,page_title,created_at) VALUES(1,?,?,NULL,NULL,NULL,?)').run('ext-1', '{}', now);
+  dbSql.prepare("INSERT INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,page_title,created_at,status) VALUES('ext-1','https://loja.example/p/1','{}',NULL,NULL,NULL,?,'pending')").run(now);
   await prepareExtensionOffers({ DB: db, CATALOG_DB: catalogDb });
-  const row = dbSql.prepare('SELECT status FROM telegram_source_queue WHERE id=1').get();
+  const row = dbSql.prepare('SELECT status FROM discount_queue WHERE id=1').get();
   assert.equal(row.status, 'pending'); // intocado: extensão desativada
 });

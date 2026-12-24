@@ -1,9 +1,8 @@
 // Fonte "Extensão do Chrome": o usuário navega em um e-commerce e envia o produto da aba atual para o Manager.
 // A extensão captura o HTML visível, um print da aba e os itens relevantes do OpenGraph e envia para /api/extension/capture
-// autenticada por uma chave UUID por instalação (tabela extensions, igual ao padrão das Spiders). O link entra na mesma fila
-// que o envio manual e o Telegram (telegram_source_queue, chat_id='__ext__:<id>') e passa pelo mesmo processamento de uma
-// Spider conectada (crawler, classificação por IA e publicação); html/print/OpenGraph ficam em extension_captures só para
-// conferência no Manager.
+// autenticada por uma chave UUID por instalação (tabela extensions, igual ao padrão das Spiders). O link entra em uma fila
+// própria (discount_queue), processada pelo próprio Worker (offer-pipeline.ts, cron por minuto): classificação por IA,
+// descrição/SEO e publicação — sem depender de uma Spider conectada nem compartilhar fila com o Telegram/envio manual.
 import { encrypt, decrypt } from './crypto';
 import { adminify } from './admin';
 
@@ -15,8 +14,6 @@ const digest = async (s: string) => Array.from(new Uint8Array(await crypto.subtl
 const CORS_HEADERS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, x-api-key', 'Access-Control-Max-Age': '86400' };
 const response = (x: object, status = 200) => Response.json(x, { status, headers: { 'Cache-Control': 'no-store', ...CORS_HEADERS } });
 
-/** Prefixo do chat_id na fila compartilhada com o Telegram/envio manual; o restante é o id da extensão. */
-export const CHAT_PREFIX = '__ext__:';
 const R2_PREFIX = 'extensoes/';
 const MAX_HTML = 3_000_000;
 const MAX_SCREENSHOT = 8_000_000; // print da página inteira (rola e cola); a extensão já reduz a imagem para caber aqui
@@ -97,12 +94,10 @@ export async function extensionCapture(req: Request, env: Env): Promise<Response
     if (env.CATEGORY_MEDIA) { htmlKey = `${R2_PREFIX}${ext.id}/${crypto.randomUUID()}.html`; await env.CATEGORY_MEDIA.put(htmlKey, new TextEncoder().encode(body.html), { httpMetadata: { contentType: 'text/plain; charset=utf-8' } }); }
   }
   const now = new Date().toISOString();
-  const messageId = Date.now() * 1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 1000);
-  const insert = await env.DB.prepare("INSERT OR IGNORE INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES(?,?,?,?,'pending')").bind(CHAT_PREFIX + ext.id, messageId, body.url, now).run();
+  const insert = await env.DB.prepare("INSERT OR IGNORE INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,page_title,created_at,status) VALUES(?,?,?,?,?,?,?,'pending')")
+    .bind(ext.id, body.url, JSON.stringify(body.opengraph), htmlKey, screenshotKey, body.title || null, now).run();
   await env.DB.prepare('UPDATE extensions SET last_seen=? WHERE id=?').bind(now, ext.id).run();
   if (!insert.meta.changes) return response({ ok: true, status: 'duplicate' });
-  await env.DB.prepare('INSERT INTO extension_captures(queue_id,extension_id,opengraph,html_key,screenshot_key,page_title,created_at) VALUES(?,?,?,?,?,?,?)')
-    .bind(insert.meta.last_row_id, ext.id, JSON.stringify(body.opengraph), htmlKey, screenshotKey, body.title || null, now).run();
   return response({ ok: true, status: 'queued' });
 }
 
@@ -113,15 +108,15 @@ export async function extensionSubmissions(req: Request, env: Env): Promise<Resp
   const key = req.headers.get('x-api-key') || ''; if (!idPattern.test(key)) return response({ error: 'Chave inválida' }, 401);
   const ext = await env.DB.prepare('SELECT id FROM extensions WHERE key_hash=?').bind(await digest(key.toLowerCase())).first<{ id: string }>();
   if (!ext) return response({ error: 'Chave inválida' }, 401);
-  const rows = await env.DB.prepare("SELECT q.id,q.url,q.status,q.created_at,c.page_title,n.site_url FROM telegram_source_queue q JOIN extension_captures c ON c.queue_id=q.id LEFT JOIN telegram_source_notices n ON n.queue_id=q.id WHERE q.chat_id=? ORDER BY q.id DESC LIMIT 20")
-    .bind(CHAT_PREFIX + ext.id).all<{ id: number; url: string; status: string; created_at: string; page_title: string | null; site_url: string | null }>();
+  const rows = await env.DB.prepare('SELECT id,url,status,created_at,page_title,site_url FROM discount_queue WHERE extension_id=? ORDER BY id DESC LIMIT 20')
+    .bind(ext.id).all<{ id: number; url: string; status: string; created_at: string; page_title: string | null; site_url: string | null }>();
   return response({ items: rows.results.map(r => ({ id: r.id, url: r.url, title: r.page_title, status: r.status, created_at: r.created_at, site_url: r.site_url || null })) });
 }
 
 /** Remove, periodicamente, as capturas de itens já concluídos (sucesso ou falha) há mais de 30 dias. */
 export async function cleanExtensionCaptures(env: Env): Promise<void> {
   const cutoff = new Date(Date.now() - 30 * 86_400_000).toISOString();
-  const rows = await env.DB.prepare("SELECT q.id AS id,c.html_key,c.screenshot_key FROM telegram_source_queue q JOIN extension_captures c ON c.queue_id=q.id WHERE q.chat_id LIKE '__ext__:%' AND q.status IN ('done','failed') AND q.completed_at IS NOT NULL AND q.completed_at<? LIMIT 500")
+  const rows = await env.DB.prepare("SELECT id,html_key,screenshot_key FROM discount_queue WHERE status IN ('done','failed') AND completed_at IS NOT NULL AND completed_at<? LIMIT 500")
     .bind(cutoff).all<{ id: number; html_key: string | null; screenshot_key: string | null }>();
   if (!rows.results.length) return;
   if (env.CATEGORY_MEDIA) {
@@ -129,7 +124,7 @@ export async function cleanExtensionCaptures(env: Env): Promise<void> {
     const keys = rows.results.flatMap(r => [r.html_key, r.screenshot_key]).filter((k): k is string => !!k);
     await Promise.all(keys.map(k => bucket.delete(k).catch(e => console.error('Falha ao apagar captura da extensão', k, e))));
   }
-  await env.DB.batch(rows.results.flatMap(r => [env.DB.prepare('DELETE FROM extension_captures WHERE queue_id=?').bind(r.id), env.DB.prepare('DELETE FROM telegram_source_queue WHERE id=?').bind(r.id)]));
+  await env.DB.batch(rows.results.map(r => env.DB.prepare('DELETE FROM discount_queue WHERE id=?').bind(r.id)));
 }
 
 const wrap = (title: string, body: string, style = '') => adminify(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Manager</title><style>${STYLE}${style}</style></head><body><header></header><main>${body}</main></body></html>`, 'sources');
@@ -148,7 +143,7 @@ function queueCard(rows: { id: number; url: string; status: string; error: strin
     const thumb = r.screenshot_key ? `<img class="ext-thumb" src="/fontes/extensao-chrome/captura?id=${r.id}&amp;tipo=print" alt="Print da página enviada">` : '';
     return `<article class="queue-item"><div class="queue-top"><span class="queue-status queue-${esc(r.status)}">${esc(statusLabels[r.status] || r.status)}</span><time datetime="${esc(r.created_at)}">${esc(time)} · Brasília</time></div><div class="queue-content"><div class="queue-icon" aria-hidden="true">🧩</div><div class="queue-link"><strong title="${esc(title)}">${esc(title)}</strong><span>${esc(r.name)} · ${esc(host)}</span><span title="${esc(r.url)}">${esc(address)}</span></div>${link ? `<a class="queue-open" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Abrir página ↗</a>` : ''}${r.html_key ? `<a class="queue-open" href="/fontes/extensao-chrome/captura?id=${r.id}&amp;tipo=html">Baixar HTML</a>` : ''}</div>${thumb}${r.error ? `<p class="queue-error">${esc(r.error)}</p>` : ''}${r.status === 'failed' ? `<form method="post" action="/fontes/extensao-chrome/retry"><input type="hidden" name="id" value="${r.id}"><button>Tentar novamente</button></form>` : ''}</article>`;
   }).join('');
-  return `<section class="card ext-card"><h2>Produtos recebidos</h2><p class="sub">Até 100 envios recentes, do mais novo ao mais antigo. Uma Spider conectada processa e publica cada item.</p>${items || '<div class="queue-empty">Nenhum produto recebido ainda.</div>'}</section>`;
+  return `<section class="card ext-card"><h2>Produtos recebidos</h2><p class="sub">Até 100 envios recentes, do mais novo ao mais antigo. Processado automaticamente pelo Manager (sem precisar de Spider).</p>${items || '<div class="queue-empty">Nenhum produto recebido ainda.</div>'}</section>`;
 }
 
 /** Rotas de /fontes/extensao-chrome: cadastro/ativação das extensões (uuids) e a fila de produtos recebidos. */
@@ -159,7 +154,7 @@ export async function extensionSourcePage(request: Request, env: Env, headers: R
     if (request.method !== 'GET') return new Response('Método não permitido', { status: 405, headers });
     const id = Number(url.searchParams.get('id')); const tipo = url.searchParams.get('tipo');
     if (!Number.isSafeInteger(id) || !['html', 'print'].includes(tipo || '')) return new Response('Dados inválidos', { status: 400, headers });
-    const row = await env.DB.prepare('SELECT html_key,screenshot_key FROM extension_captures WHERE queue_id=?').bind(id).first<{ html_key: string | null; screenshot_key: string | null }>();
+    const row = await env.DB.prepare('SELECT html_key,screenshot_key FROM discount_queue WHERE id=?').bind(id).first<{ html_key: string | null; screenshot_key: string | null }>();
     const key = tipo === 'html' ? row?.html_key : row?.screenshot_key;
     if (!row || !key || !env.CATEGORY_MEDIA) return new Response('Captura não encontrada', { status: 404, headers });
     const object = await env.CATEGORY_MEDIA.get(key); if (!object) return new Response('Captura não encontrada', { status: 404, headers });
@@ -209,7 +204,7 @@ export async function extensionSourcePage(request: Request, env: Env, headers: R
     if (request.method !== 'POST') return new Response('Método não permitido', { status: 405, headers });
     if (request.headers.get('Origin') !== url.origin) return new Response('Origem inválida', { status: 403, headers });
     const id = Number((await request.formData()).get('id')); if (!Number.isSafeInteger(id) || id < 1) return new Response('Item inválido', { status: 400, headers });
-    await env.DB.prepare("UPDATE telegram_source_queue SET status='pending',error=NULL,completed_at=NULL WHERE id=? AND chat_id LIKE '__ext__:%' AND status='failed' AND NOT EXISTS (SELECT 1 FROM telegram_source_queue q WHERE q.url=telegram_source_queue.url AND q.status IN ('pending','leased'))").bind(id).run();
+    await env.DB.prepare("UPDATE discount_queue SET status='pending',error=NULL,completed_at=NULL WHERE id=? AND status='failed' AND NOT EXISTS (SELECT 1 FROM discount_queue q WHERE q.url=discount_queue.url AND q.status IN ('pending','leased'))").bind(id).run();
     return new Response(null, { status: 303, headers: { Location: back, 'Cache-Control': 'no-store' } });
   }
 
@@ -231,14 +226,14 @@ export async function extensionSourcePage(request: Request, env: Env, headers: R
   if (request.method !== 'GET') return new Response('Método não permitido', { status: 405, headers });
   const [extensions, queue] = await Promise.all([
     env.DB.prepare('SELECT id,name,enabled,created_at,last_seen FROM extensions ORDER BY created_at DESC').all<{ id: string; name: string; enabled: number; created_at: string; last_seen: string | null }>(),
-    env.DB.prepare("SELECT q.id,q.url,q.status,q.error,q.created_at,SUBSTR(q.chat_id,9) AS extension_id,e.name,c.opengraph,c.html_key,c.screenshot_key,c.page_title FROM telegram_source_queue q JOIN extension_captures c ON c.queue_id=q.id LEFT JOIN extensions e ON e.id=SUBSTR(q.chat_id,9) WHERE q.chat_id LIKE '__ext__:%' ORDER BY q.id DESC LIMIT 100").all<{ id: number; url: string; status: string; error: string | null; created_at: string; extension_id: string; name: string | null; opengraph: string; html_key: string | null; screenshot_key: string | null; page_title: string | null }>(),
+    env.DB.prepare("SELECT q.id,q.url,q.status,q.error,q.created_at,q.extension_id,e.name,q.opengraph,q.html_key,q.screenshot_key,q.page_title FROM discount_queue q LEFT JOIN extensions e ON e.id=q.extension_id ORDER BY q.id DESC LIMIT 100").all<{ id: number; url: string; status: string; error: string | null; created_at: string; extension_id: string; name: string | null; opengraph: string; html_key: string | null; screenshot_key: string | null; page_title: string | null }>(),
   ]);
   const rows = extensions.results.map(e => {
     const last = e.last_seen ? esc(e.last_seen.replace('T', ' ').slice(0, 16)) + ' UTC' : 'Nunca recebeu um envio';
     return `<div class="ext-row"><div><strong>${esc(e.name)}</strong><span class="status">${e.enabled ? 'Ativa' : 'Desativada'} · Cadastrada em ${esc(e.created_at.replace('T', ' ').slice(0, 16))} UTC · Último envio: ${last}</span></div><div class="ext-actions"><a class="button" href="${back}/chave?id=${encodeURIComponent(e.id)}">Ver chave</a><form method="post" action="${back}/toggle"><input type="hidden" name="id" value="${esc(e.id)}"><input type="hidden" name="enabled" value="${e.enabled ? '0' : '1'}"><button>${e.enabled ? 'Desativar' : 'Ativar'}</button></form>${!e.enabled ? `<form method="post" action="${back}/delete" onsubmit="return confirm('Excluir esta extensão? A chave deixará de funcionar.')"><input type="hidden" name="id" value="${esc(e.id)}"><button class="danger">Excluir</button></form>` : ''}</div></div>`;
   }).join('');
   const queueRows = queue.results.map(r => ({ ...r, name: r.name || 'Extensão removida' }));
-  const body = `<a href="/fontes">← Fontes</a><h1>Fonte: Extensão do Chrome</h1><p>Produtos enviados pela extensão do Chrome instalada manualmente nos navegadores do time entram na fila; uma Spider conectada processa e publica cada item, com classificação por IA.</p>` +
+  const body = `<a href="/fontes">← Fontes</a><h1>Fonte: Extensão do Chrome</h1><p>Produtos enviados pela extensão do Chrome instalada manualmente nos navegadores do time entram numa fila própria, processada automaticamente pelo Manager a cada minuto (sem precisar de Spider), com classificação por IA, descrição/SEO e publicação.</p>` +
     `<section class="card ext-card"><h2>Nova extensão</h2><p>Uma chave UUID exclusiva será gerada para configurar a extensão no navegador.</p><form class="ext-form" method="post" action="${back}"><label>Nome<input name="name" required maxlength="100" placeholder="Ex.: Notebook do João"></label><button>Cadastrar extensão</button></form></section>` +
     `<section class="card ext-card"><h2>Extensões cadastradas</h2>${rows || '<div class="queue-empty">Nenhuma extensão cadastrada ainda.</div>'}</section>` +
     queueCard(queueRows);
