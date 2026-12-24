@@ -199,6 +199,52 @@ test('prepara e publica uma oferta da extensão de ponta a ponta (sem imagem, co
   assert.ok(calls.some(([kind, body]) => kind === 'classify' && body.model === 'test/editor'));
 });
 
+test('categoryModel do tipo Jev (typesafe/jev-*) usa o endpoint de decisões, não o chat normal (regressão: categoria sempre vazia em produção)', async (t) => {
+  const { dbSql, catalogSql, db, catalogDb } = databases();
+  const { SETTINGS_ENCRYPTION_KEY, encrypt } = await encryptedSettings();
+  const env = { DB: db, CATALOG_DB: catalogDb, SETTINGS_ENCRYPTION_KEY };
+
+  dbSql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').run('ext-1', 'Notebook', 'hash', new Date().toISOString());
+  const now = new Date().toISOString();
+  dbSql.prepare("INSERT INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,page_title,created_at,status) VALUES(?,?,?,NULL,?,?,?,'pending')")
+    .run('ext-1', 'https://www.amazon.com.br/produto/dp/B01', JSON.stringify({}), 'extensoes/ext-1/print.png', 'Fritadeira Elétrica X', now);
+  for (const [key, value] of Object.entries({ siteUrl: 'https://descontobom.com', visionModel: 'test/vision', editorModel: 'test/editor', categoryModel: 'typesafe/jev-1.14', categoryEnabled: '1', editorTags: '1' })) dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run(key, value);
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('visionApiKey', await encrypt('openrouter-key'));
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('siteApiKey', await encrypt('site-key'));
+  catalogSql.prepare("INSERT INTO stores(id,name,domain) VALUES(1,'Amazon','amazon.com.br')").run();
+  catalogSql.prepare("INSERT INTO categories(id,name,description) VALUES(1,'Eletroportáteis','')").run();
+
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  env.CATEGORY_MEDIA = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
+
+  const calls = [];
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u === 'https://descontobom.com/api/promotions') { calls.push(['publish', JSON.parse(init.body)]); return new Response('', { status: 201 }); }
+    if (u === 'https://openrouter.ai/api/alpha/decisions') { const body = JSON.parse(init.body); calls.push(['decisions', body]); return Response.json({ answers: { category_1: { noul: 0.92 } } }); }
+    const body = JSON.parse(init.body);
+    const content = body.messages[0].content;
+    if (Array.isArray(content)) { calls.push(['vision', body]); return Response.json({ choices: [{ message: { content: JSON.stringify({ is_product_page: true, name: 'Fritadeira Elétrica X', price_current: 89.9, price_original: 179.9, rating: 4.7, rating_count: 230, description: 'Fritadeira sem óleo compacta', coupon: {}, tags: [] }) } }] }); }
+    if (content.includes('Sugira até 5 tags') && !content.includes('Classifique o produto')) { calls.push(['tags', body]); return Response.json({ choices: [{ message: { content: '{"response":{"tags":["Eletroportátil"]}}' } }] }); }
+    throw new Error('chamada inesperada: ' + content.slice(0, 120));
+  };
+
+  await prepareExtensionOffers(env);
+
+  const row = dbSql.prepare('SELECT status,error FROM discount_queue WHERE id=1').get();
+  assert.equal(row.status, 'done'); assert.equal(row.error, null);
+
+  const [, publishBody] = calls.find(([kind]) => kind === 'publish');
+  assert.deepEqual(publishBody.categories, [{ id: 1 }]); // a categoria chegou: não ficou vazia por causa do modelo Jev
+  assert.ok(publishBody.tags.includes('eletroportatil'));
+  const [, decisionBody] = calls.find(([kind]) => kind === 'decisions');
+  assert.equal(decisionBody.model, 'typesafe/jev-1.14');
+  assert.ok(decisionBody.questions.category_1); // uma pergunta noul por categoria, não um prompt de chat
+  assert.ok(calls.some(([kind, body]) => kind === 'tags' && body.model === 'test/editor')); // tags no editorModel, não no Jev
+});
+
 test('sem print capturado falha sem chamar nenhuma IA', async (t) => {
   const { dbSql, db, catalogDb } = databases();
   const now = new Date().toISOString();

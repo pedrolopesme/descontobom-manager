@@ -3,7 +3,7 @@
 // mesmos prompts de classify.ts/Editor.kt) e publica via POST {siteUrl}/api/promotions — a mesma API que a Spider usa.
 // Mantém os prompts e o contrato em sincronia com VisionCrawler.kt, Editor.kt e Publisher.kt da Spider.
 import { decrypt } from './crypto.ts';
-import { post, chat, buildBase, DESCRIPTION_PROMPT, type Category } from './classify.ts';
+import { post, chat, decisions, buildBase, DESCRIPTION_PROMPT, type Category } from './classify.ts';
 import { firebaseConfig, uploadBytesToFirebase, detectImageType } from './upload.ts';
 
 interface Env { DB: D1Database; CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket; SETTINGS_ENCRYPTION_KEY?: string }
@@ -334,10 +334,24 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
 
   let categoryIds: number[] = [], aiTags: Tag[] = [];
   if (categoryEnabled || editorTags) {
+    // Mesma lógica de classify.ts::reclassify: um modelo Jev (typesafe/jev-...) não entende o prompt de chat normal,
+    // precisa do endpoint de decisões (decisions()); e quando categoryModel difere de editorModel, tags e categorias
+    // são pedidas em chamadas separadas (cada uma com seu próprio modelo) em vez de uma única chamada combinada.
+    const categoryModel = settings.get('categoryModel')?.trim() || editorModel;
+    const isDecisionModel = categoryModel.replace(/^~/, '').toLowerCase().startsWith('typesafe/jev');
     try {
-      const classified = await chat(visionKey, settings.get('categoryModel')?.trim() || editorModel, base, categories, editorTags, settings);
-      categoryIds = classified.categories || [];
-      aiTags = (classified.tags || []).map(name => ({ name, slug: slugify(name) })).filter(t => t.slug.length >= 2);
+      if (categoryEnabled && !isDecisionModel && categoryModel === editorModel) {
+        const classified = await chat(visionKey, categoryModel, base, categories, editorTags, settings);
+        categoryIds = classified.categories || [];
+        aiTags = (classified.tags || []).map(name => ({ name, slug: slugify(name) })).filter(t => t.slug.length >= 2);
+      } else {
+        const [ids, tagNames] = await Promise.all([
+          categoryEnabled ? (isDecisionModel ? decisions(visionKey, categoryModel, base, categories, settings) : chat(visionKey, categoryModel, base, categories, false, settings).then(r => r.categories || [])) : Promise.resolve([]),
+          editorTags ? chat(visionKey, editorModel, base, [], true, settings).then(r => r.tags || []) : Promise.resolve([]),
+        ]);
+        categoryIds = ids;
+        aiTags = tagNames.map(name => ({ name, slug: slugify(name) })).filter(t => t.slug.length >= 2);
+      }
     } catch (e) { console.error('Classificação falhou para', item.id, e); }
   }
 
