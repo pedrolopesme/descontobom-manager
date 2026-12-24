@@ -462,6 +462,75 @@ export async function aliexpressAffiliateUrl(url: string, key: string, secret: s
   return link || null;
 }
 
+// ---- links de afiliado sem API (Affiliate.apply() do ProductExtractor.kt): Amazon, Magalu e a rede Awin -------------
+// Diferente de Shopee/AliExpress, é só transformação de texto (sem chamada de rede); roda pra qualquer loja que não
+// seja um dos dois casos acima. Valores-padrão iguais a Defaults.kt (nunca configurados em app_settings hoje — a
+// Spider também usa só os defaults locais, já que o Manager nunca sincronizou essas chaves pra ela).
+
+const AWIN_MERCHANTS: Record<string, string> = { 'kabum.com.br': '17729', 'cea.com.br': '17648' };
+const MAGALU_STRIPPED: Record<string, true> = {
+  partner_id: true, promoter_id: true, utm_source: true, utm_medium: true, utm_campaign: true, utm_content: true,
+  utm_term: true, utm_id: true, utm_ad_id: true, utm_creative_id: true, gclid: true, fbclid: true, ads: true,
+  patrocinado: true, force: true,
+};
+const AMAZON_ASIN = /\/(?:dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})/;
+
+/**
+ * Link de afiliado da Magalu, igual ao Affiliate.magalu() do Android: tira os parâmetros de rastreio existentes e
+ * acrescenta partner_id/promoter_id/utm_* da nossa conta. Já tem o nosso promoter_id? devolve como está.
+ */
+export function magaluAffiliateUrl(url: string, settings: Map<string, string>): string {
+  const partner = settings.get('magalu_partner_id') || '3440';
+  const promoter = settings.get('magalu_promoter_id') || '5026011';
+  if (!partner || !promoter) return url;
+  const base = url.split('#')[0];
+  if (new RegExp(`[?&]promoter_id=${escapeRegExp(promoter)}(&|$)`).test(base)) return url;
+  const queryIndex = base.indexOf('?');
+  const path = queryIndex < 0 ? base : base.slice(0, queryIndex);
+  const query = queryIndex < 0 ? '' : base.slice(queryIndex + 1);
+  const kept = query.split('&').filter(part => part && !MAGALU_STRIPPED[part.split('=')[0].toLowerCase()]);
+  const added = [
+    `partner_id=${encodeURIComponent(partner)}`, `promoter_id=${encodeURIComponent(promoter)}`,
+    `utm_campaign=${encodeURIComponent(settings.get('magalu_utm_campaign') || 'ofertas')}`,
+    `utm_source=${encodeURIComponent(settings.get('magalu_utm_source') || 'descontobom')}`,
+    `utm_medium=${encodeURIComponent(settings.get('magalu_utm_medium') || 'site')}`,
+  ];
+  return `${path}?${[...kept, ...added].join('&')}`;
+}
+
+/**
+ * Link de afiliado da Amazon: extrai o ASIN e canoniza pra /dp/<asin> antes de acrescentar ?tag= (igual ao
+ * UrlUtils.sanitize() + Affiliate.apply() do Android, que sempre recebem a URL já sem query string nessa altura).
+ * Sem ASIN reconhecível, mantém a URL original e usa & em vez de ? se ela já tiver uma consulta, pra não gerar "??".
+ */
+export function amazonAffiliateUrl(url: string, tag: string): string {
+  if (!tag) return url;
+  const asin = AMAZON_ASIN.exec(url)?.[1];
+  const canonical = asin ? `https://www.amazon.com.br/dp/${asin}` : url;
+  return `${canonical}${canonical.includes('?') ? '&' : '?'}tag=${tag}`;
+}
+
+/** Link de afiliado via rede Awin (KaBuM, C&A): embrulha a URL original no redirecionador cread.php da Awin. */
+export function awinAffiliateUrl(url: string, host: string, publisherId: string): string {
+  const merchantId = Object.entries(AWIN_MERCHANTS).find(([domain]) => host.endsWith(domain))?.[1];
+  if (!merchantId || !publisherId) return url;
+  return `https://www.awin1.com/cread.php?awinmid=${merchantId}&awinaffid=${publisherId}&ued=${encodeURIComponent(url)}`;
+}
+
+/** Mesma ordem de ProductExtractor.kt::Affiliate.apply: Magalu primeiro, depois Amazon, depois a rede Awin. */
+export function applyStaticAffiliate(url: string, host: string, settings: Map<string, string>): string {
+  if (host.endsWith('magazineluiza.com.br')) return magaluAffiliateUrl(url, settings);
+  if (host.endsWith('amazon.com.br')) return amazonAffiliateUrl(url, settings.get('amazon_tag') || 'descontobom06-20');
+  return awinAffiliateUrl(url, host, settings.get('awin_publisher_id') || '1705131');
+}
+
+/** Link de outro divulgador da Magalu (/<slug>/divulgador/oferta/...), não a página do produto; Publisher.kt recusa publicar. */
+export function isMagaluAffiliatePage(url: string, host: string): boolean {
+  if (!host.endsWith('magazineluiza.com.br') && !host.endsWith('magalu.com')) return false;
+  let path = url; try { path = new URL(url).pathname; } catch { /* mantém a URL inteira se não for parseável */ }
+  return path.toLowerCase().includes('/divulgador/');
+}
+
 // ---- orquestração ---------------------------------------------------------------------------------------------------
 
 type QueueItem = { id: number; url: string; opengraph: string; html_key: string | null; screenshot_key: string | null; page_title: string | null };
@@ -524,6 +593,9 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
   const store = matchStore(stores.results, host);
   if (!store) { await finish(env, item.id, 'failed', `Loja ${host} não cadastrada no site.`); return; }
 
+  // Página de outro divulgador da Magalu (não a do produto): Publisher.kt recusa publicar nesse caso, mesma regra aqui.
+  if (isMagaluAffiliatePage(item.url, host)) { await finish(env, item.id, 'failed', 'O endereço é a página de um divulgador da Magalu (/divulgador/), não a do produto.'); return; }
+
   // Shopee: a Publisher.kt da Spider recusa publicar sem o offerLink da nossa própria conta (link de outro afiliado
   // não é aceito); o Worker segue a mesma regra, bloqueando o item em vez de publicar com a URL crua da página.
   let affiliateUrl = item.url;
@@ -545,6 +617,10 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
       const promotionLink = await aliexpressAffiliateUrl(item.url, aliKey, aliSecret, aliTracking);
       if (promotionLink) affiliateUrl = promotionLink;
     }
+  } else {
+    // Amazon (tag de afiliado), Magalu (gerador oficial de link) e a rede Awin (KaBuM, C&A): sem API, só transformação
+    // de texto (Affiliate.apply() do Android) — roda pro host real da página, não pelo domínio cadastrado da loja.
+    affiliateUrl = applyStaticAffiliate(item.url, host, settings);
   }
 
   let opengraph: Record<string, string> = {}; try { opengraph = JSON.parse(item.opengraph || '{}'); } catch { /* segue sem OpenGraph */ }

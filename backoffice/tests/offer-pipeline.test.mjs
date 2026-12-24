@@ -7,6 +7,7 @@ import {
   fallbackDescriptionHtml, visionExtract, mirrorImage, firstDynamicImageUrl, prepareExtensionOffers,
   parseStructuredDetails, fetchStructuredDetails, shopeeItemId, shopeeAffiliateUrl,
   aliexpressProductId, aliexpressAffiliateUrl,
+  magaluAffiliateUrl, amazonAffiliateUrl, awinAffiliateUrl, applyStaticAffiliate, isMagaluAffiliatePage,
 } from '../src/offer-pipeline.ts';
 
 // ---- funções puras --------------------------------------------------------------------------------------------
@@ -146,6 +147,57 @@ test('aliexpressAffiliateUrl: assina com HMAC-SHA256 (hex maiúsculo) e devolve 
   // sem id extraível na URL: nem chama a API
   globalThis.fetch = async (endpoint) => { throw new Error('fetch inesperado: ' + endpoint); };
   assert.equal(await aliexpressAffiliateUrl('https://a.aliexpress.com/_mBtGq3x', 'minha-chave', 'meu-segredo'), null);
+});
+
+test('magaluAffiliateUrl: tira parâmetros de rastreio e acrescenta partner_id/promoter_id/utm_* da nossa conta (Affiliate.magalu)', () => {
+  const settings = new Map();
+  const url = magaluAffiliateUrl('https://www.magazineluiza.com.br/produto-x/p/123/eletro/?utm_source=outro&partner_id=999&gclid=abc', settings);
+  assert.ok(url.startsWith('https://www.magazineluiza.com.br/produto-x/p/123/eletro/?'));
+  assert.ok(url.includes('partner_id=3440')); assert.ok(url.includes('promoter_id=5026011')); // defaults de Defaults.kt
+  assert.ok(url.includes('utm_source=descontobom')); assert.ok(url.includes('utm_medium=site')); assert.ok(url.includes('utm_campaign=ofertas'));
+  assert.ok(!url.includes('utm_source=outro')); assert.ok(!url.includes('partner_id=999')); assert.ok(!url.includes('gclid')); // rastreio de outro divulgador removido
+
+  // já tem o nosso promoter_id: devolve como está (idempotente)
+  const already = 'https://www.magazineluiza.com.br/produto-x/p/123/eletro/?promoter_id=5026011&partner_id=3440';
+  assert.equal(magaluAffiliateUrl(already, settings), already);
+
+  // settings customizados sobrepõem os defaults
+  const custom = new Map([['magalu_partner_id', '999'], ['magalu_promoter_id', '888']]);
+  assert.ok(magaluAffiliateUrl('https://www.magazineluiza.com.br/x/p/1/', custom).includes('partner_id=999'));
+});
+
+test('amazonAffiliateUrl: canoniza pro ASIN em /dp/ antes de acrescentar ?tag= (equivalente a sanitize + Affiliate.apply)', () => {
+  assert.equal(
+    amazonAffiliateUrl('https://www.amazon.com.br/Last-Us-Part-Remastered/dp/B0CP689L59/?ref=dlx_deals&pf_rd_p=abc', 'descontobom06-20'),
+    'https://www.amazon.com.br/dp/B0CP689L59?tag=descontobom06-20',
+  );
+  assert.equal(amazonAffiliateUrl('https://www.amazon.com.br/gp/product/B0HCWX9FZX', 'descontobom06-20'), 'https://www.amazon.com.br/dp/B0HCWX9FZX?tag=descontobom06-20');
+  assert.equal(amazonAffiliateUrl('https://www.amazon.com.br/x', ''), 'https://www.amazon.com.br/x'); // sem tag configurada: mantém como está
+  assert.equal(amazonAffiliateUrl('https://www.amazon.com.br/x?ja=tem', 'tag'), 'https://www.amazon.com.br/x?ja=tem&tag=tag'); // sem ASIN reconhecível: usa & em vez de ? pra não gerar "??"
+});
+
+test('awinAffiliateUrl: embrulha no cread.php da Awin pros merchants cadastrados (KaBuM, C&A), senão mantém a URL', () => {
+  assert.equal(
+    awinAffiliateUrl('https://www.kabum.com.br/produto/123', 'www.kabum.com.br', '1705131'),
+    'https://www.awin1.com/cread.php?awinmid=17729&awinaffid=1705131&ued=' + encodeURIComponent('https://www.kabum.com.br/produto/123'),
+  );
+  assert.equal(awinAffiliateUrl('https://www.cea.com.br/produto/9', 'www.cea.com.br', '1705131').includes('awinmid=17648'), true);
+  assert.equal(awinAffiliateUrl('https://www.lojaqualquer.com.br/x', 'www.lojaqualquer.com.br', '1705131'), 'https://www.lojaqualquer.com.br/x'); // loja fora da rede Awin
+  assert.equal(awinAffiliateUrl('https://www.kabum.com.br/produto/123', 'www.kabum.com.br', ''), 'https://www.kabum.com.br/produto/123'); // sem publisher id
+});
+
+test('applyStaticAffiliate: despacha Magalu, Amazon e Awin pelo host real da página (Affiliate.apply)', () => {
+  const settings = new Map();
+  assert.ok(applyStaticAffiliate('https://www.magazineluiza.com.br/x/p/1/', 'www.magazineluiza.com.br', settings).includes('partner_id='));
+  assert.equal(applyStaticAffiliate('https://www.amazon.com.br/dp/B0CP689L59', 'www.amazon.com.br', settings), 'https://www.amazon.com.br/dp/B0CP689L59?tag=descontobom06-20');
+  assert.ok(applyStaticAffiliate('https://www.kabum.com.br/produto/1', 'www.kabum.com.br', settings).startsWith('https://www.awin1.com/cread.php'));
+  assert.equal(applyStaticAffiliate('https://www.outraloja.com.br/x', 'www.outraloja.com.br', settings), 'https://www.outraloja.com.br/x'); // loja sem regra: inalterada
+});
+
+test('isMagaluAffiliatePage: identifica a página de outro divulgador (/divulgador/), não a do produto', () => {
+  assert.equal(isMagaluAffiliatePage('https://www.magazineluiza.com.br/produto-x/divulgador/oferta/123/abc/def/', 'www.magazineluiza.com.br'), true);
+  assert.equal(isMagaluAffiliatePage('https://www.magazineluiza.com.br/produto-x/p/123/eletro/', 'www.magazineluiza.com.br'), false);
+  assert.equal(isMagaluAffiliatePage('https://www.kabum.com.br/divulgador/oferta/123', 'www.kabum.com.br'), false); // host de outra loja: não se aplica
 });
 
 test('parseStructuredDetails: filtro anti-alucinação (só aceita valor/texto que apareça literalmente na fonte, igual Editor.kt::parseStructured)', () => {
@@ -496,4 +548,40 @@ test('AliExpress: sem credencial publica com a URL original (sem bloqueio); com 
   const [, aliBody] = calls.find(([kind]) => kind === 'aliexpress');
   assert.equal(aliBody.tracking_id, 'minha-trilha');
   assert.equal(aliBody.product_ids, '1005010528743939');
+});
+
+test('KaBuM: publica com a URL embrulhada na rede Awin (regressão: oferta publicada sem link de afiliado, igual Shopee/AliExpress)', async (t) => {
+  const { dbSql, catalogSql, db, catalogDb } = databases();
+  const { SETTINGS_ENCRYPTION_KEY, encrypt } = await encryptedSettings();
+  const env = { DB: db, CATALOG_DB: catalogDb, SETTINGS_ENCRYPTION_KEY };
+
+  dbSql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').run('ext-1', 'X', 'hash', new Date().toISOString());
+  const now = new Date().toISOString();
+  dbSql.prepare("INSERT INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,page_title,created_at,status) VALUES(?,?,?,NULL,?,?,?,'pending')")
+    .run('ext-1', 'https://www.kabum.com.br/produto/123456/placa-de-video', JSON.stringify({}), 'extensoes/ext-1/print.png', 'Produto', now);
+  for (const [key, value] of Object.entries({ siteUrl: 'https://descontobom.com', visionModel: 'test/vision', editorModel: 'test/editor', categoryEnabled: '0', editorTags: '0', editorSeoTitle: '0', editorSeoDescription: '0' })) dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run(key, value);
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('visionApiKey', await encrypt('openrouter-key'));
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('siteApiKey', await encrypt('site-key'));
+  catalogSql.prepare("INSERT INTO stores(id,name,domain) VALUES(1,'Kabum','kabum.com.br')").run();
+
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  env.CATEGORY_MEDIA = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
+
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u === 'https://descontobom.com/api/promotions') { calls.push(['publish', JSON.parse(init.body)]); return new Response('', { status: 201 }); }
+    const body = JSON.parse(init.body);
+    if (Array.isArray(body.messages[0].content)) return Response.json({ choices: [{ message: { content: JSON.stringify({ is_product_page: true, name: 'Placa de Vídeo', price_current: 2000, price_original: 2500 }) } }] });
+    throw new Error('chamada inesperada: ' + u);
+  };
+
+  await prepareExtensionOffers(env);
+  const row = dbSql.prepare('SELECT status,error FROM discount_queue WHERE id=1').get();
+  assert.equal(row.status, 'done'); assert.equal(row.error, null);
+  const [, publishBody] = calls.find(([kind]) => kind === 'publish');
+  assert.equal(publishBody.store_url, 'https://www.awin1.com/cread.php?awinmid=17729&awinaffid=1705131&ued=' + encodeURIComponent('https://www.kabum.com.br/produto/123456/placa-de-video'));
+  assert.equal(publishBody.store_affiliate_url, publishBody.store_url);
 });
