@@ -188,6 +188,72 @@ async function oneLine(apiKey: string, model: string, prompt: string, max: numbe
   return typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
 }
 
+// ---- detalhes estruturados (Editor.kt::structured/parseStructured, mesmo filtro anti-alucinação) -------------------
+
+export type TechnicalSpec = { label: string; value: string };
+export type SellingPoint = { title: string; description: string };
+export type UsageStep = { text: string; couponCode: string };
+export type StructuredDetails = { technicalSpecs: TechnicalSpec[]; sellingPoints: SellingPoint[]; usageSteps: UsageStep[] };
+
+const STRUCTURED_PROMPT = 'Extraia apenas fatos explícitos do título, descrição e condições da oferta. Na ficha técnica, use características objetivas e valores curtos: por exemplo, Chip | A18; Armazenamento | 128 GB; Tela | 6,1 polegadas. Não use o título como item, frases promocionais ou parágrafos. Limite cada valor a 100 caracteres. Nos destaques use títulos objetivos e descrições curtas, sem linguagem publicitária. Em instruções use somente condições explicitamente extraídas; não invente cupons, vantagens ou restrições.';
+const STRUCTURED_SUFFIX = `
+Use somente fatos explícitos nas fontes; não invente. Em technical_specs, value deve ser uma cópia literal curta do título ou descrição. Em usage_steps, text deve ser um trecho literal das condições extraídas e coupon_code opcional deve aparecer nelas. Responda somente JSON: {"response":{"technical_specs":[{"label":"...","value":"..."}],"selling_points":[{"title":"...","description":"..."}],"usage_steps":[{"text":"...","coupon_code":"..."}]}}.`;
+
+const normalize = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function stringField(item: unknown, key: string): string {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return '';
+  const value = Object.entries(item).find(([k]) => k === key)?.[1];
+  return typeof value === 'string' ? value.trim().slice(0, 1000) : '';
+}
+
+/** Mesmo filtro anti-alucinação de Editor.kt::parseStructured: só aceita valor/texto que apareça literalmente na fonte. */
+export function parseStructuredDetails(raw: unknown, product: { name: string; description: string; coupon: string }): StructuredDetails | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const specsRaw = 'technical_specs' in raw ? raw.technical_specs : undefined;
+  const pointsRaw = 'selling_points' in raw ? raw.selling_points : undefined;
+  const stepsRaw = 'usage_steps' in raw ? raw.usage_steps : undefined;
+  if (!Array.isArray(specsRaw) || !Array.isArray(pointsRaw) || !Array.isArray(stepsRaw)) return null;
+
+  const source = normalize(product.name + ' ' + product.description);
+  const conditions = normalize(product.coupon);
+
+  const technicalSpecs = specsRaw.map((item): TechnicalSpec | null => {
+    const label = stringField(item, 'label'), value = stringField(item, 'value');
+    if (!label || !value || value.length > 100 || label.length > 80 || label.toLowerCase() === 'título' || !source.includes(normalize(value))) return null;
+    return { label, value };
+  }).filter((x): x is TechnicalSpec => x !== null).slice(0, 20);
+
+  const sellingPoints = pointsRaw.map((item): SellingPoint | null => {
+    const title = stringField(item, 'title'), description = stringField(item, 'description');
+    return title && description ? { title, description } : null;
+  }).filter((x): x is SellingPoint => x !== null).slice(0, 5);
+
+  const usageSteps = stepsRaw.map((item): UsageStep | null => {
+    const text = stringField(item, 'text'), code = stringField(item, 'coupon_code');
+    if (!text || !conditions.includes(normalize(text))) return null;
+    const validCode = !code || (/^[A-Za-z0-9_-]{1,64}$/.test(code) && new RegExp(`(?<![A-Za-z0-9_-])${escapeRegExp(code)}(?![A-Za-z0-9_-])`, 'i').test(product.coupon));
+    return validCode ? { text, couponCode: code } : null;
+  }).filter((x): x is UsageStep => x !== null).slice(0, 10);
+
+  return { technicalSpecs, sellingPoints, usageSteps };
+}
+
+/** Chama a IA (modelo do Editor) e devolve os detalhes já filtrados, ou null se a extração falhar (mantém sem detalhes). */
+export async function fetchStructuredDetails(apiKey: string, model: string, product: { name: string; description: string; coupon: string }, instructions: string): Promise<StructuredDetails | null> {
+  const prompt = instructions + STRUCTURED_SUFFIX + `\nTítulo: ${product.name}\nDescrição: ${product.description}\nCondições extraídas: ${product.coupon}`;
+  let result: any;
+  try { result = await post('/api/v1/chat/completions', apiKey, { model, temperature: 0.4, max_tokens: 2500, response_format: { type: 'json_object' }, usage: { include: true }, messages: [{ role: 'user', content: prompt }] }); }
+  catch { return null; }
+  const text = result?.choices?.[0]?.message?.content;
+  if (typeof text !== 'string') return null;
+  const a = text.indexOf('{'), b = text.lastIndexOf('}'); if (a < 0 || b <= a) return null;
+  let parsed: unknown; try { parsed = JSON.parse(text.slice(a, b + 1)); } catch { return null; }
+  const response = parsed && typeof parsed === 'object' && 'response' in parsed ? parsed.response : undefined;
+  return parseStructuredDetails(response, product);
+}
+
 // ---- descrição HTML: reaproveita DESCRIPTION_PROMPT de classify.ts, sanitiza com HTMLRewriter -----------------------
 
 const ALLOWED_DESCRIPTION_TAGS: Record<string, true> = { h2: true, h3: true, h4: true, p: true, br: true, strong: true, b: true, i: true, em: true, u: true, ul: true, ol: true, li: true, dl: true, dt: true, dd: true, a: true };
@@ -365,6 +431,10 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
   }
   const seoTitle = editorSeoTitle ? await oneLine(visionKey, editorModel, base + (settings.get('promptSeoTitle') || SEO_TITLE_PROMPT), 70).catch(() => null) : null;
   const seoDescription = editorSeoDescription ? await oneLine(visionKey, editorModel, base + (settings.get('promptSeoDescription') || SEO_DESCRIPTION_PROMPT), 160).catch(() => null) : null;
+  const editorStructured = settings.get('editorStructured') !== '0';
+  const structuredDetails = editorStructured
+    ? await fetchStructuredDetails(visionKey, editorModel, { name: product.name, description: product.description, coupon: product.coupon }, settings.get('promptStructured') || STRUCTURED_PROMPT).catch(() => null)
+    : null;
 
   let pictureUrl: string | null = null;
   const ogImage = opengraph['og:image'];
@@ -394,6 +464,7 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
     images: pictureUrl ? [{ name: 'thumb', url: pictureUrl }, { name: 'cover', url: pictureUrl }] : [],
     video: '', tags: tags.map(t => t.slug), tags_detail: tags.map(t => ({ name: t.name, slug: t.slug })),
     categories: categoryIds.map(id => ({ id })),
+    ...(structuredDetails ? { technical_specs: structuredDetails.technicalSpecs, selling_points: structuredDetails.sellingPoints, usage_steps: structuredDetails.usageSteps.map(s => s.couponCode ? { text: s.text, coupon_code: s.couponCode } : { text: s.text }) } : {}),
     seo: { title: seoTitle || truncate(product.name, 50), description: seoDescription || truncate(product.description || product.name, 155), picture: pictureUrl || '', rating: product.rating, rating_count: product.ratingCount },
   };
 

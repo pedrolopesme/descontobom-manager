@@ -5,6 +5,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import {
   staticTags, mergeTags, priceLooksValid, matchStore, offerSlug, parseVisionProduct,
   fallbackDescriptionHtml, visionExtract, mirrorImage, firstDynamicImageUrl, prepareExtensionOffers,
+  parseStructuredDetails,
 } from '../src/offer-pipeline.ts';
 
 // ---- funções puras --------------------------------------------------------------------------------------------
@@ -66,6 +67,29 @@ test('firstDynamicImageUrl: primeira chave do JSON de data-a-dynamic-image da Am
   assert.equal(firstDynamicImageUrl('{}'), null);
   assert.equal(firstDynamicImageUrl('não é json'), null);
   assert.equal(firstDynamicImageUrl('[1,2,3]'), null);
+});
+
+test('parseStructuredDetails: filtro anti-alucinação (só aceita valor/texto que apareça literalmente na fonte, igual Editor.kt::parseStructured)', () => {
+  const product = { name: 'Fritadeira Elétrica X', description: 'Fritadeira sem óleo, compacta e fácil de limpar.', coupon: 'Cupom FRITA10: 10% OFF com o código FRITA10' };
+  assert.equal(parseStructuredDetails(null, product), null);
+  assert.equal(parseStructuredDetails({ technical_specs: [] }, product), null); // falta selling_points/usage_steps
+
+  const valid = parseStructuredDetails({
+    technical_specs: [
+      { label: 'Tipo', value: 'sem óleo' },
+      { label: 'Título', value: 'Fritadeira Elétrica X' }, // rejeitado: label "título" não vira item de ficha técnica
+      { label: 'Cor', value: 'inventado e não presente no texto' }, // rejeitado: não aparece literalmente na fonte
+    ],
+    selling_points: [{ title: 'Fácil de limpar', description: 'Praticidade no dia a dia' }],
+    usage_steps: [
+      { text: '10% OFF com o código FRITA10', coupon_code: 'FRITA10' },
+      { text: 'desconto inventado', coupon_code: 'X' }, // rejeitado: texto não está nas condições extraídas
+      { text: '10% OFF com o código FRITA10', coupon_code: 'código inválido com espaço' }, // rejeitado: formato do código
+    ],
+  }, product);
+  assert.deepEqual(valid.technicalSpecs, [{ label: 'Tipo', value: 'sem óleo' }]);
+  assert.deepEqual(valid.sellingPoints, [{ title: 'Fácil de limpar', description: 'Praticidade no dia a dia' }]);
+  assert.deepEqual(valid.usageSteps, [{ text: '10% OFF com o código FRITA10', couponCode: 'FRITA10' }]);
 });
 
 // ---- visionExtract (mocka só a chamada ao OpenRouter) ----------------------------------------------------------
@@ -177,6 +201,7 @@ test('prepara e publica uma oferta da extensão de ponta a ponta (sem imagem, co
     if (content.includes('Classifique o produto')) { calls.push(['classify', body]); return Response.json({ choices: [{ message: { content: '{"response":{"categories":[1],"tags":["Eletroportátil"]}}' } }] }); }
     if (content.includes('título de meta SEO')) { calls.push(['seo-title', body]); return Response.json({ choices: [{ message: { content: '{"response":"Fritadeira X com 50% OFF"}' } }] }); }
     if (content.includes('Meta descrição')) { calls.push(['seo-description', body]); return Response.json({ choices: [{ message: { content: '{"response":"Compre a Fritadeira X com desconto exclusivo."}' } }] }); }
+    if (content.includes('Extraia apenas fatos')) { calls.push(['structured', body]); return Response.json({ choices: [{ message: { content: '{"response":{"technical_specs":[{"label":"Tipo","value":"sem óleo"}],"selling_points":[{"title":"Fácil de limpar","description":"Praticidade para o dia a dia"}],"usage_steps":[]}}' } }] }); }
     throw new Error('chamada inesperada: ' + content.slice(0, 80));
   };
 
@@ -195,8 +220,12 @@ test('prepara e publica uma oferta da extensão de ponta a ponta (sem imagem, co
   assert.equal(publishBody.images.length, 0); // sem og:image nesta captura
   assert.equal(publishBody.seo.title, 'Fritadeira X com 50% OFF');
   assert.equal(publishBody.seo.description, 'Compre a Fritadeira X com desconto exclusivo.');
+  assert.deepEqual(publishBody.technical_specs, [{ label: 'Tipo', value: 'sem óleo' }]);
+  assert.deepEqual(publishBody.selling_points, [{ title: 'Fácil de limpar', description: 'Praticidade para o dia a dia' }]);
+  assert.deepEqual(publishBody.usage_steps, []);
   assert.ok(calls.some(([kind, body]) => kind === 'vision' && body.model === 'test/vision'));
   assert.ok(calls.some(([kind, body]) => kind === 'classify' && body.model === 'test/editor'));
+  assert.ok(calls.some(([kind, body]) => kind === 'structured' && body.model === 'test/editor'));
 });
 
 test('categoryModel do tipo Jev (typesafe/jev-*) usa o endpoint de decisões, não o chat normal (regressão: categoria sempre vazia em produção)', async (t) => {
