@@ -1,0 +1,232 @@
+// Fonte "Extensão do Chrome": o usuário navega em um e-commerce e envia o produto da aba atual para o Manager.
+// A extensão captura o HTML visível, um print da aba e os itens relevantes do OpenGraph e envia para /api/extension/capture
+// autenticada por uma chave UUID por instalação (tabela extensions, igual ao padrão das Spiders). O link entra na mesma fila
+// que o envio manual e o Telegram (telegram_source_queue, chat_id='__ext__:<id>') e passa pelo mesmo processamento de uma
+// Spider conectada (crawler, classificação por IA e publicação); html/print/OpenGraph ficam em extension_captures só para
+// conferência no Manager.
+import { encrypt, decrypt } from './crypto';
+import { adminify } from './admin';
+
+interface Env { DB: D1Database; CATEGORY_MEDIA?: R2Bucket; SETTINGS_ENCRYPTION_KEY?: string }
+
+const esc = (x: unknown) => String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const digest = async (s: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))), b => b.toString(16).padStart(2, '0')).join('');
+const response = (x: object, status = 200) => Response.json(x, { status, headers: { 'Cache-Control': 'no-store' } });
+
+/** Prefixo do chat_id na fila compartilhada com o Telegram/envio manual; o restante é o id da extensão. */
+export const CHAT_PREFIX = '__ext__:';
+const R2_PREFIX = 'extensoes/';
+const MAX_HTML = 3_000_000;
+const MAX_SCREENSHOT = 5_000_000;
+
+/** Mesmas regras do envio manual: endereço público http(s), sem credenciais nem IP local. */
+export function validCaptureUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || !value || value.length > 2048 || /[\s<>"']/.test(value)) return false;
+  try {
+    const u = new URL(value); const h = u.hostname.toLowerCase();
+    return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password && h.includes('.') &&
+      !/^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.)/i.test(h) && !/^172\.(1[6-9]|2\d|3[01])\./.test(h);
+  } catch { return false; }
+}
+
+export type CaptureBody = { url: string; title: string; html: string; screenshot: string | null; opengraph: Record<string, string> };
+
+/** Valida e normaliza o corpo enviado pela extensão; retorna null para qualquer formato fora do esperado. */
+export function parseCaptureBody(data: unknown): CaptureBody | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const url = 'url' in data ? data.url : undefined;
+  if (!validCaptureUrl(url)) return null;
+  const title = 'title' in data ? data.title : undefined;
+  if (title !== undefined && (typeof title !== 'string' || title.length > 300)) return null;
+  const html = 'html' in data ? data.html : undefined;
+  if (html !== undefined && (typeof html !== 'string' || html.length > MAX_HTML)) return null;
+  const screenshot = 'screenshot' in data ? data.screenshot : undefined;
+  if (screenshot != null && (typeof screenshot !== 'string' || screenshot.length > MAX_SCREENSHOT)) return null;
+  const opengraph: Record<string, string> = {};
+  const rawOpengraph = 'opengraph' in data ? data.opengraph : undefined;
+  if (rawOpengraph != null) {
+    if (typeof rawOpengraph !== 'object' || Array.isArray(rawOpengraph)) return null;
+    const entries = Object.entries(rawOpengraph);
+    if (entries.length > 20) return null;
+    for (const [key, value] of entries) {
+      if (!key || key.length > 60 || !/^[a-zA-Z0-9:_-]+$/.test(key)) return null;
+      if (typeof value !== 'string' || value.length > 2000) return null;
+      opengraph[key] = value;
+    }
+  }
+  return { url, title: typeof title === 'string' ? title.trim() : '', html: typeof html === 'string' ? html : '', screenshot: typeof screenshot === 'string' ? screenshot : null, opengraph };
+}
+
+/** Confere a assinatura PNG e decodifica o base64 de um "data:image/png;base64,...". */
+export function pngBytesFromDataUrl(value: string): Uint8Array | null {
+  const match = /^data:image\/png;base64,([a-zA-Z0-9+/=]+)$/.exec(value.trim());
+  if (!match) return null;
+  let bytes: Uint8Array;
+  try { bytes = Uint8Array.from(atob(match[1]), c => c.charCodeAt(0)); } catch { return null; }
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (bytes.length < 8 || bytes.length > 4 * 1024 * 1024 || !signature.every((v, i) => bytes[i] === v)) return null;
+  return bytes;
+}
+
+async function authExtension(req: Request, env: Env) {
+  const key = req.headers.get('x-api-key') || ''; if (!idPattern.test(key)) return null;
+  return env.DB.prepare('SELECT id,enabled FROM extensions WHERE key_hash=?').bind(await digest(key.toLowerCase())).first<{ id: string; enabled: number }>();
+}
+
+/** POST /api/extension/capture — recebe o produto que o usuário está vendo e o coloca na fila de processamento. */
+export async function extensionCapture(req: Request, env: Env): Promise<Response> {
+  if (req.method !== 'POST') return response({ error: 'Método não permitido' }, 405);
+  const size = Number(req.headers.get('Content-Length') || 0); if (size > 9 * 1024 * 1024) return response({ error: 'Envio muito grande' }, 413);
+  const ext = await authExtension(req, env);
+  if (!ext) return response({ error: 'Chave inválida' }, 401);
+  if (!ext.enabled) return response({ error: 'Extensão desativada' }, 403);
+  let raw: string; try { raw = await req.text(); } catch { return response({ error: 'Dados inválidos' }, 400); }
+  if (raw.length > 9 * 1024 * 1024) return response({ error: 'Envio muito grande' }, 413);
+  let data: unknown; try { data = JSON.parse(raw); } catch { return response({ error: 'JSON inválido' }, 400); }
+  const body = parseCaptureBody(data); if (!body) return response({ error: 'Dados inválidos' }, 400);
+  let screenshotKey: string | null = null, htmlKey: string | null = null;
+  if (body.screenshot) {
+    const bytes = pngBytesFromDataUrl(body.screenshot);
+    if (!bytes) return response({ error: 'Print inválido; envie um PNG em base64.' }, 400);
+    if (env.CATEGORY_MEDIA) { screenshotKey = `${R2_PREFIX}${ext.id}/${crypto.randomUUID()}.png`; await env.CATEGORY_MEDIA.put(screenshotKey, bytes, { httpMetadata: { contentType: 'image/png' } }); }
+  }
+  if (body.html) {
+    if (env.CATEGORY_MEDIA) { htmlKey = `${R2_PREFIX}${ext.id}/${crypto.randomUUID()}.html`; await env.CATEGORY_MEDIA.put(htmlKey, new TextEncoder().encode(body.html), { httpMetadata: { contentType: 'text/plain; charset=utf-8' } }); }
+  }
+  const now = new Date().toISOString();
+  const messageId = Date.now() * 1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 1000);
+  const insert = await env.DB.prepare("INSERT OR IGNORE INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES(?,?,?,?,'pending')").bind(CHAT_PREFIX + ext.id, messageId, body.url, now).run();
+  await env.DB.prepare('UPDATE extensions SET last_seen=? WHERE id=?').bind(now, ext.id).run();
+  if (!insert.meta.changes) return response({ ok: true, status: 'duplicate' });
+  await env.DB.prepare('INSERT INTO extension_captures(queue_id,extension_id,opengraph,html_key,screenshot_key,page_title,created_at) VALUES(?,?,?,?,?,?,?)')
+    .bind(insert.meta.last_row_id, ext.id, JSON.stringify(body.opengraph), htmlKey, screenshotKey, body.title || null, now).run();
+  return response({ ok: true, status: 'queued' });
+}
+
+/** Remove, periodicamente, as capturas de itens já concluídos (sucesso ou falha) há mais de 30 dias. */
+export async function cleanExtensionCaptures(env: Env): Promise<void> {
+  const cutoff = new Date(Date.now() - 30 * 86_400_000).toISOString();
+  const rows = await env.DB.prepare("SELECT q.id AS id,c.html_key,c.screenshot_key FROM telegram_source_queue q JOIN extension_captures c ON c.queue_id=q.id WHERE q.chat_id LIKE '__ext__:%' AND q.status IN ('done','failed') AND q.completed_at IS NOT NULL AND q.completed_at<? LIMIT 500")
+    .bind(cutoff).all<{ id: number; html_key: string | null; screenshot_key: string | null }>();
+  if (!rows.results.length) return;
+  if (env.CATEGORY_MEDIA) {
+    const bucket = env.CATEGORY_MEDIA;
+    const keys = rows.results.flatMap(r => [r.html_key, r.screenshot_key]).filter((k): k is string => !!k);
+    await Promise.all(keys.map(k => bucket.delete(k).catch(e => console.error('Falha ao apagar captura da extensão', k, e))));
+  }
+  await env.DB.batch(rows.results.flatMap(r => [env.DB.prepare('DELETE FROM extension_captures WHERE queue_id=?').bind(r.id), env.DB.prepare('DELETE FROM telegram_source_queue WHERE id=?').bind(r.id)]));
+}
+
+const wrap = (title: string, body: string, style = '') => adminify(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Manager</title><style>${STYLE}${style}</style></head><body><header></header><main>${body}</main></body></html>`, 'sources');
+
+const STYLE = `.ext-card{padding:24px;margin:20px 0}.ext-form{display:flex;gap:10px;align-items:end;margin:16px 0}.ext-form label{flex:1;font-size:13px;font-weight:650}.ext-form input{display:block;margin-top:6px;width:100%;padding:11px;border:1px solid #dcd6e3;border-radius:8px;font:inherit}.ext-row{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:14px 0;border-top:1px solid #eee;flex-wrap:wrap}.ext-row strong{display:block}.ext-row .status{color:#756d80;font-size:12px}.ext-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.key{display:block;padding:15px;background:#f2eafa;overflow-wrap:anywhere;font:16px monospace;user-select:all}.queue-item{border:1px solid #e9e5ef;border-radius:12px;padding:16px;margin-top:12px}.queue-top{display:flex;justify-content:space-between;align-items:center;gap:10px}.queue-top time{color:#756d80;font-size:12px}.queue-status{display:inline-flex;border-radius:99px;padding:4px 10px;background:#f2eff8;color:#62449c;font-size:12px;font-weight:700}.queue-pending{background:#fff3df;color:#8b5905}.queue-leased{background:#e9f1ff;color:#275da8}.queue-done{background:#e7f6ee;color:#187044}.queue-failed{background:#fff0f1;color:#a32134}.queue-content{display:flex;align-items:center;gap:12px;margin-top:14px;min-width:0}.queue-icon{display:grid;place-items:center;flex:none;width:38px;height:38px;border-radius:10px;background:#f3edfc;color:#7131d8;font-size:20px}.queue-link{display:grid;gap:3px;min-width:0;flex:1}.queue-link span{font-size:12px;color:#756d80;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.queue-open{font-size:13px;font-weight:700;white-space:nowrap}.queue-error{color:#a32134;font-size:13px}.queue-empty{padding:22px;border:1px dashed #ddd6e8;border-radius:10px;color:#756d80}.ext-thumb{display:block;max-width:160px;max-height:110px;border-radius:8px;border:1px solid #e9e5ef;margin-top:10px}@media(max-width:700px){.ext-form{flex-direction:column;align-items:stretch}}`;
+
+const statusLabels: Record<string, string> = { pending: 'Aguardando', leased: 'Em processamento', done: 'Publicado', failed: 'Falhou' };
+
+function queueCard(rows: { id: number; url: string; status: string; error: string | null; created_at: string; name: string; opengraph: string; html_key: string | null; screenshot_key: string | null; page_title: string | null }[]) {
+  const items = rows.map(r => {
+    let host = 'Produto enviado', address = r.url, link = '';
+    try { const u = new URL(r.url); host = u.hostname.replace(/^www\./, ''); address = u.hostname + u.pathname; link = r.url; } catch { /* mantém o texto sem link */ }
+    let og: Record<string, string> = {}; try { og = JSON.parse(r.opengraph || '{}'); } catch { /* ignora OpenGraph inválido */ }
+    const title = r.page_title || og['og:title'] || host;
+    const date = new Date(r.created_at); const time = Number.isNaN(date.getTime()) ? 'Data indisponível' : new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' }).format(date);
+    const thumb = r.screenshot_key ? `<img class="ext-thumb" src="/fontes/extensao-chrome/captura?id=${r.id}&amp;tipo=print" alt="Print da página enviada">` : '';
+    return `<article class="queue-item"><div class="queue-top"><span class="queue-status queue-${esc(r.status)}">${esc(statusLabels[r.status] || r.status)}</span><time datetime="${esc(r.created_at)}">${esc(time)} · Brasília</time></div><div class="queue-content"><div class="queue-icon" aria-hidden="true">🧩</div><div class="queue-link"><strong title="${esc(title)}">${esc(title)}</strong><span>${esc(r.name)} · ${esc(host)}</span><span title="${esc(r.url)}">${esc(address)}</span></div>${link ? `<a class="queue-open" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Abrir página ↗</a>` : ''}${r.html_key ? `<a class="queue-open" href="/fontes/extensao-chrome/captura?id=${r.id}&amp;tipo=html">Baixar HTML</a>` : ''}</div>${thumb}${r.error ? `<p class="queue-error">${esc(r.error)}</p>` : ''}${r.status === 'failed' ? `<form method="post" action="/fontes/extensao-chrome/retry"><input type="hidden" name="id" value="${r.id}"><button>Tentar novamente</button></form>` : ''}</article>`;
+  }).join('');
+  return `<section class="card ext-card"><h2>Produtos recebidos</h2><p class="sub">Até 100 envios recentes, do mais novo ao mais antigo. Uma Spider conectada processa e publica cada item.</p>${items || '<div class="queue-empty">Nenhum produto recebido ainda.</div>'}</section>`;
+}
+
+/** Rotas de /fontes/extensao-chrome: cadastro/ativação das extensões (uuids) e a fila de produtos recebidos. */
+export async function extensionSourcePage(request: Request, env: Env, headers: Record<string, string>): Promise<Response> {
+  const url = new URL(request.url), path = url.pathname, back = '/fontes/extensao-chrome';
+
+  if (path === back + '/captura') {
+    if (request.method !== 'GET') return new Response('Método não permitido', { status: 405, headers });
+    const id = Number(url.searchParams.get('id')); const tipo = url.searchParams.get('tipo');
+    if (!Number.isSafeInteger(id) || !['html', 'print'].includes(tipo || '')) return new Response('Dados inválidos', { status: 400, headers });
+    const row = await env.DB.prepare('SELECT html_key,screenshot_key FROM extension_captures WHERE queue_id=?').bind(id).first<{ html_key: string | null; screenshot_key: string | null }>();
+    const key = tipo === 'html' ? row?.html_key : row?.screenshot_key;
+    if (!row || !key || !env.CATEGORY_MEDIA) return new Response('Captura não encontrada', { status: 404, headers });
+    const object = await env.CATEGORY_MEDIA.get(key); if (!object) return new Response('Captura não encontrada', { status: 404, headers });
+    const type = tipo === 'html' ? 'text/plain; charset=utf-8' : 'image/png';
+    const disposition = tipo === 'html' ? `attachment; filename="pagina-${id}.html"` : 'inline';
+    return new Response(object.body, { headers: { ...headers, 'Content-Type': type, 'Content-Disposition': disposition, 'Cache-Control': 'private, no-store' } });
+  }
+
+  if (path === back + '/chave') {
+    const id = request.method === 'GET' ? (url.searchParams.get('id') || '') : String((await request.clone().formData()).get('id') || '');
+    if (!idPattern.test(id)) return new Response('Extensão inválida', { status: 400, headers });
+    const row = await env.DB.prepare('SELECT e.name,e.key_hash,k.encrypted_key FROM extensions e LEFT JOIN extension_keys k ON k.extension_id=e.id WHERE e.id=?').bind(id).first<{ name: string; key_hash: string; encrypted_key: string | null }>();
+    if (!row) return new Response(wrap('Extensão não encontrada', `<a href="${back}">← Voltar</a><h1>Extensão não encontrada</h1>`), { status: 404, headers });
+    if (request.method === 'GET') {
+      if (row.encrypted_key && env.SETTINGS_ENCRYPTION_KEY) {
+        let key: string; try { key = await decrypt(row.encrypted_key, env.SETTINGS_ENCRYPTION_KEY); } catch { return new Response('Não foi possível acessar a chave', { status: 503, headers }); }
+        return new Response(wrap('Chave da extensão', `<a href="${back}">← Voltar para Extensão do Chrome</a><h1>Chave da extensão</h1><p>${esc(row.name)}</p><div class="card ext-card"><p class="key">${esc(key)}</p><p>Cole esta chave em Opções da extensão do Chrome para conectá-la a este Manager.</p></div>`), { headers });
+      }
+      return new Response(wrap('Chave indisponível', `<a href="${back}">← Voltar</a><h1>Chave indisponível</h1><p>Esta extensão foi cadastrada sem criptografia de configurações disponível; recadastre-a.</p>`), { status: 404, headers });
+    }
+    return new Response('Não encontrado', { status: 404, headers });
+  }
+
+  if (path === back + '/toggle') {
+    if (request.method !== 'POST') return new Response('Método não permitido', { status: 405, headers });
+    if (request.headers.get('Origin') !== url.origin) return new Response('Origem inválida', { status: 403, headers });
+    const form = await request.formData(), id = String(form.get('id') || ''), enabled = String(form.get('enabled') || '');
+    if (!idPattern.test(id) || !['0', '1'].includes(enabled)) return new Response('Dados inválidos', { status: 400, headers });
+    const r = await env.DB.prepare('UPDATE extensions SET enabled=? WHERE id=?').bind(Number(enabled), id).run();
+    if (!r.meta.changes) return new Response('Extensão não encontrada', { status: 404, headers });
+    return new Response(null, { status: 303, headers: { Location: back, 'Cache-Control': 'no-store' } });
+  }
+
+  if (path === back + '/delete') {
+    if (request.method !== 'POST') return new Response('Método não permitido', { status: 405, headers });
+    if (request.headers.get('Origin') !== url.origin) return new Response('Origem inválida', { status: 403, headers });
+    const form = await request.formData(), id = String(form.get('id') || '');
+    if (!idPattern.test(id)) return new Response('Dados inválidos', { status: 400, headers });
+    const row = await env.DB.prepare('SELECT enabled FROM extensions WHERE id=?').bind(id).first<{ enabled: number }>();
+    if (!row) return new Response('Extensão não encontrada', { status: 404, headers });
+    if (row.enabled) return new Response('Desative a extensão antes de excluí-la.', { status: 409, headers });
+    await env.DB.batch([env.DB.prepare('DELETE FROM extension_keys WHERE extension_id=? AND EXISTS (SELECT 1 FROM extensions WHERE id=? AND enabled=0)').bind(id, id), env.DB.prepare('DELETE FROM extensions WHERE id=? AND enabled=0').bind(id)]);
+    return new Response(null, { status: 303, headers: { Location: back, 'Cache-Control': 'no-store' } });
+  }
+
+  if (path === back + '/retry') {
+    if (request.method !== 'POST') return new Response('Método não permitido', { status: 405, headers });
+    if (request.headers.get('Origin') !== url.origin) return new Response('Origem inválida', { status: 403, headers });
+    const id = Number((await request.formData()).get('id')); if (!Number.isSafeInteger(id) || id < 1) return new Response('Item inválido', { status: 400, headers });
+    await env.DB.prepare("UPDATE telegram_source_queue SET status='pending',error=NULL,completed_at=NULL WHERE id=? AND chat_id LIKE '__ext__:%' AND status='failed' AND NOT EXISTS (SELECT 1 FROM telegram_source_queue q WHERE q.url=telegram_source_queue.url AND q.status IN ('pending','leased'))").bind(id).run();
+    return new Response(null, { status: 303, headers: { Location: back, 'Cache-Control': 'no-store' } });
+  }
+
+  if (path !== back) return new Response('Não encontrado', { status: 404, headers });
+
+  if (request.method === 'POST') {
+    if (request.headers.get('Origin') !== url.origin) return new Response('Origem inválida', { status: 403, headers });
+    const form = await request.formData(), name = String(form.get('name') || '').trim();
+    if (!name || name.length > 100) return new Response('Informe um nome para a extensão.', { status: 400, headers });
+    if (!env.SETTINGS_ENCRYPTION_KEY) return new Response('Criptografia indisponível', { status: 503, headers });
+    const id = crypto.randomUUID(), key = crypto.randomUUID(), cipher = await encrypt(key, env.SETTINGS_ENCRYPTION_KEY);
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').bind(id, name, await digest(key.toLowerCase()), new Date().toISOString()),
+      env.DB.prepare('INSERT INTO extension_keys(extension_id,encrypted_key) VALUES(?,?)').bind(id, cipher),
+    ]);
+    return new Response(wrap('Extensão cadastrada', `<a href="${back}">← Voltar para Extensão do Chrome</a><h1>Extensão cadastrada</h1><p>A chave de <strong>${esc(name)}</strong> foi gerada.</p><div class="card ext-card"><strong>Chave da extensão</strong><p class="key">${esc(key)}</p><p>Cole esta chave em Opções da extensão do Chrome instalada no navegador. Você também pode consultá-la depois nesta área.</p><a class="button" href="${back}">Concluir</a></div>`), { headers });
+  }
+
+  if (request.method !== 'GET') return new Response('Método não permitido', { status: 405, headers });
+  const [extensions, queue] = await Promise.all([
+    env.DB.prepare('SELECT id,name,enabled,created_at,last_seen FROM extensions ORDER BY created_at DESC').all<{ id: string; name: string; enabled: number; created_at: string; last_seen: string | null }>(),
+    env.DB.prepare("SELECT q.id,q.url,q.status,q.error,q.created_at,SUBSTR(q.chat_id,9) AS extension_id,e.name,c.opengraph,c.html_key,c.screenshot_key,c.page_title FROM telegram_source_queue q JOIN extension_captures c ON c.queue_id=q.id LEFT JOIN extensions e ON e.id=SUBSTR(q.chat_id,9) WHERE q.chat_id LIKE '__ext__:%' ORDER BY q.id DESC LIMIT 100").all<{ id: number; url: string; status: string; error: string | null; created_at: string; extension_id: string; name: string | null; opengraph: string; html_key: string | null; screenshot_key: string | null; page_title: string | null }>(),
+  ]);
+  const rows = extensions.results.map(e => {
+    const last = e.last_seen ? esc(e.last_seen.replace('T', ' ').slice(0, 16)) + ' UTC' : 'Nunca recebeu um envio';
+    return `<div class="ext-row"><div><strong>${esc(e.name)}</strong><span class="status">${e.enabled ? 'Ativa' : 'Desativada'} · Cadastrada em ${esc(e.created_at.replace('T', ' ').slice(0, 16))} UTC · Último envio: ${last}</span></div><div class="ext-actions"><a class="button" href="${back}/chave?id=${encodeURIComponent(e.id)}">Ver chave</a><form method="post" action="${back}/toggle"><input type="hidden" name="id" value="${esc(e.id)}"><input type="hidden" name="enabled" value="${e.enabled ? '0' : '1'}"><button>${e.enabled ? 'Desativar' : 'Ativar'}</button></form>${!e.enabled ? `<form method="post" action="${back}/delete" onsubmit="return confirm('Excluir esta extensão? A chave deixará de funcionar.')"><input type="hidden" name="id" value="${esc(e.id)}"><button class="danger">Excluir</button></form>` : ''}</div></div>`;
+  }).join('');
+  const queueRows = queue.results.map(r => ({ ...r, name: r.name || 'Extensão removida' }));
+  const body = `<a href="/fontes">← Fontes</a><h1>Fonte: Extensão do Chrome</h1><p>Produtos enviados pela extensão do Chrome instalada manualmente nos navegadores do time entram na fila; uma Spider conectada processa e publica cada item, com classificação por IA.</p>` +
+    `<section class="card ext-card"><h2>Nova extensão</h2><p>Uma chave UUID exclusiva será gerada para configurar a extensão no navegador.</p><form class="ext-form" method="post" action="${back}"><label>Nome<input name="name" required maxlength="100" placeholder="Ex.: Notebook do João"></label><button>Cadastrar extensão</button></form></section>` +
+    `<section class="card ext-card"><h2>Extensões cadastradas</h2>${rows || '<div class="queue-empty">Nenhuma extensão cadastrada ainda.</div>'}</section>` +
+    queueCard(queueRows);
+  return new Response(wrap('Fonte Extensão do Chrome', body), { headers });
+}

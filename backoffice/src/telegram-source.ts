@@ -55,7 +55,7 @@ export async function telegramQueue(req:Request,env:Env):Promise<Response> {
  const now=new Date().toISOString();
  if(data.action==='claim') {
   const token=crypto.randomUUID(),until=new Date(Date.now()+2*60*60*1000).toISOString();
-  const row=await env.DB.prepare(`UPDATE telegram_source_queue SET status='leased',lease_token=?,lease_spider=?,lease_until=?,attempts=attempts+1 WHERE id=(SELECT id FROM telegram_source_queue WHERE (status='pending' OR (status='leased' AND lease_until<?)) AND (chat_id='__manager__' OR (?=1 AND chat_id='__coupon_input__') OR (?=1 AND (chat_id LIKE '__coupon_list__:%' OR chat_id LIKE '__coupon_product__:%')) OR (chat_id NOT LIKE '__coupon_%' AND EXISTS(SELECT 1 FROM telegram_source WHERE id=1 AND enabled=1))) ORDER BY id LIMIT 1) RETURNING id,url,lease_token,chat_id`).bind(token,spider.id,until,now,data.coupon_input===true?1:0,data.coupon_lists===true?1:0).first();
+  const row=await env.DB.prepare(`UPDATE telegram_source_queue SET status='leased',lease_token=?,lease_spider=?,lease_until=?,attempts=attempts+1 WHERE id=(SELECT id FROM telegram_source_queue WHERE (status='pending' OR (status='leased' AND lease_until<?)) AND (chat_id='__manager__' OR (?=1 AND chat_id='__coupon_input__') OR (?=1 AND (chat_id LIKE '__coupon_list__:%' OR chat_id LIKE '__coupon_product__:%')) OR (chat_id LIKE '__ext__:%' AND EXISTS(SELECT 1 FROM extensions e WHERE e.id=substr(chat_id,9) AND e.enabled=1)) OR (chat_id NOT LIKE '__coupon_%' AND chat_id NOT LIKE '__ext__:%' AND EXISTS(SELECT 1 FROM telegram_source WHERE id=1 AND enabled=1))) ORDER BY id LIMIT 1) RETURNING id,url,lease_token,chat_id`).bind(token,spider.id,until,now,data.coupon_input===true?1:0,data.coupon_lists===true?1:0).first();
   return response({item:row||null});
  }
  if((data.action==='coupon_input_get' || data.action==='coupon_input_submit') && Number.isSafeInteger(data.id) && idPattern.test(data.lease_token||'')) {
@@ -108,7 +108,7 @@ export async function telegramQueue(req:Request,env:Env):Promise<Response> {
   }
   const lease="id=? AND status='leased' AND lease_token=? AND lease_spider=?";
   const [notice,result]=await env.DB.batch([
-   env.DB.prepare(`INSERT INTO telegram_source_notices(queue_id,status,site_url,error) SELECT id,CASE WHEN chat_id='__manager__' OR chat_id LIKE '__coupon_%' THEN 'internal' ELSE 'pending' END,?,NULL FROM telegram_source_queue WHERE ${lease} ON CONFLICT(queue_id) DO UPDATE SET status=excluded.status,site_url=excluded.site_url,error=NULL`).bind(siteUrl,data.id,data.lease_token,spider.id),
+   env.DB.prepare(`INSERT INTO telegram_source_notices(queue_id,status,site_url,error) SELECT id,CASE WHEN chat_id='__manager__' OR chat_id LIKE '__coupon_%' OR chat_id LIKE '__ext__:%' THEN 'internal' ELSE 'pending' END,?,NULL FROM telegram_source_queue WHERE ${lease} ON CONFLICT(queue_id) DO UPDATE SET status=excluded.status,site_url=excluded.site_url,error=NULL`).bind(siteUrl,data.id,data.lease_token,spider.id),
    env.DB.prepare(`UPDATE telegram_source_queue SET status=?,error=?,completed_at=?,lease_token=NULL,lease_spider=NULL,lease_until=NULL WHERE ${lease}`).bind(data.status,String(data.error||'').slice(0,500),now,data.id,data.lease_token,spider.id)
   ]);
   if(!result.meta.changes || !notice.meta.changes)return response({error:'Item não está sob esta reserva'},409);
@@ -143,7 +143,7 @@ export async function telegramSourcePage(req:Request,env:Env,headers:Record<stri
   return new Response('Ação inválida',{status:400,headers});
  }
  if(req.method!=='GET')return new Response('Método não permitido',{status:405,headers});
- const [conf, rows]=await Promise.all([config(env.DB),env.DB.prepare("SELECT q.id,q.url,q.status,q.error,q.created_at,q.attempts,n.status AS notice_status,n.error AS notice_error FROM telegram_source_queue q LEFT JOIN telegram_source_notices n ON n.queue_id=q.id WHERE q.chat_id<>'__manager__' ORDER BY q.id DESC LIMIT 100").all<{id:number;url:string;status:string;error:string;created_at:string;attempts:number;notice_status:string|null;notice_error:string|null}>()]);
+ const [conf, rows]=await Promise.all([config(env.DB),env.DB.prepare("SELECT q.id,q.url,q.status,q.error,q.created_at,q.attempts,n.status AS notice_status,n.error AS notice_error FROM telegram_source_queue q LEFT JOIN telegram_source_notices n ON n.queue_id=q.id WHERE q.chat_id<>'__manager__' AND q.chat_id NOT LIKE '__ext__:%' ORDER BY q.id DESC LIMIT 100").all<{id:number;url:string;status:string;error:string;created_at:string;attempts:number;notice_status:string|null;notice_error:string|null}>()]);
  const statusLabels:Record<string,string>={pending:'Aguardando',leased:'Em processamento',done:'Publicado',failed:'Falhou'};
  const queueItems=rows.results.map(x=>{
   let host='Link recebido',address=x.url,link='';

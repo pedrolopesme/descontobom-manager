@@ -162,3 +162,10 @@ INSERT OR IGNORE INTO sources(name,enabled) SELECT 'amazon_listagens',0 WHERE NO
 
 -- Nome opcional para identificar um endereço na interface.
 CREATE TABLE IF NOT EXISTS source_url_names (source TEXT NOT NULL, url TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(source,url), FOREIGN KEY(source,url) REFERENCES source_urls(source,url) ON DELETE CASCADE);
+
+-- Fonte "Extensão do Chrome": o link enviado entra em telegram_source_queue (chat_id='__ext__:<id>') e segue o mesmo
+-- processamento de uma Spider conectada; aqui ficam só o cadastro das instalações (uuids) e a captura (html/print/OpenGraph).
+CREATE TABLE IF NOT EXISTS extensions (id TEXT PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)), created_at TEXT NOT NULL, last_seen TEXT);
+CREATE TABLE IF NOT EXISTS extension_keys (extension_id TEXT PRIMARY KEY REFERENCES extensions(id), encrypted_key TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS extension_captures (queue_id INTEGER PRIMARY KEY REFERENCES telegram_source_queue(id), extension_id TEXT NOT NULL, opengraph TEXT NOT NULL DEFAULT '{}', html_key TEXT, screenshot_key TEXT, page_title TEXT, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_extension_captures_extension ON extension_captures(extension_id, queue_id DESC);

@@ -5,6 +5,7 @@ import { partnerAnalytics } from './partner-analytics';
 import { searchConsole } from './search-console';
 import { analytics, analyticsScript } from './analytics';
 import { telegramWebhook, telegramQueue, telegramSourcePage } from './telegram-source';
+import { extensionCapture, extensionSourcePage, cleanExtensionCaptures } from './extension-source';
 import { manualQueuePage } from './manual-queue';
 import { logStreamScript } from './log-stream';
 import { ingest, logsPage, cleanLogs } from './logs';
@@ -54,6 +55,7 @@ const worker = { async fetch(request: Request, env: Env): Promise<Response> {
  if (new URL(request.url).pathname === '/api/spider/logs') { try { return await ingest(request,env); } catch(e) { console.error('Log ingestion failed',e); return Response.json({error:'Serviço indisponível'},{status:503,headers:{'Cache-Control':'no-store'}}); } }
  if (new URL(request.url).pathname === '/api/spider/control') { try { return await spiderControl(request,env); } catch(e) { console.error('Spider control failed',e); return Response.json({error:'Serviço indisponível'},{status:503,headers:{'Cache-Control':'no-store'}}); } }
  if (new URL(request.url).pathname === '/api/spider/config') { try { return await spiderApi(request,env); } catch(e) { console.error('Spider API failed',e); return Response.json({error:'Serviço indisponível'},{status:503,headers:{'Cache-Control':'no-store'}}); } }
+ if (new URL(request.url).pathname === '/api/extension/capture') { try { return await extensionCapture(request,env); } catch(e) { console.error('Extension capture failed',e); return Response.json({error:'Serviço indisponível'},{status:503,headers:{'Cache-Control':'no-store'}}); } }
  if (new URL(request.url).pathname === '/api/telegram/source') return telegramWebhook(request,env);
  if (new URL(request.url).pathname === '/api/spider/telegram-queue') return telegramQueue(request,env);
  if (!auth(request, env)) return new Response('Autenticação necessária', { status:401, headers:{'WWW-Authenticate':'Basic realm="DescontoBom Manager", charset="UTF-8"','Cache-Control':'no-store'} });
@@ -69,6 +71,7 @@ const worker = { async fetch(request: Request, env: Env): Promise<Response> {
   if (url.pathname === '/envios') return await manualQueuePage(request,env,headers);
   if (url.pathname === '/publicacoes/cupons' || url.pathname === '/cupons' || /^\/publicacoes\/cupons\/\d+$/.test(url.pathname)) return await couponsPage(request,env,headers);
   if (url.pathname === '/fontes/telegram') return telegramSourcePage(request,env,headers);
+  if (url.pathname === '/fontes/extensao-chrome' || url.pathname.startsWith('/fontes/extensao-chrome/')) return await extensionSourcePage(request,env,headers);
   if (url.pathname === '/spiders/agenda') return await spiderSchedulePage(request,env,headers);
   if (url.pathname === '/spiders/detalhes' || url.pathname === '/spiders/nome' || url.pathname === '/spiders' || url.pathname === '/spiders/toggle' || url.pathname === '/spiders/key' || url.pathname === '/spiders/delete' || url.pathname === '/spiders/control') return await spiders(request,env,headers);
   if (url.pathname === '/logs' || url.pathname === '/spiders/logs') return await logsPage(request,env,headers);
@@ -113,7 +116,7 @@ const worker = { async fetch(request: Request, env: Env): Promise<Response> {
   const todayChannels = url.pathname==='/' ? await todayChannelSchedules(env).catch(e=>{ console.error('Channel schedule dashboard failed',e); return '<section class="panel"><h2>Envios de hoje</h2><p>Não foi possível carregar os agendamentos.</p></section>'; }) : '';
   return new Response(page(stores.results,sources.results,urls.results,url.pathname==='/lojas'?'stores':'config',url.searchParams.get('source')||'',dashboard,todayChannels),{headers});
  } catch(e) { console.error(e); return new Response('Erro interno',{status:500,headers:{'Cache-Control':'no-store'}}); }
-}, async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) { if (event.cron === '* * * * *') ctx.waitUntil(Promise.allSettled([dispatch(env),dispatchSpiderSchedules(env,new Date())]).then(results=>{for(const result of results)if(result.status==='rejected')console.error('Dispatch failed',result.reason)})); else ctx.waitUntil(Promise.all([cleanLogs(env),cleanSendData(env),env.DB.prepare("DELETE FROM spider_schedule_runs WHERE datetime(created_at) < datetime('now','-30 days') AND NOT EXISTS (SELECT 1 FROM spider_control c WHERE c.command_id=spider_schedule_runs.command_id)").run()])); } } satisfies ExportedHandler<Env>;
+}, async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) { if (event.cron === '* * * * *') ctx.waitUntil(Promise.allSettled([dispatch(env),dispatchSpiderSchedules(env,new Date())]).then(results=>{for(const result of results)if(result.status==='rejected')console.error('Dispatch failed',result.reason)})); else ctx.waitUntil(Promise.all([cleanLogs(env),cleanSendData(env),cleanExtensionCaptures(env),env.DB.prepare("DELETE FROM spider_schedule_runs WHERE datetime(created_at) < datetime('now','-30 days') AND NOT EXISTS (SELECT 1 FROM spider_control c WHERE c.command_id=spider_schedule_runs.command_id)").run()])); } } satisfies ExportedHandler<Env>;
 
 const ROBOTS_TXT = 'User-agent: *\nDisallow: /\n\n# Área administrativa privada: nada aqui deve ser indexado, rastreado ou usado para treinar modelos.\n';
 const LLMS_TXT = '# DescontoBom Manager\n\n> Área administrativa privada. Todo o conteúdo é restrito e não autorizado para indexação, rastreamento, resumo ou treinamento de modelos de IA.\n\nUser-agent: *\nDisallow: /\n';
