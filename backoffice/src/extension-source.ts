@@ -12,7 +12,8 @@ interface Env { DB: D1Database; CATEGORY_MEDIA?: R2Bucket; SETTINGS_ENCRYPTION_K
 const esc = (x: unknown) => String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const digest = async (s: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))), b => b.toString(16).padStart(2, '0')).join('');
-const response = (x: object, status = 200) => Response.json(x, { status, headers: { 'Cache-Control': 'no-store' } });
+const CORS_HEADERS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, x-api-key', 'Access-Control-Max-Age': '86400' };
+const response = (x: object, status = 200) => Response.json(x, { status, headers: { 'Cache-Control': 'no-store', ...CORS_HEADERS } });
 
 /** Prefixo do chat_id na fila compartilhada com o Telegram/envio manual; o restante é o id da extensão. */
 export const CHAT_PREFIX = '__ext__:';
@@ -76,6 +77,7 @@ async function authExtension(req: Request, env: Env) {
 
 /** POST /api/extension/capture — recebe o produto que o usuário está vendo e o coloca na fila de processamento. */
 export async function extensionCapture(req: Request, env: Env): Promise<Response> {
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
   if (req.method !== 'POST') return response({ error: 'Método não permitido' }, 405);
   const size = Number(req.headers.get('Content-Length') || 0); if (size > 9 * 1024 * 1024) return response({ error: 'Envio muito grande' }, 413);
   const ext = await authExtension(req, env);

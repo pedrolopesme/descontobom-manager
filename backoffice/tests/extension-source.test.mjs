@@ -53,6 +53,16 @@ test('valida a assinatura PNG do print', () => {
  assert.equal(pngBytesFromDataUrl('data:image/jpeg;base64,'+Buffer.from('x').toString('base64')),null);
  assert.ok(pngBytesFromDataUrl(png) instanceof Uint8Array);
 });
+test('responde ao preflight CORS e inclui o cabeçalho em toda resposta (fetch do popup é cross-origin)', async () => {
+ const {db}=database(); const env={DB:db};
+ const preflight=await extensionCapture(new Request('https://manager.example/api/extension/capture',{method:'OPTIONS'}),env);
+ assert.equal(preflight.status,204);
+ assert.equal(preflight.headers.get('Access-Control-Allow-Origin'),'*');
+ assert.match(preflight.headers.get('Access-Control-Allow-Methods')||'',/POST/);
+ assert.match((preflight.headers.get('Access-Control-Allow-Headers')||'').toLowerCase(),/x-api-key/);
+ const denied=await extensionCapture(captureReq({url:'https://loja.example/p/1'},'00000000-0000-4000-8000-000000000000'),env);
+ assert.equal(denied.headers.get('Access-Control-Allow-Origin'),'*');
+});
 
 test('aceita um envio autenticado, recusa chave errada e detecta duplicata', async () => {
  const {sql,db}=database(); await setupExtension(sql); const env={DB:db};
