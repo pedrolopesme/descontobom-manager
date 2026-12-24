@@ -351,9 +351,15 @@ async function sha256Hex(text: string): Promise<string> {
   return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+function propOf(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.entries(obj).find(([k]) => k === key)?.[1];
+}
+function deepProp(obj: unknown, ...keys: string[]): unknown {
+  return keys.reduce<unknown>((cur, key) => propOf(cur, key), obj);
+}
 function stringProp(item: unknown, key: string): string {
-  if (!item || typeof item !== 'object' || Array.isArray(item)) return '';
-  const value = Object.entries(item).find(([k]) => k === key)?.[1];
+  const value = propOf(item, key);
   return typeof value === 'string' ? value : '';
 }
 
@@ -385,14 +391,75 @@ export async function shopeeAffiliateUrl(url: string, key: string, secret: strin
   catch { return null; }
   if (!response.ok) return null;
   let body: unknown; try { body = await response.json(); } catch { return null; }
-  if (!body || typeof body !== 'object') return null;
-  const data = 'data' in body ? body.data : undefined;
-  if (!data || typeof data !== 'object') return null;
-  const offer = 'productOfferV2' in data ? data.productOfferV2 : undefined;
-  if (!offer || typeof offer !== 'object') return null;
-  const nodes = 'nodes' in offer ? offer.nodes : undefined;
+  const nodes = deepProp(body, 'data', 'productOfferV2', 'nodes');
   const offerLink = Array.isArray(nodes) ? stringProp(nodes[0], 'offerLink') : '';
   return offerLink || null;
+}
+
+// ---- link de afiliado AliExpress (AliExpressApi.kt + AliExpressRetry.kt) ----------------------------------------------
+// Também sem dados úteis no HTML; usa a API REST de afiliados (aliexpress.affiliate.productdetail.get), assinada com
+// HMAC-SHA256. Ao contrário da Shopee, a Publisher.kt NÃO bloqueia publicação sem promotion_link: cai de volta pra URL
+// original (menos rígido — AliExpress não tem a mesma exigência contratual de link exclusivo da nossa conta).
+
+const ALIEXPRESS_ID = /(\d{10,})\.html/;
+const ALIEXPRESS_ENDPOINT = 'https://api-sg.aliexpress.com/sync';
+const ALIEXPRESS_METHOD = 'aliexpress.affiliate.productdetail.get';
+
+/** Mesmo regex de AliExpressApi.kt::productId: id numérico de 10+ dígitos antes de .html. */
+export function aliexpressProductId(url: string): string | null {
+  return ALIEXPRESS_ID.exec(url)?.[1] ?? null;
+}
+
+async function hmacSha256Hex(secret: string, text: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(signature)).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join('');
+}
+
+/** Mesmo critério de AliExpressRetry.kt::rateLimited: HTTP 429 ou corpo com error_response.code=ApiCallLimit (às vezes HTTP 200). */
+function aliexpressRateLimited(status: number, body: string): boolean {
+  if (status === 429) return true;
+  try { return propOf(deepProp(JSON.parse(body), 'error_response'), 'code') === 'ApiCallLimit'; } catch { return false; }
+}
+
+/**
+ * Chama aliexpress.affiliate.productdetail.get e devolve o promotion_link, com até duas tentativas em caso de limite
+ * de chamadas transitório (mesmos atrasos de AliExpressRetry.kt: 2s, depois 4s). `wait` é injetável para teste.
+ */
+const defaultWait = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+
+export async function aliexpressAffiliateUrl(url: string, key: string, secret: string, trackingId = 'descontobom', endpoint = ALIEXPRESS_ENDPOINT, wait: (ms: number) => Promise<void> = defaultWait): Promise<string | null> {
+  const id = aliexpressProductId(url);
+  if (!id) return null;
+
+  const call = async (): Promise<{ status: number; body: string }> => {
+    const params: Record<string, string> = {
+      app_key: key, sign_method: 'sha256', timestamp: String(Date.now()),
+      partner_id: 'iop-sdk-python-20220609', method: ALIEXPRESS_METHOD, simplify: 'false', format: 'json',
+      fields: 'commission_rate,sale_price', product_ids: id, target_currency: 'BRL', target_language: 'PT',
+      tracking_id: trackingId, country: 'BR',
+    };
+    const signed = Object.keys(params).sort().map(k => k + params[k]).join('');
+    const form = new URLSearchParams(params);
+    form.set('sign', await hmacSha256Hex(secret, signed));
+    const response = await fetch(endpoint, { method: 'POST', body: form });
+    return { status: response.status, body: await response.text() };
+  };
+
+  let result: { status: number; body: string };
+  try { result = await call(); } catch { return null; }
+  for (const waitMs of [2000, 4000]) {
+    if (!aliexpressRateLimited(result.status, result.body)) break;
+    await wait(waitMs);
+    try { result = await call(); } catch { return null; }
+  }
+  if (result.status < 200 || result.status >= 300 || aliexpressRateLimited(result.status, result.body)) return null;
+
+  let parsed: unknown; try { parsed = JSON.parse(result.body); } catch { return null; }
+  const products = deepProp(parsed, 'aliexpress_affiliate_productdetail_get_response', 'resp_result', 'result', 'products', 'product');
+  const node = Array.isArray(products) ? products[0] : undefined;
+  const link = stringProp(node, 'promotion_link');
+  return link || null;
 }
 
 // ---- orquestração ---------------------------------------------------------------------------------------------------
@@ -467,6 +534,17 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
     const offerLink = await shopeeAffiliateUrl(item.url, shopeeKey, shopeeSecret);
     if (!offerLink) { await finish(env, item.id, 'failed', 'A Shopee não devolveu o link de afiliado da nossa conta para esse item; oferta não publicada (link de outro afiliado não é aceito).'); return; }
     affiliateUrl = offerLink;
+  } else if (store.domain === 'aliexpress.com') {
+    // Sem bloqueio: Publisher.kt não exige promotion_link pra AliExpress (diferente da Shopee); sem credencial ou
+    // sem a API devolver o link, mantém affiliateUrl = item.url (a própria URL submetida, como já era antes).
+    const aliKeyEnc = settings.get(credentialKey('aliexpress.com', 'app_key')), aliSecretEnc = settings.get(credentialKey('aliexpress.com', 'app_secret'));
+    if (aliKeyEnc && aliSecretEnc) {
+      const aliKey = await decrypt(aliKeyEnc, env.SETTINGS_ENCRYPTION_KEY), aliSecret = await decrypt(aliSecretEnc, env.SETTINGS_ENCRYPTION_KEY);
+      const aliTrackingEnc = settings.get(credentialKey('aliexpress.com', 'tracking_id'));
+      const aliTracking = (aliTrackingEnc ? await decrypt(aliTrackingEnc, env.SETTINGS_ENCRYPTION_KEY) : '') || 'descontobom';
+      const promotionLink = await aliexpressAffiliateUrl(item.url, aliKey, aliSecret, aliTracking);
+      if (promotionLink) affiliateUrl = promotionLink;
+    }
   }
 
   let opengraph: Record<string, string> = {}; try { opengraph = JSON.parse(item.opengraph || '{}'); } catch { /* segue sem OpenGraph */ }

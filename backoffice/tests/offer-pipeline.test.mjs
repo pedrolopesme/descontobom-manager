@@ -6,6 +6,7 @@ import {
   staticTags, mergeTags, priceLooksValid, matchStore, offerSlug, parseVisionProduct,
   fallbackDescriptionHtml, visionExtract, mirrorImage, firstDynamicImageUrl, prepareExtensionOffers,
   parseStructuredDetails, fetchStructuredDetails, shopeeItemId, shopeeAffiliateUrl,
+  aliexpressProductId, aliexpressAffiliateUrl,
 } from '../src/offer-pipeline.ts';
 
 // ---- funções puras --------------------------------------------------------------------------------------------
@@ -98,6 +99,53 @@ test('shopeeAffiliateUrl: assina a chamada à API de afiliados e devolve o offer
 
   globalThis.fetch = async (endpoint) => { throw new Error('fetch inesperado: ' + endpoint); }; // sem id extraível: nem chama a API
   assert.equal(await shopeeAffiliateUrl('https://s.shopee.com.br/semid', 'minha-chave', 'meu-segredo'), null);
+});
+
+test('aliexpressProductId: extrai o id numérico antes de .html', () => {
+  assert.equal(aliexpressProductId('https://pt.aliexpress.com/item/1005010528743939.html?gatewayAdapt=glo2bra'), '1005010528743939');
+  assert.equal(aliexpressProductId('https://pt.aliexpress.com/item/123.html'), null); // menos de 10 dígitos: não é um id de produto
+  assert.equal(aliexpressProductId('https://a.aliexpress.com/_mBtGq3x'), null); // link curto: sem id na URL
+});
+
+test('aliexpressAffiliateUrl: assina com HMAC-SHA256 (hex maiúsculo) e devolve o promotion_link; repete em ApiCallLimit', async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const url = 'https://pt.aliexpress.com/item/1005010528743939.html?gatewayAdapt=glo2bra';
+  const noWait = async () => {};
+
+  let lastForm;
+  globalThis.fetch = async (endpoint, init) => {
+    assert.equal(String(endpoint), 'https://api-sg.aliexpress.com/sync');
+    lastForm = Object.fromEntries(new URLSearchParams(init.body));
+    assert.equal(lastForm.product_ids, '1005010528743939');
+    assert.equal(lastForm.method, 'aliexpress.affiliate.productdetail.get');
+    assert.equal(lastForm.tracking_id, 'minha-trilha');
+    assert.match(lastForm.sign, /^[0-9A-F]{64}$/); // HMAC-SHA256 em hex maiúsculo, como AliExpressApi.kt::hmacSha256
+    return new Response(JSON.stringify({ aliexpress_affiliate_productdetail_get_response: { resp_result: { result: { products: { product: [{ promotion_link: 'https://s.click.aliexpress.com/s/pyFri10M6ltAv61YZY9TfrxiDa' }] } } } } }));
+  };
+  assert.equal(await aliexpressAffiliateUrl(url, 'minha-chave', 'meu-segredo', 'minha-trilha', undefined, noWait), 'https://s.click.aliexpress.com/s/pyFri10M6ltAv61YZY9TfrxiDa');
+
+  // limite de chamadas (ApiCallLimit em HTTP 200): repete até dar certo, sem esperar de verdade no teste
+  let attempts = 0;
+  globalThis.fetch = async () => {
+    attempts++;
+    if (attempts < 3) return Response.json({ error_response: { code: 'ApiCallLimit' } });
+    return Response.json({ aliexpress_affiliate_productdetail_get_response: { resp_result: { result: { products: { product: [{ promotion_link: 'https://s.click.aliexpress.com/ok' }] } } } } });
+  };
+  assert.equal(await aliexpressAffiliateUrl(url, 'minha-chave', 'meu-segredo', 'minha-trilha', undefined, noWait), 'https://s.click.aliexpress.com/ok');
+  assert.equal(attempts, 3); // a chamada inicial + as duas tentativas de AliExpressRetry.kt (2s, 4s)
+
+  // limite persiste nas duas tentativas: desiste (sem bloquear a oferta; quem chama cai de volta pra URL original)
+  globalThis.fetch = async () => Response.json({ error_response: { code: 'ApiCallLimit' } });
+  assert.equal(await aliexpressAffiliateUrl(url, 'minha-chave', 'meu-segredo', 'minha-trilha', undefined, noWait), null);
+
+  // sem promotion_link na resposta
+  globalThis.fetch = async () => Response.json({ aliexpress_affiliate_productdetail_get_response: { resp_result: { result: { products: { product: [{ promotion_link: '' }] } } } } });
+  assert.equal(await aliexpressAffiliateUrl(url, 'minha-chave', 'meu-segredo'), null);
+
+  // sem id extraível na URL: nem chama a API
+  globalThis.fetch = async (endpoint) => { throw new Error('fetch inesperado: ' + endpoint); };
+  assert.equal(await aliexpressAffiliateUrl('https://a.aliexpress.com/_mBtGq3x', 'minha-chave', 'meu-segredo'), null);
 });
 
 test('parseStructuredDetails: filtro anti-alucinação (só aceita valor/texto que apareça literalmente na fonte, igual Editor.kt::parseStructured)', () => {
@@ -394,4 +442,58 @@ test('Shopee: bloqueia sem credenciais de afiliado, resolve o offerLink via API 
   assert.equal(publishBody.store_affiliate_url, 'https://s.shopee.com.br/2qXAN5iwCd');
   const [, shopeeBody] = calls.find(([kind]) => kind === 'shopee');
   assert.match(shopeeBody.query, /productOfferV2\(itemId:23398444154\)/);
+});
+
+test('AliExpress: sem credencial publica com a URL original (sem bloqueio); com credencial, resolve o promotion_link pela API (regressão: oferta publicada sem link de afiliado)', async (t) => {
+  const { dbSql, catalogSql, db, catalogDb } = databases();
+  const { SETTINGS_ENCRYPTION_KEY, encrypt } = await encryptedSettings();
+  const env = { DB: db, CATALOG_DB: catalogDb, SETTINGS_ENCRYPTION_KEY };
+
+  dbSql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').run('ext-1', 'X', 'hash', new Date().toISOString());
+  const now = new Date().toISOString();
+  dbSql.prepare("INSERT INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,page_title,created_at,status) VALUES(?,?,?,NULL,?,?,?,'pending')")
+    .run('ext-1', 'https://pt.aliexpress.com/item/1005010528743939.html?gatewayAdapt=glo2bra', JSON.stringify({}), 'extensoes/ext-1/print.png', 'Produto', now);
+  for (const [key, value] of Object.entries({ siteUrl: 'https://descontobom.com', visionModel: 'test/vision', editorModel: 'test/editor', categoryEnabled: '0', editorTags: '0', editorSeoTitle: '0', editorSeoDescription: '0' })) dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run(key, value);
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('visionApiKey', await encrypt('openrouter-key'));
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('siteApiKey', await encrypt('site-key'));
+  catalogSql.prepare("INSERT INTO stores(id,name,domain) VALUES(1,'AliExpress','aliexpress.com')").run();
+
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  env.CATEGORY_MEDIA = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
+
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u === 'https://descontobom.com/api/promotions') { calls.push(['publish', JSON.parse(init.body)]); return new Response('', { status: 201 }); }
+    if (u === 'https://api-sg.aliexpress.com/sync') { calls.push(['aliexpress', Object.fromEntries(new URLSearchParams(init.body))]); return Response.json({ aliexpress_affiliate_productdetail_get_response: { resp_result: { result: { products: { product: [{ promotion_link: 'https://s.click.aliexpress.com/s/pyFri10M6ltAv61YZY9TfrxiDa' }] } } } } }); }
+    const body = JSON.parse(init.body);
+    if (Array.isArray(body.messages[0].content)) return Response.json({ choices: [{ message: { content: JSON.stringify({ is_product_page: true, name: 'Ventilador de Teto', price_current: 80, price_original: 120 }) } }] });
+    throw new Error('chamada inesperada: ' + u);
+  };
+
+  // sem credenciais cadastradas: publica normalmente com a URL original (AliExpress não bloqueia, diferente da Shopee)
+  await prepareExtensionOffers(env);
+  let row = dbSql.prepare('SELECT status,error FROM discount_queue WHERE id=1').get();
+  assert.equal(row.status, 'done'); assert.equal(row.error, null);
+  let [, publishBody] = calls.find(([kind]) => kind === 'publish');
+  assert.equal(publishBody.store_affiliate_url, 'https://pt.aliexpress.com/item/1005010528743939.html?gatewayAdapt=glo2bra');
+  assert.equal(calls.some(([kind]) => kind === 'aliexpress'), false); // nem tentou a API sem credencial
+
+  // com credenciais: resolve o promotion_link pela API e usa no lugar da URL crua
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('storeCredential:aliexpress.com:app_key', await encrypt('minha-chave'));
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('storeCredential:aliexpress.com:app_secret', await encrypt('meu-segredo'));
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('storeCredential:aliexpress.com:tracking_id', await encrypt('minha-trilha'));
+  dbSql.prepare("INSERT INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,page_title,created_at,status) VALUES(?,?,?,NULL,?,?,?,'pending')")
+    .run('ext-1', 'https://pt.aliexpress.com/item/1005010528743939.html?gatewayAdapt=glo2bra', JSON.stringify({}), 'extensoes/ext-1/print.png', 'Produto', now);
+  await prepareExtensionOffers(env);
+  row = dbSql.prepare('SELECT status,error FROM discount_queue WHERE id=2').get();
+  assert.equal(row.status, 'done'); assert.equal(row.error, null);
+  [, publishBody] = calls.filter(([kind]) => kind === 'publish').at(-1);
+  assert.equal(publishBody.store_url, 'https://s.click.aliexpress.com/s/pyFri10M6ltAv61YZY9TfrxiDa');
+  assert.equal(publishBody.store_affiliate_url, 'https://s.click.aliexpress.com/s/pyFri10M6ltAv61YZY9TfrxiDa');
+  const [, aliBody] = calls.find(([kind]) => kind === 'aliexpress');
+  assert.equal(aliBody.tracking_id, 'minha-trilha');
+  assert.equal(aliBody.product_ids, '1005010528743939');
 });
