@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>DescontoBom</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body { margin: 0; width: 320px; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #211a34; background: #fff; }
+    header { display: flex; align-items: center; gap: 10px; padding: 16px 18px; background: #21172f; color: #fff; }
+    header .mark { width: 28px; height: 28px; border-radius: 9px; background: #7131d8; display: grid; place-items: center; font-weight: 800; }
+    header strong { font-size: 14px; }
+    header small { display: block; color: #d1b9ed; font-size: 11px; }
+    main { padding: 18px; }
+    p.hint { margin: 0 0 14px; color: #756d80; font-size: 12px; }
+    #page-title { margin: 0 0 12px; font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #page-url { margin: -8px 0 14px; font-size: 11px; color: #756d80; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    button#send { width: 100%; padding: 12px; border: none; border-radius: 9px; background: #7131d8; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+    button#send:disabled { background: #c9b6ea; cursor: default; }
+    #status { margin-top: 12px; font-size: 12.5px; min-height: 16px; }
+    #status.ok { color: #187044; }
+    #status.error { color: #a32134; }
+    footer { padding: 10px 18px 16px; }
+    footer a { font-size: 12px; color: #7131d8; text-decoration: none; font-weight: 650; }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="mark">D</span>
+    <div><strong>DescontoBom</strong><small>Enviar oferta</small></div>
+  </header>
+  <main>
+    <p class="hint">Envia o produto desta aba (HTML visível, print e OpenGraph) para o Manager processar e publicar.</p>
+    <div id="page-title">&nbsp;</div>
+    <div id="page-url">&nbsp;</div>
+    <button id="send" type="button">Enviar oferta</button>
+    <div id="status" role="status"></div>
+  </main>
+  <footer><a href="options.html" id="options-link">Configurar chave da extensão →</a></footer>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
