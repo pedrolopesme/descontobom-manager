@@ -6,8 +6,8 @@ import ts from 'typescript';
 const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2022}}).outputText;
 const uri=s=>'data:text/javascript;base64,'+Buffer.from(s).toString('base64');
 const read=async n=>compile(await readFile(new URL('../src/'+n+'.ts',import.meta.url),'utf8'));
-const admin=uri(await read('admin')),cryptoModule=uri(await read('crypto'));
-const manual=await import(uri((await read('manual-queue')).replace("'./admin'",JSON.stringify(admin))));
+const admin=uri(await read('admin')),cryptoModule=uri(await read('crypto')),couponList=uri(await read('coupon-list'));
+const manual=await import(uri((await read('manual-queue')).replace("'./admin'",JSON.stringify(admin)).replace("'./coupon-list'",JSON.stringify(couponList))));
 const telegram=await import(uri((await read('telegram-source')).replace("'./admin'",JSON.stringify(admin)).replace("'./crypto'",JSON.stringify(cryptoModule))));
 function database(){
  const sql=new DatabaseSync(':memory:');sql.exec(`CREATE TABLE spiders(id TEXT,key_hash TEXT,enabled INTEGER); CREATE TABLE telegram_source(id INTEGER,enabled INTEGER); CREATE TABLE extensions(id TEXT,enabled INTEGER); CREATE TABLE telegram_source_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id TEXT NOT NULL,message_id INTEGER NOT NULL,url TEXT NOT NULL,created_at TEXT NOT NULL,status TEXT NOT NULL,lease_token TEXT,lease_spider TEXT,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,completed_at TEXT,UNIQUE(chat_id,message_id,url)); CREATE UNIQUE INDEX active_url ON telegram_source_queue(url) WHERE status IN ('pending','leased'); CREATE TABLE telegram_source_notices(queue_id INTEGER PRIMARY KEY,status TEXT NOT NULL,site_url TEXT NOT NULL DEFAULT '',error TEXT);`);
@@ -24,7 +24,7 @@ test('envios do Manager entram na mesma fila mesmo com Telegram desligado e most
  const claim=await (await telegram.telegramQueue(queueReq({action:'claim'}),env)).json();assert.equal(claim.item.url,'https://loja.example/p/123?variant=1');
  assert.equal((await (await telegram.telegramQueue(queueReq({action:'claim'}),env)).json()).item,null);
  const finish=await telegram.telegramQueue(queueReq({action:'finish',id:claim.item.id,lease_token:claim.item.lease_token,status:'done',site_url:'https://descontobom.com/promocao/produto'}),env);assert.equal(finish.status,200);
- const html=await (await manual.manualQueuePage(new Request('https://manager.example/envios'),env,{})).text();assert.match(html,/Publicado/);assert.match(html,/Publicar oferta/);assert.match(html,/href="\/envios" aria-current="page"/);assert.match(html,/name="return_to" value="envios"/);assert.match(html,/https:\/\/descontobom.com\/promocao\/produto/);
+ const html=await (await manual.manualQueuePage(new Request('https://manager.example/envios'),env,{})).text();assert.match(html,/Publicado/);assert.match(html,/Publicação manual/);assert.match(html,/href="\/envios" aria-current="page"/);assert.match(html,/name="return_to" value="envios"/);assert.match(html,/https:\/\/descontobom.com\/promocao\/produto/);
  const notice=sql.prepare('SELECT status FROM telegram_source_notices').get();assert.equal(notice.status,'internal');
 });
 test('rejeita URL inválida e requisições de outra origem',async()=>{
