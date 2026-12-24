@@ -1,0 +1,359 @@
+// Fila de produtos da Extensão do Chrome processada aqui mesmo no Worker (sem depender de uma Spider conectada):
+// visão computacional (OpenRouter) lê o print já capturado, classifica e escreve a descrição/SEO (reaproveitando os
+// mesmos prompts de classify.ts/Editor.kt) e publica via POST {siteUrl}/api/promotions — a mesma API que a Spider usa.
+// Mantém os prompts e o contrato em sincronia com VisionCrawler.kt, Editor.kt e Publisher.kt da Spider.
+import { decrypt } from './crypto.ts';
+import { post, chat, buildBase, DESCRIPTION_PROMPT, type Category } from './classify.ts';
+import { firebaseConfig, uploadBytesToFirebase, detectImageType } from './upload.ts';
+
+interface Env { DB: D1Database; CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket; SETTINGS_ENCRYPTION_KEY?: string }
+
+const BATCH_PER_TICK = 2; // itens processados por minuto (cada um chama várias LLMs; mantém o custo e a duração previsíveis)
+const LEASE_MS = 10 * 60_000; // teto de uma preparação; se o Worker cair no meio, outro tick reassume depois disso
+
+// ---- tags --------------------------------------------------------------------------------------------------------
+
+export type Tag = { name: string; slug: string };
+const slugify = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{Mn}+/gu, '').replace(/ /g, '-').replace(/[^a-z0-9-]+/g, '');
+
+/** Regras que dependem só do preço (iguais a Tagging.static, valem para qualquer loja). */
+export function staticTags(fullPrice: number, discountedPrice: number): Tag[] {
+  const tags: Tag[] = [];
+  if (fullPrice > 0 && discountedPrice > 0 && discountedPrice <= fullPrice * 0.5 + 0.005) tags.push({ name: '50 Porcento OFF', slug: '50-porcento-off' });
+  if (discountedPrice >= 0.01 && discountedPrice <= 20) tags.push({ name: 'Achadinhos', slug: 'achadinhos' });
+  return tags;
+}
+
+/** Une as listas sem repetir slug, com teto (igual a Tagging.merge). */
+export function mergeTags(...lists: Tag[][]): Tag[] {
+  const seen = new Set<string>(), out: Tag[] = [];
+  for (const list of lists) for (const tag of list) if (!seen.has(tag.slug)) { seen.add(tag.slug); out.push(tag); }
+  return out.slice(0, 8);
+}
+
+// ---- preço --------------------------------------------------------------------------------------------------------
+
+/** Trava contra leitura errada de preço (preço por unidade etc.): igual a priceLooksValid em Pipeline.kt. */
+export function priceLooksValid(fullPrice: number, discountedPrice: number): boolean {
+  if (discountedPrice < 1) return false;
+  return !(fullPrice > discountedPrice && discountedPrice < fullPrice * 0.05);
+}
+
+// ---- loja ---------------------------------------------------------------------------------------------------------
+
+export type CatalogStore = { id: number; name: string; domain: string };
+const canonicalHost = (h: string) => h.toLowerCase().replace(/^www\./, '');
+
+/** Mesma lógica fuzzy de Publisher.kt::storeFor (também casa variantes como mercadolivre.com.br x mercadolivre.com). */
+export function matchStore(stores: CatalogStore[], host: string): CatalogStore | null {
+  const d = canonicalHost(host);
+  return stores.find(s => { const sd = canonicalHost(s.domain); return !!sd && (d.endsWith(sd) || d.startsWith(sd + '.') || sd.includes(d) || ('.' + d + '.').includes('.' + sd + '.')); }) || null;
+}
+
+// ---- identificador/slug (mesmo algoritmo do Publisher, para a mesma oferta reaproveitar o mesmo registro) ---------
+
+function fnv1a(text: string): string {
+  let h = 0x811c9dc5 | 0;
+  for (const byte of new TextEncoder().encode(text)) { h ^= byte; h = Math.imul(h, 0x01000193); }
+  return (h >>> 0).toString(16);
+}
+const truncate = (s: string, max: number) => s.length <= max ? s : s.slice(0, max) + '...';
+export function offerSlug(name: string, storeName: string): { id: string; slug: string } {
+  const id = fnv1a(`${name}-${storeName}`);
+  return { id, slug: slugify(`${truncate(name, 80)}-${id}`) };
+}
+
+// ---- visão: screenshot -> dados do produto -------------------------------------------------------------------------
+
+/** Versão de um só print (a extensão já cola a página inteira num print; sem "screen 1/2/3" do Vision Crawler). */
+const VISION_PROMPT = `
+Você recebe o print de uma página de produto de uma loja brasileira (pode ser a página inteira, colada verticalmente). Extraia tudo o que for visível e devolva SOMENTE um objeto JSON, sem texto fora dele.
+
+Regras:
+- Use só o que está visível no print. Não invente. Campo desconhecido = null.
+- Números com ponto decimal e sem símbolo de moeda (R$ 1.234,56 -> 1234.56).
+- "price_current" é o preço total que o comprador paga pelo produto na condição mais simples e destacada. NUNCA use preço por unidade ou medida (ex.: "R$ 0,03 / ml", "/ kg", "/ unidade"), valor de parcela nem preço de assinatura recorrente.
+- Se a página não for de produto (captcha, login, erro, página inicial), use is_product_page=false e explique em page_issues.
+
+Formato:
+{
+  "is_product_page": true,
+  "page_issues": null,
+  "name": "título completo do produto",
+  "price_current": 0.0,
+  "price_original": null,
+  "coupon": {"required": false, "code": null, "description": null},
+  "rating": null,
+  "rating_count": null,
+  "description": "descrição longa visível",
+  "tags": ["Tag", "Tag"]
+}
+
+coupon: só se a página mostra um cupom de desconto (selo "Cupom", "Aplicar cupom", código ou "R$ X OFF com cupom").
+description: copie o texto da descrição do produto que estiver visível, sem resumir e sem inventar.
+tags: de 0 a 5 tags em português para ajudar a busca do site: relevantes, genéricas e abrangentes (ex.: "Fritadeira", "Eletroportátil"). Só use tags com alto grau de certeza; no singular, com a primeira letra de cada palavra maiúscula.
+`.trim();
+
+export type VisionProduct = { isProductPage: boolean; pageIssues: string | null; name: string; priceCurrent: number; priceOriginal: number | null; rating: number; ratingCount: number; coupon: string; description: string; tags: Tag[] };
+
+/** Mesmo contrato de VisionCrawler.kt::toProduct, adaptado ao formato de um só print. */
+export function parseVisionProduct(raw: unknown): VisionProduct | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const isProductPage = ('is_product_page' in raw ? raw.is_product_page : true) !== false;
+  const nameRaw = 'name' in raw ? raw.name : undefined;
+  const name = typeof nameRaw === 'string' ? nameRaw.trim() : '';
+  const priceRaw = 'price_current' in raw ? raw.price_current : undefined;
+  const price = typeof priceRaw === 'number' && Number.isFinite(priceRaw) ? priceRaw : null;
+  if (!isProductPage || !name || price == null) return null;
+  const fullRaw = 'price_original' in raw ? raw.price_original : undefined;
+  const full = typeof fullRaw === 'number' && Number.isFinite(fullRaw) ? fullRaw : null;
+  const couponRaw = 'coupon' in raw ? raw.coupon : undefined;
+  let coupon = '';
+  if (couponRaw && typeof couponRaw === 'object' && !Array.isArray(couponRaw)) {
+    const codeRaw = 'code' in couponRaw ? couponRaw.code : undefined;
+    const descriptionCouponRaw = 'description' in couponRaw ? couponRaw.description : undefined;
+    const code = typeof codeRaw === 'string' ? codeRaw.trim() : '';
+    const couponDescription = typeof descriptionCouponRaw === 'string' ? descriptionCouponRaw.trim() : '';
+    if (code || couponDescription) coupon = [code ? `Cupom ${code}` : '', couponDescription].filter(Boolean).join(': ');
+  }
+  const rawTags = 'tags' in raw ? raw.tags : undefined;
+  const tags = (Array.isArray(rawTags) ? rawTags : []).filter((t): t is string => typeof t === 'string').map(t => t.trim()).filter(t => t.length >= 2 && t.length <= 30).slice(0, 5)
+    .map(name => ({ name, slug: slugify(name) })).filter(t => t.slug.length >= 2);
+  const pageIssuesRaw = 'page_issues' in raw ? raw.page_issues : undefined;
+  const descriptionRaw = 'description' in raw ? raw.description : undefined;
+  const ratingRaw = 'rating' in raw ? raw.rating : undefined;
+  const ratingCountRaw = 'rating_count' in raw ? raw.rating_count : undefined;
+  return {
+    isProductPage, pageIssues: typeof pageIssuesRaw === 'string' && pageIssuesRaw ? pageIssuesRaw : null,
+    name: name.slice(0, 250), priceCurrent: price, priceOriginal: full && full > price ? full : price,
+    rating: typeof ratingRaw === 'number' && Number.isFinite(ratingRaw) ? ratingRaw : 0,
+    ratingCount: typeof ratingCountRaw === 'number' && Number.isFinite(ratingCountRaw) ? ratingCountRaw : 0,
+    coupon, description: typeof descriptionRaw === 'string' ? descriptionRaw.slice(0, 2000) : '', tags,
+  };
+}
+
+/** Manda o print (data URL) pro modelo de visão do OpenRouter e devolve o produto já interpretado. */
+export async function visionExtract(screenshotDataUrl: string, apiKey: string, model: string): Promise<{ product: VisionProduct | null; error?: string }> {
+  let result: any;
+  try {
+    result = await post('/api/v1/chat/completions', apiKey, {
+      model, temperature: 0, max_tokens: 2500, response_format: { type: 'json_object' }, usage: { include: true },
+      messages: [{ role: 'user', content: [{ type: 'text', text: VISION_PROMPT }, { type: 'image_url', image_url: { url: screenshotDataUrl } }] }],
+    }, 120_000);
+  } catch (e) { return { product: null, error: e instanceof Error ? e.message : 'Falha ao chamar o modelo de visão.' }; }
+  const content = result?.choices?.[0]?.message?.content;
+  if (typeof content !== 'string' || !content.trim()) return { product: null, error: 'O modelo de visão não retornou uma resposta.' };
+  const start = content.indexOf('{'), end = content.lastIndexOf('}');
+  if (start < 0 || end <= start) return { product: null, error: 'Resposta sem JSON.' };
+  let data: unknown; try { data = JSON.parse(content.slice(start, end + 1)); } catch { return { product: null, error: 'JSON inválido na resposta do modelo.' }; }
+  const product = parseVisionProduct(data);
+  if (!product) { const issue = data && typeof data === 'object' && 'page_issues' in data ? data.page_issues : null; return { product: null, error: typeof issue === 'string' && issue ? issue : 'Sem nome ou preço reconhecíveis no print.' }; }
+  return { product };
+}
+
+// ---- SEO título/descrição (Editor.kt::oneLine, prompts verbatim) --------------------------------------------------
+
+const SEO_TITLE_PROMPT = `
+
+Com base nas informações acima crie um título de meta SEO para uma página de produto em um site de descontos.
+Mantenha-o conciso, com menos de 60 caracteres. Liste o máximo de características do produto que você conseguir.
+O titulo deve chamar a atenção dos consumidores que estão na fase de pesquisa e ainda não estão decididos pela compra.
+Não adicione informações que não existam nas informações do produto acima.
+O output deve ser um objeto JSON com o campo "response" recebendo como valor o texto gerado. Exemplo:
+{ "response": "titulo gerado" }
+`;
+
+const SEO_DESCRIPTION_PROMPT = `
+
+Com base nas informações acima, sugira uma descrição curta e envolvente (com até 160 caracteres) para ser utilizada como Meta descrição uma página de desconto.
+A descrição deve destacar a loja onde o produto está disponível, a avaliação dos consumidores e algum benefício importante do produto.
+O objetivo é atrair cliques e otimizar para SEO.
+Você pode usar alguns caracteres especiais com moderação, como por exemplo: ✓, » , « , ✅ e ➤
+A descrição deve ser envolvente e clara, destacando o alto rating do produto e qualquer vantagem com base nas informações fornecidas.
+Caso hajam avaliações, mencione o número de avaliações e a nota dos produtos, criando confiança no produto.
+Não adicione informações que não existam nas informações do produto acima.
+O output deve ser um objeto JSON com o campo "response" recebendo como valor o texto gerado. Exemplo:
+{ "response": "descrição gerada" }
+`;
+
+async function oneLine(apiKey: string, model: string, prompt: string, max: number): Promise<string | null> {
+  const call = (asJson: boolean, tokens: number) => post('/api/v1/chat/completions', apiKey, { model, temperature: 0.4, max_tokens: tokens, ...(asJson ? { response_format: { type: 'json_object' } } : {}), usage: { include: true }, messages: [{ role: 'user', content: prompt }] });
+  let result: any; try { result = await call(true, 300); } catch { return null; }
+  let text = result?.choices?.[0]?.message?.content;
+  if (typeof text !== 'string' || !text.trim()) { try { result = await call(false, 600); } catch { return null; } text = result?.choices?.[0]?.message?.content; }
+  if (typeof text !== 'string') return null;
+  const a = text.indexOf('{'), b = text.lastIndexOf('}'); if (a < 0 || b <= a) return null;
+  let parsed: unknown; try { parsed = JSON.parse(text.slice(a, b + 1)); } catch { return null; }
+  const value = parsed && typeof parsed === 'object' && 'response' in parsed ? parsed.response : undefined;
+  return typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
+}
+
+// ---- descrição HTML: reaproveita DESCRIPTION_PROMPT de classify.ts, sanitiza com HTMLRewriter -----------------------
+
+const ALLOWED_DESCRIPTION_TAGS: Record<string, true> = { h2: true, h3: true, h4: true, p: true, br: true, strong: true, b: true, i: true, em: true, u: true, ul: true, ol: true, li: true, dl: true, dt: true, dd: true, a: true };
+
+/** Só os marcadores de texto do prompt (sem script/estilo/atributos soltos, só href em <a> http(s)); usa o parser HTML do Worker, não regex. */
+export async function sanitizeDescriptionHtml(raw: string): Promise<string> {
+  let text = raw.trim();
+  const fence = /```(?:html)?\s*([\s\S]*?)```/.exec(text);
+  if (fence) text = fence[1];
+  const rewritten = new HTMLRewriter().on('*', {
+    element(el) {
+      if (el.tagName === 'script' || el.tagName === 'style') { el.remove(); return; }
+      if (!ALLOWED_DESCRIPTION_TAGS[el.tagName]) { el.removeAndKeepContent(); return; }
+      const href = el.tagName === 'a' ? el.getAttribute('href') : null;
+      for (const [name] of [...el.attributes]) el.removeAttribute(name);
+      if (href && /^https?:\/\//i.test(href)) el.setAttribute('href', href);
+    },
+  }).transform(new Response(`<!doctype html><body>${text}</body>`, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
+  const html = await rewritten.text();
+  const body = /<body>([\s\S]*)<\/body>/.exec(html);
+  return (body ? body[1] : html).trim();
+}
+
+const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** Igual a Publisher.kt::descriptionHtml: usa o texto do Editor de IA (já limpo) ou embrulha a descrição original em parágrafos; cupom em destaque no fim. */
+export function fallbackDescriptionHtml(description: string, name: string, aiHtml: string, coupon: string): string {
+  const couponHtml = coupon ? `<p><strong>${escapeHtml(coupon)}</strong></p>` : '';
+  if (aiHtml.trim()) return aiHtml + couponHtml;
+  const body = (description.trim() || name).split(/\n\s*\n/).map(p => p.trim()).filter(Boolean).map(p => `<p>${escapeHtml(p)}</p>`).join('');
+  return body + couponHtml;
+}
+
+// ---- imagem: espelha a foto do OpenGraph no Firebase (mesmo arquivo nos dois slots; sem recorte/variantes) ----------
+
+export async function mirrorImage(imageUrl: string, config: { account: string; bucket: string }): Promise<string | null> {
+  let response: Response; try { response = await fetch(imageUrl); } catch { return null; }
+  if (!response.ok) return null;
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const detected = detectImageType(bytes); if (!detected) return null;
+  try { return await uploadBytesToFirebase(config, bytes, detected.type, detected.ext, 'extensao-chrome'); } catch { return null; }
+}
+
+// ---- orquestração ---------------------------------------------------------------------------------------------------
+
+type QueueItem = { id: number; url: string; opengraph: string; html_key: string | null; screenshot_key: string | null; page_title: string | null };
+
+async function settingsMap(env: Env): Promise<Map<string, string>> {
+  const rows = await env.DB.prepare('SELECT key,value FROM app_settings').all<{ key: string; value: string }>();
+  return new Map(rows.results.map(r => [r.key, r.value]));
+}
+
+function bufferToBase64(bytes: Uint8Array): string {
+  let binary = ''; const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  return btoa(binary);
+}
+
+/** Reserva até BATCH_PER_TICK itens pendentes de extensões ativas (ou com a reserva anterior expirada) e processa um a um. */
+export async function prepareExtensionOffers(env: Env): Promise<void> {
+  for (let i = 0; i < BATCH_PER_TICK; i++) {
+    const claimed = await claimNext(env);
+    if (!claimed) return;
+    try { await processOne(env, claimed); }
+    catch (e) { await finish(env, claimed.id, 'failed', e instanceof Error ? e.message.slice(0, 500) : 'Falha inesperada ao preparar a oferta.'); }
+  }
+}
+
+async function claimNext(env: Env): Promise<QueueItem | null> {
+  const now = new Date().toISOString(), until = new Date(Date.now() + LEASE_MS).toISOString(), token = crypto.randomUUID();
+  const row = await env.DB.prepare(`UPDATE telegram_source_queue SET status='leased',lease_token=?,lease_spider='__worker__',lease_until=?,attempts=attempts+1 WHERE id=(SELECT q.id FROM telegram_source_queue q JOIN extensions e ON e.id=SUBSTR(q.chat_id,9) WHERE q.chat_id LIKE '__ext__:%' AND (q.status='pending' OR (q.status='leased' AND q.lease_until<?)) AND e.enabled=1 ORDER BY q.id ASC LIMIT 1) RETURNING id,url`)
+    .bind(token, until, now).first<{ id: number; url: string }>();
+  if (!row) return null;
+  const capture = await env.DB.prepare('SELECT opengraph,html_key,screenshot_key,page_title FROM extension_captures WHERE queue_id=?').bind(row.id).first<{ opengraph: string; html_key: string | null; screenshot_key: string | null; page_title: string | null }>();
+  return { id: row.id, url: row.url, opengraph: capture?.opengraph || '{}', html_key: capture?.html_key || null, screenshot_key: capture?.screenshot_key || null, page_title: capture?.page_title || null };
+}
+
+async function finish(env: Env, id: number, status: 'done' | 'failed', error: string | null, siteUrl: string | null = null): Promise<void> {
+  const now = new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO telegram_source_notices(queue_id,status,site_url,error) VALUES(?,'internal',?,NULL) ON CONFLICT(queue_id) DO UPDATE SET status='internal',site_url=excluded.site_url,error=NULL").bind(id, siteUrl || ''),
+    env.DB.prepare('UPDATE telegram_source_queue SET status=?,error=?,completed_at=?,lease_token=NULL,lease_spider=NULL,lease_until=NULL WHERE id=?').bind(status, error, now, id),
+  ]);
+}
+
+async function processOne(env: Env, item: QueueItem): Promise<void> {
+  if (!item.screenshot_key || !env.CATEGORY_MEDIA) { await finish(env, item.id, 'failed', 'Sem print capturado; não é possível ler o produto.'); return; }
+  const settings = await settingsMap(env);
+  if (!env.SETTINGS_ENCRYPTION_KEY) { await finish(env, item.id, 'failed', 'Criptografia das configurações indisponível.'); return; }
+  const visionKeyEnc = settings.get('visionApiKey'), siteUrl = (settings.get('siteUrl') || '').replace(/\/+$/, ''), siteKeyEnc = settings.get('siteApiKey');
+  if (!visionKeyEnc) { await finish(env, item.id, 'failed', 'Configure a chave do OpenRouter (Vision Crawler Settings).'); return; }
+  if (!siteUrl || !siteKeyEnc) { await finish(env, item.id, 'failed', 'Configure o site e a chave da API do site (Conexões).'); return; }
+  const visionKey = await decrypt(visionKeyEnc, env.SETTINGS_ENCRYPTION_KEY);
+  const siteKey = await decrypt(siteKeyEnc, env.SETTINGS_ENCRYPTION_KEY);
+  const visionModel = settings.get('visionModel') || 'google/gemini-2.5-flash-lite';
+  const editorModel = settings.get('editorModel') || 'google/gemini-2.5-flash-lite';
+
+  const screenshotObj = await env.CATEGORY_MEDIA.get(item.screenshot_key);
+  if (!screenshotObj) { await finish(env, item.id, 'failed', 'Print da captura não encontrado.'); return; }
+  const screenshotDataUrl = 'data:image/png;base64,' + bufferToBase64(new Uint8Array(await screenshotObj.arrayBuffer()));
+
+  const { product, error } = await visionExtract(screenshotDataUrl, visionKey, visionModel);
+  if (!product) { await finish(env, item.id, 'failed', `Não foi possível ler o produto no print: ${error || 'formato inesperado'}`); return; }
+  if (!priceLooksValid(product.priceOriginal ?? product.priceCurrent, product.priceCurrent)) { await finish(env, item.id, 'failed', `Preço suspeito (R$ ${product.priceCurrent} de R$ ${product.priceOriginal ?? product.priceCurrent}).`); return; }
+
+  let host = ''; try { host = new URL(item.url).hostname; } catch { /* mantém vazio: falha a seguir */ }
+  const stores = await env.CATALOG_DB.prepare('SELECT id,name,domain FROM stores WHERE deleted_at IS NULL').all<CatalogStore>();
+  const store = matchStore(stores.results, host);
+  if (!store) { await finish(env, item.id, 'failed', `Loja ${host} não cadastrada no site.`); return; }
+
+  let opengraph: Record<string, string> = {}; try { opengraph = JSON.parse(item.opengraph || '{}'); } catch { /* segue sem OpenGraph */ }
+  const categoryEnabled = settings.get('categoryEnabled') !== '0', editorTags = settings.get('editorTags') === '1', editorDescription = settings.get('editorDescription') !== '0', editorSeoTitle = settings.get('editorSeoTitle') === '1', editorSeoDescription = settings.get('editorSeoDescription') === '1';
+  const categories = categoryEnabled ? (await env.CATALOG_DB.prepare("SELECT id,name,description FROM categories WHERE deleted_at IS NULL ORDER BY name").all<Category>()).results : [];
+  const base = buildBase({ name: product.name, description: product.description, store_name: store.name, full_price: product.priceOriginal ?? product.priceCurrent, discounted_price: product.priceCurrent, rating: product.rating, rating_count: product.ratingCount }, product.tags);
+
+  let categoryIds: number[] = [], aiTags: Tag[] = [];
+  if (categoryEnabled || editorTags) {
+    try {
+      const classified = await chat(visionKey, settings.get('categoryModel')?.trim() || editorModel, base, categories, editorTags, settings);
+      categoryIds = classified.categories || [];
+      aiTags = (classified.tags || []).map(name => ({ name, slug: slugify(name) })).filter(t => t.slug.length >= 2);
+    } catch (e) { console.error('Classificação falhou para', item.id, e); }
+  }
+
+  let descriptionHtml = '';
+  if (editorDescription && product.description.trim().length >= 300) {
+    try {
+      const result = await post('/api/v1/chat/completions', visionKey, { model: editorModel, temperature: 0.4, max_tokens: 6000, usage: { include: true }, messages: [{ role: 'user', content: base + (settings.get('promptDescription') || DESCRIPTION_PROMPT) }] }, 150_000);
+      const text = result?.choices?.[0]?.message?.content;
+      if (typeof text === 'string' && text.trim()) { const clean = await sanitizeDescriptionHtml(text); if (clean.length >= 200) descriptionHtml = clean; }
+    } catch (e) { console.error('Descrição IA falhou para', item.id, e); }
+  }
+  const seoTitle = editorSeoTitle ? await oneLine(visionKey, editorModel, base + (settings.get('promptSeoTitle') || SEO_TITLE_PROMPT), 70).catch(() => null) : null;
+  const seoDescription = editorSeoDescription ? await oneLine(visionKey, editorModel, base + (settings.get('promptSeoDescription') || SEO_DESCRIPTION_PROMPT), 160).catch(() => null) : null;
+
+  let pictureUrl: string | null = null;
+  const ogImage = opengraph['og:image'];
+  if (ogImage && /^https?:\/\//i.test(ogImage)) {
+    const config = await firebaseConfig(env);
+    if (config) pictureUrl = await mirrorImage(ogImage, config);
+  }
+
+  const tags = mergeTags(staticTags(product.priceOriginal ?? product.priceCurrent, product.priceCurrent), product.tags, aiTags);
+  const { id: promotionId, slug } = offerSlug(product.name, store.name);
+  const now = new Date().toISOString();
+  const payload = {
+    publishing_id: Math.floor(Date.now() / 1000), promotion_id: promotionId, name: product.name,
+    description: fallbackDescriptionHtml(product.description, product.name, descriptionHtml, product.coupon),
+    discount_info: product.coupon,
+    full_price: product.priceOriginal ?? product.priceCurrent, discounted_price: product.priceCurrent,
+    discount_percentage: (product.priceOriginal && product.priceOriginal > product.priceCurrent) ? (product.priceOriginal - product.priceCurrent) / product.priceOriginal : 0,
+    slug, store_url: item.url, store_affiliate_url: item.url, created_at: now, updated_at: now,
+    store: { id: store.id, name: store.name, domain: store.domain },
+    images: pictureUrl ? [{ name: 'thumb', url: pictureUrl }, { name: 'cover', url: pictureUrl }] : [],
+    video: '', tags: tags.map(t => t.slug), tags_detail: tags.map(t => ({ name: t.name, slug: t.slug })),
+    categories: categoryIds.map(id => ({ id })),
+    seo: { title: seoTitle || truncate(product.name, 50), description: seoDescription || truncate(product.description || product.name, 155), picture: pictureUrl || '', rating: product.rating, rating_count: product.ratingCount },
+  };
+
+  let lastError = '';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let response: Response; try { response = await fetch(`${siteUrl}/api/promotions`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': siteKey }, body: JSON.stringify(payload) }); }
+    catch (e) { lastError = e instanceof Error ? e.message : 'Falha de rede ao publicar.'; break; }
+    if (response.status === 200 || response.status === 201) { await finish(env, item.id, 'done', null, `${siteUrl}/promocao/${slug}`); return; }
+    lastError = `HTTP ${response.status}: ${(await response.text().catch(() => '')).slice(0, 160)}`;
+    if (response.status !== 500) break; // só repete erro de servidor, como o Publisher da Spider
+  }
+  await finish(env, item.id, 'failed', lastError || 'Falha ao publicar no site.');
+}

@@ -1,10 +1,10 @@
 /** Mantém os prompts e o contrato em sincronia com Editor.kt e Llm.kt da Spider. */
 export const DESCRIPTION_PROMPT = "\n\nPreciso que você gere um texto alternativo focado em SEO para essa promoção, utilizando as seguintes tags HTML:\n\t1.\tUtilize <h2> e <h3> para títulos e subtítulos, focando em termos relevantes para SEO e que correspondam a buscas comuns dos usuários.\n\t2.\tDestaque pontos importantes usando <strong> e <i>.\n\t3.\tCrie listas organizadas usando <ul> ou <ol>, com itens estruturados em <li>.\n\t4.\tSe for necessário apresentar definições, utilize a tag <dl> para listas de descrição.\n\t5.\tO texto deve ter entre 300 a 3000 palavras, dividido em seções e com uma estrutura otimizada para SEO.\n\t6.\tEvite copiar o conteúdo da descrição original, mas utilize as informações de base. Não adicione informações que não existam na descrição original.\n\t7.\tO texto deve ser informal, parecendo ser escrito por uma pessoa. Alguns emojis podem ser adicionados ao longo do texto para aumentar a humanização.\n\t8.\tAo final do texto, convide o leitor a participar do grupo de promoções do DescontoBom no Telegram, usando o link https://t.me/DescontoBomOnline. Destaque as promoções são liberadas em tempo real nos grupos do DescontoBom.\nA estrutura ideal do texto deve conter:\n\t•\tTítulo principal com palavras-chave relevantes para o produto.\n\t•\tSubtítulos que correspondam a buscas comuns dos usuários.\n\t•\tDescrição detalhada do produto, destacando seus benefícios e diferenciais.\n\t•\tTom de voz informacional\n\t•\tPonto de vista na segunda pessoa do singular. Exemplo: Você, seu, sua\n\t•\tO público alvo devem ser Brasileiros, falantes de português\n\t•\tCaso a oferta seja de um produto comprado principalmente por mulheres, escreva um texto mais emocional, otimista e intimista.\n\t•\tCaso a oferta seja de um produto comprado principalmente por homens, escreva um texto mais racional, destacando aspectos técnicos.\nA estrutura ideal do texto não deve conter:\n\t•\tA mesma informação repetida diversas vezes (ex: nome da loja ou textos apelativos do tipo \"compre agora\", \"oportunidade única\", etc)\n\t•\tLinks para outros sites, exceto os mencionados nesse prompt.\n\t•\tOutras tags HTML\n\t•\tTerminar com uma seção de \"Conclusão\" ou \"Chamada para Ação\"\nO objetivo é criar um texto otimizado para motores de busca e atrair tráfego orgânico, além de aumentar as chances de conversão. A resposta deve ser apenas o HTML do texto gerado.\n";
 interface Env { DB:D1Database; CATALOG_DB:D1Database; SETTINGS_ENCRYPTION_KEY?:string }
-type Category={id:number;name:string;description:string};
-type Offer={name:string;description:string;store_name:string;full_price:number;discounted_price:number;rating:number;rating_count:number};
-type Tag={name:string;slug:string};
-type Suggestion={categories:number[]|null;tags:string[]|null};
+export type Category={id:number;name:string;description:string};
+export type Offer={name:string;description:string;store_name:string;full_price:number;discounted_price:number;rating:number;rating_count:number};
+export type Tag={name:string;slug:string};
+export type Suggestion={categories:number[]|null;tags:string[]|null};
 const fail=(error:string,status:number)=>Response.json({error},{status,headers:{'Cache-Control':'no-store'}});
 const slug=(s:string)=>s.normalize('NFD').replace(/\p{M}+/gu,'').toLowerCase().trim().replace(/\s+/g,'-').replace(/[^a-z0-9-]+/g,'');
 export function buildBase(p:Offer,tags:Tag[]):string {
@@ -44,14 +44,14 @@ async function decrypt(value:string,key:string):Promise<string>{
  const k=await crypto.subtle.importKey('raw',bytes(key),'AES-GCM',false,['decrypt']);
  return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(iv)},k,bytes(data)));
 }
-async function post(path:string,key:string,body:object,timeoutMs=90000):Promise<any>{
+export async function post(path:string,key:string,body:object,timeoutMs=90000):Promise<any>{
  const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),timeoutMs);
  try{const r=await fetch('https://openrouter.ai'+path,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json','X-Title':'DescontoBom Manager'},body:JSON.stringify(body),signal:controller.signal});
   if(!r.ok){const label=r.status===429?'O modelo está temporariamente indisponível (limite de requisições).':`Falha no OpenRouter (HTTP ${r.status}).`;throw new Error(label)}
   return await r.json();
  }finally{clearTimeout(timer)}
 }
-async function chat(key:string,model:string,base:string,categories:Category[],tags:boolean,settings:Map<string,string>):Promise<Suggestion>{
+export async function chat(key:string,model:string,base:string,categories:Category[],tags:boolean,settings:Map<string,string>):Promise<Suggestion>{
  const prompt=buildPrompt(base,categories,tags,settings);
  const call=(json:boolean,tokens:number)=>post('/api/v1/chat/completions',key,{model,temperature:0.4,max_tokens:tokens,...(json?{response_format:{type:'json_object'}}:{}),usage:{include:true},messages:[{role:'user',content:prompt}]});
  let result=await call(true,3000),text=result?.choices?.[0]?.message?.content;
@@ -59,7 +59,7 @@ async function chat(key:string,model:string,base:string,categories:Category[],ta
  if(typeof text!=='string'||!text.trim())throw new Error('O modelo não retornou uma resposta válida.');
  return parseChat(text,categories,tags);
 }
-async function decisions(key:string,model:string,base:string,categories:Category[],settings:Map<string,string>):Promise<number[]>{
+export async function decisions(key:string,model:string,base:string,categories:Category[],settings:Map<string,string>):Promise<number[]>{
  const questions=Object.fromEntries(categories.map(c=>[`category_${c.id}`,{type:'noul',instructions:(settings.get('promptDecision')||'Este produto pertence à categoria {{category}}? {{description}}').replace('{{category}}',c.name).replace('{{description}}',c.description.slice(0,2000))} ]));
  return parseDecision(await post('/api/alpha/decisions',key,{model,state:base.slice(0,12000),questions}),categories);
 }

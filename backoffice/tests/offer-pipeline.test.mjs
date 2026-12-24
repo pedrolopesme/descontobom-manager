@@ -1,0 +1,221 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { generateKeyPairSync } from 'node:crypto';
+import {
+  staticTags, mergeTags, priceLooksValid, matchStore, offerSlug, parseVisionProduct,
+  fallbackDescriptionHtml, visionExtract, mirrorImage, prepareExtensionOffers,
+} from '../src/offer-pipeline.ts';
+
+// ---- funções puras --------------------------------------------------------------------------------------------
+
+test('tags estáticas por preço (igual a Tagging.static)', () => {
+  assert.deepEqual(staticTags(100, 40), [{ name: '50 Porcento OFF', slug: '50-porcento-off' }]);
+  assert.deepEqual(staticTags(0, 15), [{ name: 'Achadinhos', slug: 'achadinhos' }]);
+  assert.deepEqual(staticTags(100, 90), []);
+});
+
+test('mescla tags sem repetir slug e com teto de 8', () => {
+  const merged = mergeTags([{ name: 'A', slug: 'a' }], [{ name: 'A de novo', slug: 'a' }, { name: 'B', slug: 'b' }], Array.from({ length: 10 }, (_, i) => ({ name: `T${i}`, slug: `t${i}` })));
+  assert.equal(merged.length, 8);
+  assert.deepEqual(merged[0], { name: 'A', slug: 'a' });
+  assert.equal(merged.filter(t => t.slug === 'a').length, 1);
+});
+
+test('preço suspeito: abaixo de R$1 ou desconto de 95% ou mais é rejeitado', () => {
+  assert.equal(priceLooksValid(10, 0.99), false);
+  assert.equal(priceLooksValid(100, 4), false);
+  assert.equal(priceLooksValid(100, 5.01), true);
+  assert.equal(priceLooksValid(0, 10), true);
+});
+
+test('casa a loja pelo domínio, inclusive variantes (mercadolivre.com.br x mercadolivre.com)', () => {
+  const stores = [{ id: 1, name: 'Amazon', domain: 'amazon.com.br' }, { id: 2, name: 'Mercado Livre', domain: 'mercadolivre.com' }];
+  assert.equal(matchStore(stores, 'www.amazon.com.br').id, 1);
+  assert.equal(matchStore(stores, 'produto.mercadolivre.com.br').id, 2);
+  assert.equal(matchStore(stores, 'outraloja.com'), null);
+});
+
+test('slug da oferta é determinístico pelo nome e loja (mesmo produto reaproveita o registro)', () => {
+  const a = offerSlug('Fritadeira Elétrica 5L', 'Amazon'), b = offerSlug('Fritadeira Elétrica 5L', 'Amazon'), c = offerSlug('Fritadeira Elétrica 5L', 'Kabum');
+  assert.deepEqual(a, b);
+  assert.notEqual(a.id, c.id);
+  assert.match(a.slug, /^fritadeira-eletrica-5l-[0-9a-f]+$/);
+});
+
+test('interpreta o JSON do modelo de visão e recusa página sem produto ou sem preço', () => {
+  assert.equal(parseVisionProduct(null), null);
+  assert.equal(parseVisionProduct({ is_product_page: false, page_issues: 'captcha' }), null);
+  assert.equal(parseVisionProduct({ is_product_page: true, name: 'X' }), null); // sem preço
+  const p = parseVisionProduct({ is_product_page: true, name: ' Produto X ', price_current: 50, price_original: 100, rating: 4.5, rating_count: 12, coupon: { required: true, code: 'ABC10', description: '10% OFF' }, tags: ['Casa', 'a', 'x'.repeat(40)] });
+  assert.equal(p.name, 'Produto X');
+  assert.equal(p.priceCurrent, 50); assert.equal(p.priceOriginal, 100);
+  assert.equal(p.coupon, 'Cupom ABC10: 10% OFF');
+  assert.deepEqual(p.tags, [{ name: 'Casa', slug: 'casa' }]);
+});
+
+test('descrição: usa o HTML do Editor de IA com o cupom em destaque, ou embrulha a original em parágrafos', () => {
+  assert.equal(fallbackDescriptionHtml('qualquer coisa', 'Nome', '<p>gerado pela IA</p>', 'Cupom ABC'), '<p>gerado pela IA</p><p><strong>Cupom ABC</strong></p>');
+  assert.equal(fallbackDescriptionHtml('Primeiro parágrafo.\n\nSegundo parágrafo.', 'Nome', '', ''), '<p>Primeiro parágrafo.</p><p>Segundo parágrafo.</p>');
+  assert.equal(fallbackDescriptionHtml('', 'Nome do Produto', '', ''), '<p>Nome do Produto</p>');
+});
+
+// ---- visionExtract (mocka só a chamada ao OpenRouter) ----------------------------------------------------------
+
+test('visionExtract interpreta a resposta do modelo e repassa erros de rede/formato', async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    assert.equal(body.messages[0].content[1].image_url.url, 'data:image/png;base64,AAA');
+    return Response.json({ choices: [{ message: { content: '{"is_product_page":true,"name":"Produto","price_current":42}' } }] });
+  };
+  const { product, error } = await visionExtract('data:image/png;base64,AAA', 'key', 'model');
+  assert.equal(error, undefined);
+  assert.equal(product.name, 'Produto'); assert.equal(product.priceCurrent, 42);
+
+  globalThis.fetch = async () => new Response('', { status: 429 });
+  const failed = await visionExtract('data:image/png;base64,AAA', 'key', 'model');
+  assert.equal(failed.product, null); assert.match(failed.error, /limite de requisições|HTTP 429/);
+
+  globalThis.fetch = async () => Response.json({ choices: [{ message: { content: '{"is_product_page":false,"page_issues":"login necessário"}' } }] });
+  const noProduct = await visionExtract('data:image/png;base64,AAA', 'key', 'model');
+  assert.equal(noProduct.product, null); assert.equal(noProduct.error, 'login necessário');
+});
+
+// ---- mirrorImage (JWT real do Firebase + upload) ---------------------------------------------------------------
+
+test('mirrorImage baixa a imagem, assina o JWT e sobe pro Firebase', async (t) => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const account = JSON.stringify({ client_email: 'spider@example.iam.gserviceaccount.com', private_key: pem });
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push(String(url));
+    if (String(url) === 'https://img.example/foto.png') return new Response(png, { status: 200 });
+    if (String(url) === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'tok-123' });
+    if (String(url).startsWith('https://storage.googleapis.com/upload/storage/v1/b/meu-bucket/o')) return new Response('{}', { status: 200 });
+    throw new Error('fetch inesperado: ' + url);
+  };
+  const url = await mirrorImage('https://img.example/foto.png', { account, bucket: 'meu-bucket' });
+  assert.match(url, /^https:\/\/firebasestorage\.googleapis\.com\/v0\/b\/meu-bucket\/o\/extensao-chrome%2F/);
+  assert.deepEqual(calls, ['https://img.example/foto.png', 'https://oauth2.googleapis.com/token', calls[2]]);
+
+  globalThis.fetch = async () => new Response('', { status: 404 });
+  assert.equal(await mirrorImage('https://img.example/sumiu.png', { account, bucket: 'meu-bucket' }), null);
+});
+
+// ---- orquestração completa: reserva -> extrai -> classifica -> SEO -> publica -> conclui -----------------------
+
+function databases() {
+  const dbSql = new DatabaseSync(':memory:');
+  dbSql.exec(`
+    CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE extensions(id TEXT PRIMARY KEY, name TEXT, key_hash TEXT, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT, last_seen TEXT);
+    CREATE TABLE extension_captures(queue_id INTEGER PRIMARY KEY, extension_id TEXT, opengraph TEXT, html_key TEXT, screenshot_key TEXT, page_title TEXT, created_at TEXT);
+    CREATE TABLE telegram_source_queue(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, url TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL, lease_token TEXT, lease_spider TEXT, lease_until TEXT, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, completed_at TEXT, UNIQUE(chat_id,message_id,url));
+    CREATE TABLE telegram_source_notices(queue_id INTEGER PRIMARY KEY, status TEXT NOT NULL, site_url TEXT NOT NULL DEFAULT '', error TEXT);
+  `);
+  const db = sqliteEnv(dbSql);
+  const catalogSql = new DatabaseSync(':memory:');
+  catalogSql.exec(`
+    CREATE TABLE stores(id INTEGER PRIMARY KEY, name TEXT, domain TEXT, deleted_at TEXT);
+    CREATE TABLE categories(id INTEGER PRIMARY KEY, name TEXT, description TEXT, deleted_at TEXT);
+  `);
+  const catalogDb = sqliteEnv(catalogSql);
+  return { dbSql, catalogSql, db, catalogDb };
+}
+function sqliteEnv(sql) {
+  return { prepare(query) { return { args: [], bind(...args) { this.args = args; return this; }, async first() { return sql.prepare(query).get(...this.args) ?? null; }, async run() { const r = sql.prepare(query).run(...this.args); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; }, async all() { return { results: sql.prepare(query).all(...this.args) }; } }; }, async batch(stmts) { const out = []; for (const s of stmts) out.push(await s.run()); return out; } };
+}
+
+async function encryptedSettings() {
+  const raw = crypto.getRandomValues(new Uint8Array(32)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt']);
+  const b64 = a => Buffer.from(a).toString('base64');
+  const enc = async text => { const i = crypto.getRandomValues(new Uint8Array(12)); const k = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt']); const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: i }, k, new TextEncoder().encode(text))); return b64(i) + '.' + b64(data); };
+  return { SETTINGS_ENCRYPTION_KEY: b64(raw), encrypt: enc };
+}
+
+test('prepara e publica uma oferta da extensão de ponta a ponta (sem imagem, com classificação e SEO)', async (t) => {
+  const { dbSql, catalogSql, db, catalogDb } = databases();
+  const { SETTINGS_ENCRYPTION_KEY, encrypt } = await encryptedSettings();
+  const env = { DB: db, CATALOG_DB: catalogDb, SETTINGS_ENCRYPTION_KEY };
+
+  dbSql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').run('ext-1', 'Notebook', 'hash', new Date().toISOString());
+  const now = new Date().toISOString();
+  dbSql.prepare("INSERT INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES('__ext__:ext-1',1,'https://www.aliexpress.com/item/123.html',?,'pending')").run(now);
+  dbSql.prepare('INSERT INTO extension_captures(queue_id,extension_id,opengraph,html_key,screenshot_key,page_title,created_at) VALUES(1,?,?,NULL,?,?,?)').run('ext-1', JSON.stringify({ 'og:title': 'Fritadeira Elétrica X' }), 'extensoes/ext-1/print.png', 'Fritadeira Elétrica X', now);
+  for (const [key, value] of Object.entries({ siteUrl: 'https://descontobom.com', visionModel: 'test/vision', editorModel: 'test/editor', categoryEnabled: '1', editorTags: '1', editorSeoTitle: '1', editorSeoDescription: '1' })) dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run(key, value);
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('visionApiKey', await encrypt('openrouter-key'));
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('siteApiKey', await encrypt('site-key'));
+  catalogSql.prepare("INSERT INTO stores(id,name,domain) VALUES(1,'AliExpress','aliexpress.com')").run();
+  catalogSql.prepare("INSERT INTO categories(id,name,description) VALUES(1,'Eletroportáteis','')").run();
+
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const r2 = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
+  env.CATEGORY_MEDIA = r2;
+
+  const calls = [];
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u === 'https://descontobom.com/api/promotions') { calls.push(['publish', JSON.parse(init.body)]); assert.equal(init.headers['x-api-key'], 'site-key'); return new Response('', { status: 201 }); }
+    const body = JSON.parse(init.body);
+    const content = body.messages[0].content;
+    if (Array.isArray(content)) { calls.push(['vision', body]); return Response.json({ choices: [{ message: { content: JSON.stringify({ is_product_page: true, name: 'Fritadeira Elétrica X', price_current: 89.9, price_original: 179.9, rating: 4.7, rating_count: 230, description: 'Fritadeira sem óleo compacta e fácil de limpar', coupon: {}, tags: ['Fritadeira'] }) } }] }); }
+    if (content.includes('Classifique o produto')) { calls.push(['classify', body]); return Response.json({ choices: [{ message: { content: '{"response":{"categories":[1],"tags":["Eletroportátil"]}}' } }] }); }
+    if (content.includes('título de meta SEO')) { calls.push(['seo-title', body]); return Response.json({ choices: [{ message: { content: '{"response":"Fritadeira X com 50% OFF"}' } }] }); }
+    if (content.includes('Meta descrição')) { calls.push(['seo-description', body]); return Response.json({ choices: [{ message: { content: '{"response":"Compre a Fritadeira X com desconto exclusivo."}' } }] }); }
+    throw new Error('chamada inesperada: ' + content.slice(0, 80));
+  };
+
+  await prepareExtensionOffers(env);
+
+  const row = dbSql.prepare('SELECT status,error,lease_token FROM telegram_source_queue WHERE id=1').get();
+  assert.equal(row.status, 'done'); assert.equal(row.error, null); assert.equal(row.lease_token, null);
+  const notice = dbSql.prepare('SELECT status,site_url FROM telegram_source_notices WHERE queue_id=1').get();
+  assert.equal(notice.status, 'internal'); assert.match(notice.site_url, /^https:\/\/descontobom\.com\/promocao\//);
+
+  const [, publishBody] = calls.find(([kind]) => kind === 'publish');
+  assert.equal(publishBody.name, 'Fritadeira Elétrica X');
+  assert.equal(publishBody.full_price, 179.9); assert.equal(publishBody.discounted_price, 89.9);
+  assert.equal(publishBody.store.domain, 'aliexpress.com');
+  assert.deepEqual(publishBody.categories, [{ id: 1 }]);
+  assert.ok(publishBody.tags.includes('fritadeira')); assert.ok(publishBody.tags.includes('eletroportatil'));
+  assert.equal(publishBody.images.length, 0); // sem og:image nesta captura
+  assert.equal(publishBody.seo.title, 'Fritadeira X com 50% OFF');
+  assert.equal(publishBody.seo.description, 'Compre a Fritadeira X com desconto exclusivo.');
+  assert.ok(calls.some(([kind, body]) => kind === 'vision' && body.model === 'test/vision'));
+  assert.ok(calls.some(([kind, body]) => kind === 'classify' && body.model === 'test/editor'));
+});
+
+test('sem print capturado falha sem chamar nenhuma IA', async (t) => {
+  const { dbSql, db, catalogDb } = databases();
+  const now = new Date().toISOString();
+  dbSql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').run('ext-1', 'X', 'hash', now);
+  dbSql.prepare("INSERT INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES('__ext__:ext-1',1,'https://loja.example/p/1',?,'pending')").run(now);
+  dbSql.prepare('INSERT INTO extension_captures(queue_id,extension_id,opengraph,html_key,screenshot_key,page_title,created_at) VALUES(1,?,?,NULL,NULL,NULL,?)').run('ext-1', '{}', now);
+  let fetchCalled = false;
+  const original = globalThis.fetch; globalThis.fetch = async () => { fetchCalled = true; throw new Error('não deveria chamar fetch'); };
+  t.after(() => { globalThis.fetch = original; });
+  await prepareExtensionOffers({ DB: db, CATALOG_DB: catalogDb });
+  assert.equal(fetchCalled, false);
+  const row = dbSql.prepare('SELECT status,error FROM telegram_source_queue WHERE id=1').get();
+  assert.equal(row.status, 'failed'); assert.match(row.error, /print/i);
+});
+
+test('não reserva item de extensão desativada', async () => {
+  const { dbSql, db, catalogDb } = databases();
+  const now = new Date().toISOString();
+  dbSql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,0,?)').run('ext-1', 'X', 'hash', now);
+  dbSql.prepare("INSERT INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES('__ext__:ext-1',1,'https://loja.example/p/1',?,'pending')").run(now);
+  dbSql.prepare('INSERT INTO extension_captures(queue_id,extension_id,opengraph,html_key,screenshot_key,page_title,created_at) VALUES(1,?,?,NULL,NULL,NULL,?)').run('ext-1', '{}', now);
+  await prepareExtensionOffers({ DB: db, CATALOG_DB: catalogDb });
+  const row = dbSql.prepare('SELECT status FROM telegram_source_queue WHERE id=1').get();
+  assert.equal(row.status, 'pending'); // intocado: extensão desativada
+});
