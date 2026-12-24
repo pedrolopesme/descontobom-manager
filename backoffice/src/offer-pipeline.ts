@@ -5,6 +5,7 @@
 import { decrypt } from './crypto.ts';
 import { post, chat, decisions, buildBase, DESCRIPTION_PROMPT, type Category } from './classify.ts';
 import { firebaseConfig, uploadBytesToFirebase, detectImageType } from './upload.ts';
+import { credentialKey } from './store-credentials.ts';
 
 interface Env { DB: D1Database; CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket; SETTINGS_ENCRYPTION_KEY?: string }
 
@@ -333,6 +334,67 @@ export async function extractAmazonImage(html: string): Promise<string | null> {
   return found;
 }
 
+// ---- link de afiliado Shopee (ShopeeApi.kt): a página não tem offerLink no HTML, só a API GraphQL de afiliados --------
+// A Shopee exige que o link publicado seja o offerLink da nossa própria conta (Publisher.kt bloqueia a publicação sem
+// ele, mesmo se o produto já tiver nome/preço/imagem extraídos por outra via); mantém o mesmo bloqueio aqui.
+
+const SHOPEE_LONG_URL = /-i\.\d+\.(\d+)/;
+const SHOPEE_SHORT_URL = /\/(?:product|opaanlp)\/\d+\/(\d+)/;
+
+/** Mesmo par de regex de ShopeeApi.kt::itemId: link longo (…-i.<shopId>.<itemId>) ou o formato de link curto resolvido. */
+export function shopeeItemId(url: string): string | null {
+  return SHOPEE_LONG_URL.exec(url)?.[1] ?? SHOPEE_SHORT_URL.exec(url)?.[1] ?? null;
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function stringProp(item: unknown, key: string): string {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return '';
+  const value = Object.entries(item).find(([k]) => k === key)?.[1];
+  return typeof value === 'string' ? value : '';
+}
+
+/**
+ * Chama productOfferV2(itemId) na API de afiliados da Shopee (mesma assinatura SHA256 de ShopeeApi.kt::fetch) e
+ * devolve só o offerLink; o resto do produto (nome/preço/imagem) já veio da visão computacional, diferente da Spider,
+ * que usa a mesma chamada pra tudo porque a página da Shopee é um shell de JS sem nada no HTML.
+ */
+export async function shopeeAffiliateUrl(url: string, key: string, secret: string, endpoint = 'https://open-api.affiliate.shopee.com.br/graphql'): Promise<string | null> {
+  let id = shopeeItemId(url);
+  if (!id) {
+    // link curto (s.shopee.com.br, shp.ee): resolve o primeiro salto; o navegador da extensão já costuma enviar a URL final,
+    // então um único hop (sem a corrente de até 6 saltos de ShopeeApi.kt::resolveShort) cobre o caso defensivo.
+    try {
+      const redirectResponse = await fetch(url, { redirect: 'manual' });
+      const location = redirectResponse.headers.get('location');
+      if (location) id = shopeeItemId(location);
+    } catch { /* segue sem id; falha abaixo */ }
+  }
+  if (!id) return null;
+
+  const query = `{ productOfferV2(itemId:${id}){ nodes { offerLink } } }`;
+  const payload = JSON.stringify({ query });
+  const ts = Math.floor(Date.now() / 1000);
+  const signature = await sha256Hex(`${key}${ts}${payload}${secret}`);
+
+  let response: Response;
+  try { response = await fetch(endpoint, { method: 'POST', headers: { Authorization: `SHA256 Credential=${key}, Signature=${signature}, Timestamp=${ts}`, 'Content-Type': 'application/json' }, body: payload }); }
+  catch { return null; }
+  if (!response.ok) return null;
+  let body: unknown; try { body = await response.json(); } catch { return null; }
+  if (!body || typeof body !== 'object') return null;
+  const data = 'data' in body ? body.data : undefined;
+  if (!data || typeof data !== 'object') return null;
+  const offer = 'productOfferV2' in data ? data.productOfferV2 : undefined;
+  if (!offer || typeof offer !== 'object') return null;
+  const nodes = 'nodes' in offer ? offer.nodes : undefined;
+  const offerLink = Array.isArray(nodes) ? stringProp(nodes[0], 'offerLink') : '';
+  return offerLink || null;
+}
+
 // ---- orquestração ---------------------------------------------------------------------------------------------------
 
 type QueueItem = { id: number; url: string; opengraph: string; html_key: string | null; screenshot_key: string | null; page_title: string | null };
@@ -394,6 +456,18 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
   const stores = await env.CATALOG_DB.prepare('SELECT id,name,domain FROM stores WHERE deleted_at IS NULL').all<CatalogStore>();
   const store = matchStore(stores.results, host);
   if (!store) { await finish(env, item.id, 'failed', `Loja ${host} não cadastrada no site.`); return; }
+
+  // Shopee: a Publisher.kt da Spider recusa publicar sem o offerLink da nossa própria conta (link de outro afiliado
+  // não é aceito); o Worker segue a mesma regra, bloqueando o item em vez de publicar com a URL crua da página.
+  let affiliateUrl = item.url;
+  if (store.domain === 'shopee.com.br') {
+    const shopeeKeyEnc = settings.get(credentialKey('shopee.com.br', 'app_key')), shopeeSecretEnc = settings.get(credentialKey('shopee.com.br', 'app_secret'));
+    if (!shopeeKeyEnc || !shopeeSecretEnc) { await finish(env, item.id, 'failed', 'Configure as credenciais de afiliado da Shopee (Loja → Credenciais) para publicar itens dessa loja.'); return; }
+    const shopeeKey = await decrypt(shopeeKeyEnc, env.SETTINGS_ENCRYPTION_KEY), shopeeSecret = await decrypt(shopeeSecretEnc, env.SETTINGS_ENCRYPTION_KEY);
+    const offerLink = await shopeeAffiliateUrl(item.url, shopeeKey, shopeeSecret);
+    if (!offerLink) { await finish(env, item.id, 'failed', 'A Shopee não devolveu o link de afiliado da nossa conta para esse item; oferta não publicada (link de outro afiliado não é aceito).'); return; }
+    affiliateUrl = offerLink;
+  }
 
   let opengraph: Record<string, string> = {}; try { opengraph = JSON.parse(item.opengraph || '{}'); } catch { /* segue sem OpenGraph */ }
   const categoryEnabled = settings.get('categoryEnabled') !== '0', editorTags = settings.get('editorTags') === '1', editorDescription = settings.get('editorDescription') !== '0', editorSeoTitle = settings.get('editorSeoTitle') === '1', editorSeoDescription = settings.get('editorSeoDescription') === '1';
@@ -461,7 +535,7 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
     discount_info: product.coupon,
     full_price: product.priceOriginal ?? product.priceCurrent, discounted_price: product.priceCurrent,
     discount_percentage: (product.priceOriginal && product.priceOriginal > product.priceCurrent) ? (product.priceOriginal - product.priceCurrent) / product.priceOriginal : 0,
-    slug, store_url: item.url, store_affiliate_url: item.url, created_at: now, updated_at: now,
+    slug, store_url: affiliateUrl, store_affiliate_url: affiliateUrl, created_at: now, updated_at: now,
     store: { id: store.id, name: store.name, domain: store.domain },
     images: pictureUrl ? [{ name: 'thumb', url: pictureUrl }, { name: 'cover', url: pictureUrl }] : [],
     video: '', tags: tags.map(t => t.slug), tags_detail: tags.map(t => ({ name: t.name, slug: t.slug })),

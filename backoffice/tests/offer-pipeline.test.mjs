@@ -5,7 +5,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import {
   staticTags, mergeTags, priceLooksValid, matchStore, offerSlug, parseVisionProduct,
   fallbackDescriptionHtml, visionExtract, mirrorImage, firstDynamicImageUrl, prepareExtensionOffers,
-  parseStructuredDetails, fetchStructuredDetails,
+  parseStructuredDetails, fetchStructuredDetails, shopeeItemId, shopeeAffiliateUrl,
 } from '../src/offer-pipeline.ts';
 
 // ---- funções puras --------------------------------------------------------------------------------------------
@@ -67,6 +67,37 @@ test('firstDynamicImageUrl: primeira chave do JSON de data-a-dynamic-image da Am
   assert.equal(firstDynamicImageUrl('{}'), null);
   assert.equal(firstDynamicImageUrl('não é json'), null);
   assert.equal(firstDynamicImageUrl('[1,2,3]'), null);
+});
+
+test('shopeeItemId: extrai o itemId do link longo (…-i.<shopId>.<itemId>) de produto', () => {
+  const real = 'https://shopee.com.br/Kit-2-Mesas-de-Cabeceira-Max-com-Nicho-Porta-Celular-e-P%C3%A9s-Retr%C3%B4-em-PVC-i.1528075683.23398444154?extraParams=%7B%7D';
+  assert.equal(shopeeItemId(real), '23398444154');
+  assert.equal(shopeeItemId('https://shopee.com.br/product/123456/789012'), '789012');
+  assert.equal(shopeeItemId('https://s.shopee.com.br/2qXAN5iwCd'), null); // link curto: precisa resolver o redirecionamento
+});
+
+test('shopeeAffiliateUrl: assina a chamada à API de afiliados e devolve o offerLink, ou null sem link de outro afiliado', async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const url = 'https://shopee.com.br/produto-i.111.23398444154';
+
+  globalThis.fetch = async (endpoint, init) => {
+    assert.equal(String(endpoint), 'https://open-api.affiliate.shopee.com.br/graphql');
+    assert.match(init.headers.Authorization, /^SHA256 Credential=minha-chave, Signature=[0-9a-f]{64}, Timestamp=\d+$/);
+    const body = JSON.parse(init.body);
+    assert.match(body.query, /productOfferV2\(itemId:23398444154\)/);
+    return Response.json({ data: { productOfferV2: { nodes: [{ offerLink: 'https://s.shopee.com.br/2qXAN5iwCd' }] } } });
+  };
+  assert.equal(await shopeeAffiliateUrl(url, 'minha-chave', 'meu-segredo'), 'https://s.shopee.com.br/2qXAN5iwCd');
+
+  globalThis.fetch = async () => Response.json({ data: { productOfferV2: { nodes: [{ offerLink: '' }] } } });
+  assert.equal(await shopeeAffiliateUrl(url, 'minha-chave', 'meu-segredo'), null); // API não devolveu offerLink da nossa conta
+
+  globalThis.fetch = async () => new Response('', { status: 500 });
+  assert.equal(await shopeeAffiliateUrl(url, 'minha-chave', 'meu-segredo'), null);
+
+  globalThis.fetch = async (endpoint) => { throw new Error('fetch inesperado: ' + endpoint); }; // sem id extraível: nem chama a API
+  assert.equal(await shopeeAffiliateUrl('https://s.shopee.com.br/semid', 'minha-chave', 'meu-segredo'), null);
 });
 
 test('parseStructuredDetails: filtro anti-alucinação (só aceita valor/texto que apareça literalmente na fonte, igual Editor.kt::parseStructured)', () => {
@@ -313,4 +344,54 @@ test('não reserva item de extensão desativada', async () => {
   await prepareExtensionOffers({ DB: db, CATALOG_DB: catalogDb });
   const row = dbSql.prepare('SELECT status FROM discount_queue WHERE id=1').get();
   assert.equal(row.status, 'pending'); // intocado: extensão desativada
+});
+
+test('Shopee: bloqueia sem credenciais de afiliado, resolve o offerLink via API e publica com ele no lugar da URL crua (regressão: oferta publicada sem link de afiliado)', async (t) => {
+  const { dbSql, catalogSql, db, catalogDb } = databases();
+  const { SETTINGS_ENCRYPTION_KEY, encrypt } = await encryptedSettings();
+  const env = { DB: db, CATALOG_DB: catalogDb, SETTINGS_ENCRYPTION_KEY };
+
+  dbSql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').run('ext-1', 'X', 'hash', new Date().toISOString());
+  const now = new Date().toISOString();
+  dbSql.prepare("INSERT INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,page_title,created_at,status) VALUES(?,?,?,NULL,?,?,?,'pending')")
+    .run('ext-1', 'https://shopee.com.br/Produto-i.111.23398444154', JSON.stringify({}), 'extensoes/ext-1/print.png', 'Produto', now);
+  for (const [key, value] of Object.entries({ siteUrl: 'https://descontobom.com', visionModel: 'test/vision', editorModel: 'test/editor', categoryEnabled: '0', editorTags: '0', editorSeoTitle: '0', editorSeoDescription: '0' })) dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run(key, value);
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('visionApiKey', await encrypt('openrouter-key'));
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('siteApiKey', await encrypt('site-key'));
+  catalogSql.prepare("INSERT INTO stores(id,name,domain) VALUES(1,'Shopee','shopee.com.br')").run();
+
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  env.CATEGORY_MEDIA = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
+
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u === 'https://descontobom.com/api/promotions') { calls.push(['publish', JSON.parse(init.body)]); return new Response('', { status: 201 }); }
+    if (u === 'https://open-api.affiliate.shopee.com.br/graphql') { calls.push(['shopee', JSON.parse(init.body)]); return Response.json({ data: { productOfferV2: { nodes: [{ offerLink: 'https://s.shopee.com.br/2qXAN5iwCd' }] } } }); }
+    const body = JSON.parse(init.body);
+    if (Array.isArray(body.messages[0].content)) return Response.json({ choices: [{ message: { content: JSON.stringify({ is_product_page: true, name: 'Produto X', price_current: 50, price_original: 100 }) } }] });
+    throw new Error('chamada inesperada: ' + u);
+  };
+
+  // sem credenciais cadastradas: bloqueia (igual Publisher.kt recusa publicar Shopee sem offerLink da nossa conta)
+  await prepareExtensionOffers(env);
+  let row = dbSql.prepare('SELECT status,error FROM discount_queue WHERE id=1').get();
+  assert.equal(row.status, 'failed');
+  assert.match(row.error, /credenciais de afiliado da Shopee/);
+  assert.equal(calls.length, 0); // nem chegou a chamar a API da Shopee nem a visão (falha antes, sem desperdiçar chamadas)
+
+  // com credenciais: resolve o offerLink pela API e usa no lugar da URL crua
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('storeCredential:shopee.com.br:app_key', await encrypt('minha-chave'));
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('storeCredential:shopee.com.br:app_secret', await encrypt('meu-segredo'));
+  dbSql.prepare("UPDATE discount_queue SET status='pending',attempts=0 WHERE id=1").run();
+  await prepareExtensionOffers(env);
+  row = dbSql.prepare('SELECT status,error FROM discount_queue WHERE id=1').get();
+  assert.equal(row.status, 'done'); assert.equal(row.error, null);
+  const [, publishBody] = calls.find(([kind]) => kind === 'publish');
+  assert.equal(publishBody.store_url, 'https://s.shopee.com.br/2qXAN5iwCd');
+  assert.equal(publishBody.store_affiliate_url, 'https://s.shopee.com.br/2qXAN5iwCd');
+  const [, shopeeBody] = calls.find(([kind]) => kind === 'shopee');
+  assert.match(shopeeBody.query, /productOfferV2\(itemId:23398444154\)/);
 });
