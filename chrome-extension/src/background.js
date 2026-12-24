@@ -2,7 +2,7 @@
 // já que chrome.tabs.captureVisibleTab só enxerga o que está visível na janela. Fica aqui (e não no popup) porque
 // a captura rola por vários segundos em páginas longas e o popup é fechado se o usuário clicar fora dele.
 const MAX_SEGMENTS = 20; // teto de segurança para páginas com rolagem infinita
-const SETTLE_MS = 180; // espera o repintar/lazy-load depois de cada rolagem
+const SETTLE_MS = 650; // espera o repintar/lazy-load e respeita o limite de ~2 capturas por segundo do captureVisibleTab
 const MAX_DATA_URL_LENGTH = 7_500_000; // margem abaixo do limite do Manager (8_000_000 base64)
 
 function measurePage() {
@@ -23,6 +23,20 @@ function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** chrome.tabs.captureVisibleTab aceita no máximo ~2 chamadas por segundo; tenta de novo com espera maior se estourar a cota. */
+async function captureVisibleTabWithRetry(windowId, attempts = 4) {
+  let lastError;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
+    } catch (error) {
+      lastError = error;
+      await wait(700 + i * 400);
+    }
+  }
+  throw lastError;
+}
+
 async function captureSegments(tabId, windowId, viewportHeight, scrollHeight) {
   const segments = [];
   let y = 0;
@@ -30,7 +44,12 @@ async function captureSegments(tabId, windowId, viewportHeight, scrollHeight) {
   while (y < scrollHeight && count < MAX_SEGMENTS) {
     await chrome.scripting.executeScript({ target: { tabId }, func: scrollToY, args: [y] });
     await wait(SETTLE_MS);
-    const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
+    let dataUrl;
+    try {
+      dataUrl = await captureVisibleTabWithRetry(windowId);
+    } catch {
+      break; // não deu para capturar este trecho mesmo com novas tentativas; usa o que já foi capturado até aqui
+    }
     segments.push({ y, dataUrl });
     if (y + viewportHeight >= scrollHeight) break;
     y += viewportHeight;
