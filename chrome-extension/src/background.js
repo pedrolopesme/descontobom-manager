@@ -121,10 +121,64 @@ async function captureFullPage(tabId, windowId) {
   return dataUrl.length > MAX_DATA_URL_LENGTH ? null : dataUrl;
 }
 
+// ---- imagem do produto: alguns CDNs (ex.: Magalu, com Akamai Bot Manager) barram fetch de servidor, mas aceitam o
+// navegador de verdade do usuário. Abre a URL da imagem como página própria (mesma origem = sem CORS), injeta um
+// fetch(location.href) ali dentro e fecha a aba — mesma ideia do WebView da Spider (Android), só que num navegador
+// de verdade em vez de escondido dentro do app.
+const IMAGE_FETCH_TIMEOUT_MS = 12_000;
+const MAX_IMAGE_DATA_URL_LENGTH = 6_000_000; // folga abaixo do limite de envio do Manager
+
+function fetchSelfAsDataUrl() {
+  return fetch(location.href)
+    .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); })
+    .then((blob) => {
+      if (!blob.type.startsWith('image/')) throw new Error('não é imagem: ' + blob.type);
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+    });
+}
+
+function waitForTabComplete(tabId, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { chrome.tabs.onUpdated.removeListener(listener); reject(new Error('tempo esgotado carregando a imagem')); }, timeoutMs);
+    function listener(id, info) {
+      if (id === tabId && info.status === 'complete') { clearTimeout(timer); chrome.tabs.onUpdated.removeListener(listener); resolve(); }
+    }
+    chrome.tabs.onUpdated.addListener(listener);
+  });
+}
+
+/** Devolve a imagem como data URL, ou null se não conseguir (URL inválida, CDN indisponível, imagem grande demais). */
+async function fetchProductImage(imageUrl) {
+  let tab;
+  try {
+    tab = await chrome.tabs.create({ url: imageUrl, active: false });
+    if (!tab?.id) return null;
+    await waitForTabComplete(tab.id, IMAGE_FETCH_TIMEOUT_MS);
+    const [{ result } = {}] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: fetchSelfAsDataUrl });
+    if (typeof result !== 'string' || !result.startsWith('data:image/') || result.length > MAX_IMAGE_DATA_URL_LENGTH) return null;
+    return result;
+  } catch {
+    return null;
+  } finally {
+    if (tab?.id) await chrome.tabs.remove(tab.id).catch(() => {});
+  }
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type !== 'capture-full-page') return undefined;
   captureFullPage(message.tabId, message.windowId)
     .then((dataUrl) => sendResponse({ dataUrl }))
     .catch((error) => sendResponse({ error: error instanceof Error ? error.message : 'Falha ao tirar o print da página.' }));
   return true; // mantém o canal aberto até sendResponse (captura é assíncrona)
+});
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.type !== 'fetch-product-image') return undefined;
+  fetchProductImage(message.url).then((dataUrl) => sendResponse({ dataUrl }));
+  return true;
 });

@@ -306,6 +306,16 @@ export async function mirrorImage(imageUrl: string, config: { account: string; b
   return (await mirrorImageOnce(imageUrl, config)) ?? (await mirrorImageOnce(imageUrl, config));
 }
 
+/** Imagem já buscada pela própria extensão (no navegador do usuário, que algumas CDNs com antibot aceitam mas um
+ * fetch de servidor não — ver background.js::fetchProductImage); só sobe pro Firebase, sem tentar baixar de novo. */
+async function uploadStoredImage(env: Env, key: string, config: { account: string; bucket: string }): Promise<string | null> {
+  const obj = await env.CATEGORY_MEDIA?.get(key);
+  if (!obj) return null;
+  const bytes = new Uint8Array(await obj.arrayBuffer());
+  const detected = detectImageType(bytes); if (!detected) return null;
+  try { return await uploadBytesToFirebase(config, bytes, detected.type, detected.ext, 'extensao-chrome'); } catch { return null; }
+}
+
 // ---- imagem: Amazon não tem og:image no PDP; extrai a foto real do #landingImage do HTML capturado -----------------
 // Mesma prioridade de atributos do AmazonPage.read() da Spider (ProductExtractor.kt): data-old-hires > primeira chave
 // de data-a-dynamic-image > src. Usa HTMLRewriter (nativo do Worker); não testável no Node — ver sanitizeDescriptionHtml.
@@ -505,7 +515,7 @@ export function applyStaticAffiliate(url: string, host: string, settings: Map<st
 
 // ---- orquestração ---------------------------------------------------------------------------------------------------
 
-type QueueItem = { id: number; url: string; opengraph: string; html_key: string | null; screenshot_key: string | null; page_title: string | null };
+type QueueItem = { id: number; url: string; opengraph: string; html_key: string | null; screenshot_key: string | null; image_key: string | null; page_title: string | null };
 
 async function settingsMap(env: Env): Promise<Map<string, string>> {
   const rows = await env.DB.prepare('SELECT key,value FROM app_settings').all<{ key: string; value: string }>();
@@ -530,7 +540,7 @@ export async function prepareExtensionOffers(env: Env): Promise<void> {
 
 async function claimNext(env: Env): Promise<QueueItem | null> {
   const now = new Date().toISOString(), until = new Date(Date.now() + LEASE_MS).toISOString(), token = crypto.randomUUID();
-  return await env.DB.prepare(`UPDATE discount_queue SET status='leased',lease_token=?,lease_until=?,attempts=attempts+1 WHERE id=(SELECT q.id FROM discount_queue q JOIN extensions e ON e.id=q.extension_id WHERE (q.status='pending' OR (q.status='leased' AND q.lease_until<?)) AND e.enabled=1 ORDER BY q.id ASC LIMIT 1) RETURNING id,url,opengraph,html_key,screenshot_key,page_title`)
+  return await env.DB.prepare(`UPDATE discount_queue SET status='leased',lease_token=?,lease_until=?,attempts=attempts+1 WHERE id=(SELECT q.id FROM discount_queue q JOIN extensions e ON e.id=q.extension_id WHERE (q.status='pending' OR (q.status='leased' AND q.lease_until<?)) AND e.enabled=1 ORDER BY q.id ASC LIMIT 1) RETURNING id,url,opengraph,html_key,screenshot_key,image_key,page_title`)
     .bind(token, until, now).first<QueueItem>();
 }
 
@@ -637,11 +647,14 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
 
   let pictureUrl: string | null = null;
   const ogImage = opengraph['og:image'];
-  const needsImage = (ogImage && /^https?:\/\//i.test(ogImage)) || (item.html_key && host.endsWith('amazon.com.br'));
+  const needsImage = item.image_key || (ogImage && /^https?:\/\//i.test(ogImage)) || (item.html_key && host.endsWith('amazon.com.br'));
   if (needsImage) {
     const firebase = await firebaseConfig(env);
     if (firebase) {
-      if (ogImage && /^https?:\/\//i.test(ogImage)) pictureUrl = await mirrorImage(ogImage, firebase);
+      // Prioridade: imagem já buscada pela própria extensão no navegador do usuário (funciona mesmo em CDNs com
+      // antibot, ex.: Magalu) > URL do og:image > extração do HTML da Amazon (que não tem og:image na página).
+      if (item.image_key) pictureUrl = await uploadStoredImage(env, item.image_key, firebase);
+      if (!pictureUrl && ogImage && /^https?:\/\//i.test(ogImage)) pictureUrl = await mirrorImage(ogImage, firebase);
       if (!pictureUrl && item.html_key && host.endsWith('amazon.com.br')) {
         const htmlObj = await env.CATEGORY_MEDIA.get(item.html_key);
         if (htmlObj) { const amazonImage = await extractAmazonImage(await htmlObj.text()); if (amazonImage) pictureUrl = await mirrorImage(amazonImage, firebase); }

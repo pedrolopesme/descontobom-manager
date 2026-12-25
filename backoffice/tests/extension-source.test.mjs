@@ -7,14 +7,15 @@ const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ES2
 const uri=s=>'data:text/javascript;base64,'+Buffer.from(s).toString('base64');
 const read=async n=>compile(await readFile(new URL('../src/'+n+'.ts',import.meta.url),'utf8'));
 const admin=uri(await read('admin')),cryptoModule=uri(await read('crypto'));
-const extensionSource=await import(uri((await read('extension-source')).replace("'./admin'",JSON.stringify(admin)).replace("'./crypto'",JSON.stringify(cryptoModule))));
-const {extensionCapture,extensionSubmissions,extensionSourcePage,parseCaptureBody,validCaptureUrl,pngBytesFromDataUrl}=extensionSource;
+const uploadModule=uri((await read('upload')).replace("'./crypto.ts'",JSON.stringify(cryptoModule)));
+const extensionSource=await import(uri((await read('extension-source')).replace("'./admin'",JSON.stringify(admin)).replace("'./crypto'",JSON.stringify(cryptoModule)).replace("'./upload'",JSON.stringify(uploadModule))));
+const {extensionCapture,extensionSubmissions,extensionSourcePage,parseCaptureBody,validCaptureUrl,pngBytesFromDataUrl,imageBytesFromDataUrl}=extensionSource;
 
 function database(){
  const sql=new DatabaseSync(':memory:');
  sql.exec(`
   CREATE TABLE extensions(id TEXT PRIMARY KEY,name TEXT,key_hash TEXT UNIQUE,enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT,last_seen TEXT);
-  CREATE TABLE discount_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,extension_id TEXT NOT NULL,url TEXT NOT NULL,opengraph TEXT NOT NULL DEFAULT '{}',html_key TEXT,screenshot_key TEXT,page_title TEXT,status TEXT NOT NULL DEFAULT 'pending',lease_token TEXT,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,site_url TEXT,created_at TEXT NOT NULL,completed_at TEXT);
+  CREATE TABLE discount_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,extension_id TEXT NOT NULL,url TEXT NOT NULL,opengraph TEXT NOT NULL DEFAULT '{}',html_key TEXT,screenshot_key TEXT,image_key TEXT,page_title TEXT,status TEXT NOT NULL DEFAULT 'pending',lease_token TEXT,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,site_url TEXT,created_at TEXT NOT NULL,completed_at TEXT);
   CREATE UNIQUE INDEX active_url ON discount_queue(url) WHERE status IN ('pending','leased');
   CREATE TABLE telegram_source_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id TEXT NOT NULL,message_id INTEGER NOT NULL,url TEXT NOT NULL,created_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',lease_token TEXT,lease_spider TEXT,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,completed_at TEXT,UNIQUE(chat_id,message_id,url));
   CREATE UNIQUE INDEX idx_telegram_source_pending_url ON telegram_source_queue(url) WHERE status IN ('pending','leased');
@@ -27,6 +28,7 @@ function database(){
 const hash=async v=>Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v))).toString('hex');
 const extKey='12345678-1234-4123-8123-abcdef012345';
 const png='data:image/png;base64,'+Buffer.from([137,80,78,71,13,10,26,10,0,0]).toString('base64');
+const jpeg='data:image/jpeg;base64,'+Buffer.from([0xff,0xd8,0xff,0,0,0]).toString('base64');
 
 async function setupExtension(sql,{enabled=1}={}){
  sql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,?,?)').run('ext-1','Notebook do João',await hash(extKey),enabled,new Date().toISOString());
@@ -40,13 +42,20 @@ test('valida o corpo do envio: URL, limites de tamanho e OpenGraph', () => {
  assert.equal(parseCaptureBody({url:'https://loja.example/p/1',opengraph:{'og:title':'x'.repeat(2001)}}),null);
  assert.equal(parseCaptureBody({url:'https://loja.example/p/1',opengraph:{'bad key':'x'}}),null);
  const ok=parseCaptureBody({url:'https://loja.example/p/1',title:' Produto ',html:'<html></html>',opengraph:{'og:title':'Produto','og:price:amount':'199.90'}});
- assert.deepEqual(ok,{url:'https://loja.example/p/1',title:'Produto',html:'<html></html>',screenshot:null,opengraph:{'og:title':'Produto','og:price:amount':'199.90'}});
+ assert.deepEqual(ok,{url:'https://loja.example/p/1',title:'Produto',html:'<html></html>',screenshot:null,productImage:null,opengraph:{'og:title':'Produto','og:price:amount':'199.90'}});
 });
 
 test('valida a assinatura PNG do print', () => {
  assert.equal(pngBytesFromDataUrl('data:image/png;base64,abc!'),null);
  assert.equal(pngBytesFromDataUrl('data:image/jpeg;base64,'+Buffer.from('x').toString('base64')),null);
  assert.ok(pngBytesFromDataUrl(png) instanceof Uint8Array);
+});
+test('decodifica qualquer data URL de imagem (png/jpeg/webp), diferente do print que exige PNG', () => {
+  assert.equal(imageBytesFromDataUrl('nem-data-url', 1000), null);
+  assert.equal(imageBytesFromDataUrl('data:image/jpeg;base64,abc!', 1000), null); // base64 inválido
+  const jpeg = 'data:image/jpeg;base64,' + Buffer.from([0xff, 0xd8, 0xff, 0, 0]).toString('base64');
+  assert.ok(imageBytesFromDataUrl(jpeg, 1000) instanceof Uint8Array);
+  assert.equal(imageBytesFromDataUrl(jpeg, 2), null); // maior que o limite de bytes
 });
 test('responde ao preflight CORS e inclui o cabeçalho em toda resposta (fetch do popup é cross-origin)', async () => {
  const {db}=database(); const env={DB:db};
@@ -67,6 +76,27 @@ test('aceita um envio autenticado, recusa chave errada e detecta duplicata', asy
  r=await extensionCapture(captureReq(body,'00000000-0000-4000-8000-000000000000'),env); assert.equal(r.status,401);
  const row=sql.prepare("SELECT extension_id,url,status,page_title FROM discount_queue WHERE extension_id='ext-1'").get();
  assert.equal(row.url,'https://loja.example/p/123'); assert.equal(row.status,'pending'); assert.equal(row.page_title,'Produto X');
+});
+
+test('imagem do produto (buscada pela própria extensão) sobe pro R2 e fica como image_key na fila', async () => {
+ const {sql,db}=database(); await setupExtension(sql);
+ const put=[]; const env={DB:db,CATEGORY_MEDIA:{put:async(key,bytes,opts)=>{put.push({key,bytes,opts})}}};
+ const body={url:'https://loja.example/p/456',title:'Produto Y',html:'',screenshot:null,productImage:jpeg,opengraph:{}};
+ const r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued'});
+ const row=sql.prepare("SELECT image_key FROM discount_queue WHERE url='https://loja.example/p/456'").get();
+ assert.match(row.image_key,/^extensoes\/ext-1\/.+\.jpg$/);
+ assert.equal(put.length,1); assert.equal(put[0].key,row.image_key); assert.equal(put[0].opts.httpMetadata.contentType,'image/jpeg');
+ assert.deepEqual([...put[0].bytes],[0xff,0xd8,0xff,0,0,0]);
+});
+
+test('imagem do produto malformada (sem assinatura de imagem reconhecida) não derruba a captura, só fica sem image_key', async () => {
+ const {sql,db}=database(); await setupExtension(sql);
+ const put=[]; const env={DB:db,CATEGORY_MEDIA:{put:async(key,bytes,opts)=>{put.push({key,bytes,opts})}}};
+ const lixo='data:image/jpeg;base64,'+Buffer.from([1,2,3,4]).toString('base64'); // base64 válido, mas sem assinatura de imagem nenhuma
+ const body={url:'https://loja.example/p/789',title:'Produto Z',html:'',screenshot:null,productImage:lixo,opengraph:{}};
+ const r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued'});
+ const row=sql.prepare("SELECT image_key FROM discount_queue WHERE url='https://loja.example/p/789'").get();
+ assert.equal(row.image_key,null); assert.equal(put.length,0);
 });
 
 test('extensão desativada é recusada mesmo com chave correta', async () => {

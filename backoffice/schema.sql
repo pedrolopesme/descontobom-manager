@@ -167,7 +167,7 @@ CREATE TABLE IF NOT EXISTS source_url_names (source TEXT NOT NULL, url TEXT NOT 
 -- próprio Worker (offer-pipeline.ts, cron por minuto), sem precisar de uma Spider conectada.
 CREATE TABLE IF NOT EXISTS extensions (id TEXT PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)), created_at TEXT NOT NULL, last_seen TEXT);
 CREATE TABLE IF NOT EXISTS extension_keys (extension_id TEXT PRIMARY KEY REFERENCES extensions(id), encrypted_key TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS discount_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, extension_id TEXT NOT NULL REFERENCES extensions(id), url TEXT NOT NULL, opengraph TEXT NOT NULL DEFAULT '{}', html_key TEXT, screenshot_key TEXT, page_title TEXT, status TEXT NOT NULL DEFAULT 'pending', lease_token TEXT, lease_until TEXT, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, site_url TEXT, created_at TEXT NOT NULL, completed_at TEXT);
+CREATE TABLE IF NOT EXISTS discount_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, extension_id TEXT NOT NULL REFERENCES extensions(id), url TEXT NOT NULL, opengraph TEXT NOT NULL DEFAULT '{}', html_key TEXT, screenshot_key TEXT, image_key TEXT, page_title TEXT, status TEXT NOT NULL DEFAULT 'pending', lease_token TEXT, lease_until TEXT, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, site_url TEXT, created_at TEXT NOT NULL, completed_at TEXT);
 CREATE INDEX IF NOT EXISTS idx_discount_queue_status ON discount_queue(status,id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_discount_queue_pending_url ON discount_queue(url) WHERE status IN ('pending','leased');
 CREATE INDEX IF NOT EXISTS idx_discount_queue_extension ON discount_queue(extension_id, id DESC);

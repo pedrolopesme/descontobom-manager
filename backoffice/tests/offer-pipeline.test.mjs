@@ -284,7 +284,7 @@ function databases() {
   dbSql.exec(`
     CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE extensions(id TEXT PRIMARY KEY, name TEXT, key_hash TEXT, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT, last_seen TEXT);
-    CREATE TABLE discount_queue(id INTEGER PRIMARY KEY AUTOINCREMENT, extension_id TEXT NOT NULL, url TEXT NOT NULL, opengraph TEXT NOT NULL DEFAULT '{}', html_key TEXT, screenshot_key TEXT, page_title TEXT, status TEXT NOT NULL DEFAULT 'pending', lease_token TEXT, lease_until TEXT, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, site_url TEXT, created_at TEXT NOT NULL, completed_at TEXT);
+    CREATE TABLE discount_queue(id INTEGER PRIMARY KEY AUTOINCREMENT, extension_id TEXT NOT NULL, url TEXT NOT NULL, opengraph TEXT NOT NULL DEFAULT '{}', html_key TEXT, screenshot_key TEXT, image_key TEXT, page_title TEXT, status TEXT NOT NULL DEFAULT 'pending', lease_token TEXT, lease_until TEXT, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, site_url TEXT, created_at TEXT NOT NULL, completed_at TEXT);
   `);
   const db = sqliteEnv(dbSql);
   const catalogSql = new DatabaseSync(':memory:');
@@ -409,6 +409,57 @@ test('categoryModel do tipo Jev (typesafe/jev-*) usa o endpoint de decisões, n�
   assert.equal(decisionBody.model, 'typesafe/jev-1.14');
   assert.ok(decisionBody.questions.category_1); // uma pergunta noul por categoria, não um prompt de chat
   assert.ok(calls.some(([kind, body]) => kind === 'tags' && body.model === 'test/editor')); // tags no editorModel, não no Jev
+});
+
+test('imagem: prioriza a foto já buscada pela extensão (image_key) sobre o og:image, sem baixar da CDN da loja (ver fetchProductImage no background.js)', async (t) => {
+  const { dbSql, catalogSql, db, catalogDb } = databases();
+  const { SETTINGS_ENCRYPTION_KEY, encrypt } = await encryptedSettings();
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const account = JSON.stringify({ client_email: 'spider@example.iam.gserviceaccount.com', private_key: pem });
+  const env = { DB: db, CATALOG_DB: catalogDb, SETTINGS_ENCRYPTION_KEY, FIREBASE_SERVICE_ACCOUNT: account };
+
+  dbSql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').run('ext-1', 'X', 'hash', new Date().toISOString());
+  const now = new Date().toISOString();
+  dbSql.prepare("INSERT INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,image_key,page_title,created_at,status) VALUES(?,?,?,NULL,?,?,?,?,'pending')")
+    .run('ext-1', 'https://loja.example/p/1', JSON.stringify({ 'og:image': 'https://cdn.loja.example/bloqueada.jpg' }), 'extensoes/ext-1/print.png', 'extensoes/ext-1/foto.jpg', 'Produto', now);
+  for (const [key, value] of Object.entries({ siteUrl: 'https://descontobom.com', visionModel: 'test/vision', editorModel: 'test/editor', categoryEnabled: '0', editorTags: '0', editorSeoTitle: '0', editorSeoDescription: '0' })) dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run(key, value);
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('visionApiKey', await encrypt('openrouter-key'));
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('siteApiKey', await encrypt('site-key'));
+  catalogSql.prepare("INSERT INTO stores(id,name,domain) VALUES(1,'Loja Genérica','loja.example')").run();
+
+  const screenshotPng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const productJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0, 0, 0]);
+  env.CATEGORY_MEDIA = {
+    get: async key => {
+      if (key === 'extensoes/ext-1/print.png') return { arrayBuffer: async () => screenshotPng.buffer };
+      if (key === 'extensoes/ext-1/foto.jpg') return { arrayBuffer: async () => productJpeg.buffer };
+      return null;
+    },
+  };
+
+  const calls = [];
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u === 'https://descontobom.com/api/promotions') { calls.push(['publish', JSON.parse(init.body)]); return new Response('', { status: 201 }); }
+    if (u === 'https://oauth2.googleapis.com/token') { calls.push(['oauth', u]); return Response.json({ access_token: 'tok-123' }); }
+    if (u.startsWith('https://storage.googleapis.com/upload/storage/v1/b/')) { calls.push(['upload', u]); return new Response('{}', { status: 200 }); }
+    const body = JSON.parse(init.body);
+    if (Array.isArray(body.messages[0].content)) { calls.push(['vision', u]); return Response.json({ choices: [{ message: { content: JSON.stringify({ is_product_page: true, name: 'Produto X', price_current: 50, price_original: 100 }) } }] }); }
+    calls.push(['unexpected', u]);
+    throw new Error('chamada inesperada: ' + u);
+  };
+
+  await prepareExtensionOffers(env);
+
+  const row = dbSql.prepare('SELECT status,error FROM discount_queue WHERE id=1').get();
+  assert.equal(row.status, 'done'); assert.equal(row.error, null);
+  assert.ok(!calls.some(([kind, u]) => typeof u === 'string' && u.includes('cdn.loja.example'))); // nunca baixou da CDN bloqueada por antibot
+  const [, publishBody] = calls.find(([kind]) => kind === 'publish');
+  assert.match(publishBody.seo.picture, /^https:\/\/firebasestorage\.googleapis\.com\/v0\/b\/amadeus-632a3\.appspot\.com\/o\/extensao-chrome%2F/);
+  assert.equal(publishBody.images[0].url, publishBody.seo.picture);
 });
 
 test('sem print capturado falha sem chamar nenhuma IA', async (t) => {

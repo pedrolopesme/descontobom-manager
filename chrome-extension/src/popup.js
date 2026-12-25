@@ -7,6 +7,12 @@ const urlEl = document.getElementById('page-url');
 const versionEl = document.getElementById('version');
 const historySection = document.getElementById('history');
 const historyList = document.getElementById('history-list');
+const previewSection = document.getElementById('preview');
+const previewImage = document.getElementById('preview-image');
+const previewImageEmpty = document.getElementById('preview-image-empty');
+const previewTitleInput = document.getElementById('preview-title');
+const previewConfirm = document.getElementById('preview-confirm');
+const previewCancel = document.getElementById('preview-cancel');
 
 const STATUS_LABELS = { pending: 'Aguardando', leased: 'Processando', done: 'Publicado', failed: 'Falhou' };
 
@@ -120,11 +126,23 @@ document.getElementById('options-link').addEventListener('click', (event) => {
 
 document.getElementById('history-refresh').addEventListener('click', () => loadHistory());
 
+// Captura pendente de confirmação, guardada entre "Enviar oferta" e "Confirmar e enviar".
+let pendingCapture = null;
+let lastApiBase = '';
+
+function resetPreview() {
+  pendingCapture = null;
+  previewSection.hidden = true;
+  sendButton.hidden = false;
+  sendButton.disabled = false;
+}
+
 sendButton.addEventListener('click', async () => {
   sendButton.disabled = true;
   try {
     const { apiBase, apiKey } = await getConfig();
-    if (!apiKey) { setStatus('Configure a chave da extensão em Opções antes de enviar.', 'error'); return; }
+    if (!apiKey) { setStatus('Configure a chave da extensão em Opções antes de enviar.', 'error'); sendButton.disabled = false; return; }
+    lastApiBase = apiBase;
     setStatus('Capturando a página…');
     const tab = await activeTab();
     if (!tab?.id || !tab.url || !/^https?:/.test(tab.url)) throw new Error('Abra uma página de produto antes de enviar.');
@@ -136,19 +154,56 @@ sendButton.addEventListener('click', async () => {
       const capture = await chrome.runtime.sendMessage({ type: 'capture-full-page', tabId: tab.id, windowId: tab.windowId });
       if (capture?.dataUrl) screenshot = capture.dataUrl;
     } catch { /* o print é só um complemento; segue sem ele */ }
+    // A imagem é buscada aqui (navegador de verdade do usuário) porque alguns CDNs (ex.: Magalu, com antibot) barram
+    // o fetch de servidor que o Manager faria depois; sem ela embutida, o Manager ainda tenta pela URL do og:image.
+    let productImage = null;
+    const ogImage = captured.opengraph['og:image'];
+    if (ogImage && /^https?:\/\//i.test(ogImage)) {
+      setStatus('Buscando a imagem do produto…');
+      try {
+        const result = await chrome.runtime.sendMessage({ type: 'fetch-product-image', url: ogImage });
+        if (result?.dataUrl) productImage = result.dataUrl;
+      } catch { /* segue sem a imagem embutida */ }
+    }
+    pendingCapture = { url: tab.url, captured, screenshot, productImage };
+    previewTitleInput.value = captured.title || tab.title || '';
+    const previewSrc = productImage || (ogImage && /^https?:\/\//i.test(ogImage) ? ogImage : '');
+    if (previewSrc) { previewImage.src = previewSrc; previewImage.hidden = false; previewImageEmpty.hidden = true; }
+    else { previewImage.hidden = true; previewImageEmpty.hidden = false; }
+    previewSection.hidden = false;
+    sendButton.hidden = true;
+    setStatus('Confira os dados antes de enviar.');
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : 'Não foi possível capturar a página.', 'error');
+    sendButton.disabled = false;
+  }
+});
+
+previewCancel.addEventListener('click', () => { resetPreview(); setStatus(''); });
+
+previewConfirm.addEventListener('click', async () => {
+  if (!pendingCapture) return;
+  previewConfirm.disabled = true;
+  previewCancel.disabled = true;
+  try {
+    const { apiKey } = await getConfig();
+    if (!apiKey) { setStatus('Configure a chave da extensão em Opções antes de enviar.', 'error'); return; }
     setStatus('Enviando para o Manager…');
-    const response = await fetch(new URL('/api/extension/capture', apiBase), {
+    const { url, captured, screenshot, productImage } = pendingCapture;
+    const response = await fetch(new URL('/api/extension/capture', lastApiBase), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-      body: JSON.stringify({ url: tab.url, title: captured.title, html: captured.html, screenshot, opengraph: captured.opengraph }),
+      body: JSON.stringify({ url, title: previewTitleInput.value.trim() || captured.title, html: captured.html, screenshot, productImage, opengraph: captured.opengraph }),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `Falha ao enviar (HTTP ${response.status}).`);
     setStatus(data.status === 'duplicate' ? 'Este produto já estava na fila de processamento.' : 'Oferta enviada! Acompanhe em Fontes → Extensão do Chrome no Manager.', 'ok');
+    resetPreview();
     loadHistory();
   } catch (error) {
     setStatus(error instanceof Error ? error.message : 'Não foi possível enviar a oferta.', 'error');
   } finally {
-    sendButton.disabled = false;
+    previewConfirm.disabled = false;
+    previewCancel.disabled = false;
   }
 });

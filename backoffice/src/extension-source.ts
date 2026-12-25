@@ -5,6 +5,7 @@
 // descrição/SEO e publicação — sem depender de uma Spider conectada. Exceção: Mercado Livre, cujo link de afiliado só uma
 // Spider consegue gerar (sessão logada + automação do navegador); esses vão para a fila do Telegram/Spider em vez disso.
 import { encrypt, decrypt } from './crypto';
+import { detectImageType } from './upload';
 import { adminify } from './admin';
 
 interface Env { DB: D1Database; CATEGORY_MEDIA?: R2Bucket; SETTINGS_ENCRYPTION_KEY?: string }
@@ -18,6 +19,7 @@ const response = (x: object, status = 200) => Response.json(x, { status, headers
 const R2_PREFIX = 'extensoes/';
 const MAX_HTML = 3_000_000;
 const MAX_SCREENSHOT = 8_000_000; // print da página inteira (rola e cola); a extensão já reduz a imagem para caber aqui
+const MAX_PRODUCT_IMAGE = 6_500_000; // imagem do produto buscada pela própria extensão (ver fetch-product-image no background.js)
 /** Prefixo do chat_id usado para desviar Mercado Livre e Magazine Luiza pra fila do Telegram/Spider (ver extensionCapture). */
 const CHAT_PREFIX = '__ext__:';
 
@@ -45,7 +47,7 @@ export function validCaptureUrl(value: unknown): value is string {
   } catch { return false; }
 }
 
-export type CaptureBody = { url: string; title: string; html: string; screenshot: string | null; opengraph: Record<string, string> };
+export type CaptureBody = { url: string; title: string; html: string; screenshot: string | null; opengraph: Record<string, string>; productImage: string | null };
 
 /** Valida e normaliza o corpo enviado pela extensão; retorna null para qualquer formato fora do esperado. */
 export function parseCaptureBody(data: unknown): CaptureBody | null {
@@ -58,6 +60,8 @@ export function parseCaptureBody(data: unknown): CaptureBody | null {
   if (html !== undefined && (typeof html !== 'string' || html.length > MAX_HTML)) return null;
   const screenshot = 'screenshot' in data ? data.screenshot : undefined;
   if (screenshot != null && (typeof screenshot !== 'string' || screenshot.length > MAX_SCREENSHOT)) return null;
+  const productImage = 'productImage' in data ? data.productImage : undefined;
+  if (productImage != null && (typeof productImage !== 'string' || productImage.length > MAX_PRODUCT_IMAGE)) return null;
   const opengraph: Record<string, string> = {};
   const rawOpengraph = 'opengraph' in data ? data.opengraph : undefined;
   if (rawOpengraph != null) {
@@ -70,7 +74,10 @@ export function parseCaptureBody(data: unknown): CaptureBody | null {
       opengraph[key] = value;
     }
   }
-  return { url, title: typeof title === 'string' ? title.trim() : '', html: typeof html === 'string' ? html : '', screenshot: typeof screenshot === 'string' ? screenshot : null, opengraph };
+  return {
+    url, title: typeof title === 'string' ? title.trim() : '', html: typeof html === 'string' ? html : '',
+    screenshot: typeof screenshot === 'string' ? screenshot : null, productImage: typeof productImage === 'string' ? productImage : null, opengraph,
+  };
 }
 
 /** Confere a assinatura PNG e decodifica o base64 de um "data:image/png;base64,...". */
@@ -84,6 +91,16 @@ export function pngBytesFromDataUrl(value: string): Uint8Array | null {
   return bytes;
 }
 
+/** Decodifica qualquer "data:image/...;base64,..." (png/jpeg/webp/gif); o formato real é conferido depois pela
+ * assinatura de bytes (detectImageType), não pelo que o data URL diz que é. */
+export function imageBytesFromDataUrl(value: string, maxBytes: number): Uint8Array | null {
+  const match = /^data:image\/[a-zA-Z0-9.+-]+;base64,([a-zA-Z0-9+/=]+)$/.exec(value.trim());
+  if (!match) return null;
+  let bytes: Uint8Array;
+  try { bytes = Uint8Array.from(atob(match[1]), c => c.charCodeAt(0)); } catch { return null; }
+  return bytes.length > 0 && bytes.length <= maxBytes ? bytes : null;
+}
+
 async function authExtension(req: Request, env: Env) {
   const key = req.headers.get('x-api-key') || ''; if (!idPattern.test(key)) return null;
   return env.DB.prepare('SELECT id,enabled FROM extensions WHERE key_hash=?').bind(await digest(key.toLowerCase())).first<{ id: string; enabled: number }>();
@@ -93,12 +110,12 @@ async function authExtension(req: Request, env: Env) {
 export async function extensionCapture(req: Request, env: Env): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
   if (req.method !== 'POST') return response({ error: 'Método não permitido' }, 405);
-  const size = Number(req.headers.get('Content-Length') || 0); if (size > 14 * 1024 * 1024) return response({ error: 'Envio muito grande' }, 413);
+  const size = Number(req.headers.get('Content-Length') || 0); if (size > 20 * 1024 * 1024) return response({ error: 'Envio muito grande' }, 413);
   const ext = await authExtension(req, env);
   if (!ext) return response({ error: 'Chave inválida' }, 401);
   if (!ext.enabled) return response({ error: 'Extensão desativada' }, 403);
   let raw: string; try { raw = await req.text(); } catch { return response({ error: 'Dados inválidos' }, 400); }
-  if (raw.length > 14 * 1024 * 1024) return response({ error: 'Envio muito grande' }, 413);
+  if (raw.length > 20 * 1024 * 1024) return response({ error: 'Envio muito grande' }, 413);
   let data: unknown; try { data = JSON.parse(raw); } catch { return response({ error: 'JSON inválido' }, 400); }
   const body = parseCaptureBody(data); if (!body) return response({ error: 'Dados inválidos' }, 400);
   const now = new Date().toISOString();
@@ -112,7 +129,7 @@ export async function extensionCapture(req: Request, env: Env): Promise<Response
     await env.DB.prepare('UPDATE extensions SET last_seen=? WHERE id=?').bind(now, ext.id).run();
     return response({ ok: true, status: insert.meta.changes ? 'queued' : 'duplicate' });
   }
-  let screenshotKey: string | null = null, htmlKey: string | null = null;
+  let screenshotKey: string | null = null, htmlKey: string | null = null, imageKey: string | null = null;
   if (body.screenshot) {
     const bytes = pngBytesFromDataUrl(body.screenshot);
     if (!bytes) return response({ error: 'Print inválido; envie um PNG em base64.' }, 400);
@@ -121,8 +138,18 @@ export async function extensionCapture(req: Request, env: Env): Promise<Response
   if (body.html) {
     if (env.CATEGORY_MEDIA) { htmlKey = `${R2_PREFIX}${ext.id}/${crypto.randomUUID()}.html`; await env.CATEGORY_MEDIA.put(htmlKey, new TextEncoder().encode(body.html), { httpMetadata: { contentType: 'text/plain; charset=utf-8' } }); }
   }
-  const insert = await env.DB.prepare("INSERT OR IGNORE INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,page_title,created_at,status) VALUES(?,?,?,?,?,?,?,'pending')")
-    .bind(ext.id, body.url, JSON.stringify(body.opengraph), htmlKey, screenshotKey, body.title || null, now).run();
+  if (body.productImage) {
+    // Buscada pela própria extensão no navegador do usuário (bypassa CDNs com antibot); se vier malformada ou num
+    // formato não reconhecido, só segue sem ela (não é crítica: offer-pipeline.ts ainda tenta a URL do og:image).
+    const bytes = imageBytesFromDataUrl(body.productImage, MAX_PRODUCT_IMAGE);
+    const detected = bytes && detectImageType(bytes);
+    if (bytes && detected && env.CATEGORY_MEDIA) {
+      imageKey = `${R2_PREFIX}${ext.id}/${crypto.randomUUID()}.${detected.ext}`;
+      await env.CATEGORY_MEDIA.put(imageKey, bytes, { httpMetadata: { contentType: detected.type } });
+    }
+  }
+  const insert = await env.DB.prepare("INSERT OR IGNORE INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,image_key,page_title,created_at,status) VALUES(?,?,?,?,?,?,?,?,'pending')")
+    .bind(ext.id, body.url, JSON.stringify(body.opengraph), htmlKey, screenshotKey, imageKey, body.title || null, now).run();
   await env.DB.prepare('UPDATE extensions SET last_seen=? WHERE id=?').bind(now, ext.id).run();
   if (!insert.meta.changes) return response({ ok: true, status: 'duplicate' });
   return response({ ok: true, status: 'queued' });
