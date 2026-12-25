@@ -468,41 +468,15 @@ export async function aliexpressAffiliateUrl(url: string, key: string, secret: s
   return link || null;
 }
 
-// ---- links de afiliado sem API (Affiliate.apply() do ProductExtractor.kt): Amazon, Magalu e a rede Awin -------------
+// ---- links de afiliado sem API (Affiliate.apply() do ProductExtractor.kt): Amazon e a rede Awin ---------------------
 // Diferente de Shopee/AliExpress, é só transformação de texto (sem chamada de rede); roda pra qualquer loja que não
 // seja um dos dois casos acima. Valores-padrão iguais a Defaults.kt (nunca configurados em app_settings hoje — a
-// Spider também usa só os defaults locais, já que o Manager nunca sincronizou essas chaves pra ela).
+// Spider também usa só os defaults locais, já que o Manager nunca sincronizou essas chaves pra ela). Magalu não entra
+// aqui: o CDN de imagens dela bloqueia fetch de servidor (Akamai Bot Manager), então esses produtos são desviados
+// pra fila da Spider já na captura (extension-source.ts), antes de chegar nesse pipeline.
 
 const AWIN_MERCHANTS: Record<string, string> = { 'kabum.com.br': '17729', 'cea.com.br': '17648' };
-const MAGALU_STRIPPED: Record<string, true> = {
-  partner_id: true, promoter_id: true, utm_source: true, utm_medium: true, utm_campaign: true, utm_content: true,
-  utm_term: true, utm_id: true, utm_ad_id: true, utm_creative_id: true, gclid: true, fbclid: true, ads: true,
-  patrocinado: true, force: true,
-};
 const AMAZON_ASIN = /\/(?:dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})/;
-
-/**
- * Link de afiliado da Magalu, igual ao Affiliate.magalu() do Android: tira os parâmetros de rastreio existentes e
- * acrescenta partner_id/promoter_id/utm_* da nossa conta. Já tem o nosso promoter_id? devolve como está.
- */
-export function magaluAffiliateUrl(url: string, settings: Map<string, string>): string {
-  const partner = settings.get('magalu_partner_id') || '3440';
-  const promoter = settings.get('magalu_promoter_id') || '5026011';
-  if (!partner || !promoter) return url;
-  const base = url.split('#')[0];
-  if (new RegExp(`[?&]promoter_id=${escapeRegExp(promoter)}(&|$)`).test(base)) return url;
-  const queryIndex = base.indexOf('?');
-  const path = queryIndex < 0 ? base : base.slice(0, queryIndex);
-  const query = queryIndex < 0 ? '' : base.slice(queryIndex + 1);
-  const kept = query.split('&').filter(part => part && !MAGALU_STRIPPED[part.split('=')[0].toLowerCase()]);
-  const added = [
-    `partner_id=${encodeURIComponent(partner)}`, `promoter_id=${encodeURIComponent(promoter)}`,
-    `utm_campaign=${encodeURIComponent(settings.get('magalu_utm_campaign') || 'ofertas')}`,
-    `utm_source=${encodeURIComponent(settings.get('magalu_utm_source') || 'descontobom')}`,
-    `utm_medium=${encodeURIComponent(settings.get('magalu_utm_medium') || 'site')}`,
-  ];
-  return `${path}?${[...kept, ...added].join('&')}`;
-}
 
 /**
  * Link de afiliado da Amazon: extrai o ASIN e canoniza pra /dp/<asin> antes de acrescentar ?tag= (igual ao
@@ -523,18 +497,10 @@ export function awinAffiliateUrl(url: string, host: string, publisherId: string)
   return `https://www.awin1.com/cread.php?awinmid=${merchantId}&awinaffid=${publisherId}&ued=${encodeURIComponent(url)}`;
 }
 
-/** Mesma ordem de ProductExtractor.kt::Affiliate.apply: Magalu primeiro, depois Amazon, depois a rede Awin. */
+/** Mesma ordem de ProductExtractor.kt::Affiliate.apply, sem o ramo da Magalu (roteada pra Spider antes de chegar aqui). */
 export function applyStaticAffiliate(url: string, host: string, settings: Map<string, string>): string {
-  if (host.endsWith('magazineluiza.com.br')) return magaluAffiliateUrl(url, settings);
   if (host.endsWith('amazon.com.br')) return amazonAffiliateUrl(url, settings.get('amazon_tag') || 'descontobom06-20');
   return awinAffiliateUrl(url, host, settings.get('awin_publisher_id') || '1705131');
-}
-
-/** Link de outro divulgador da Magalu (/<slug>/divulgador/oferta/...), não a página do produto; Publisher.kt recusa publicar. */
-export function isMagaluAffiliatePage(url: string, host: string): boolean {
-  if (!host.endsWith('magazineluiza.com.br') && !host.endsWith('magalu.com')) return false;
-  let path = url; try { path = new URL(url).pathname; } catch { /* mantém a URL inteira se não for parseável */ }
-  return path.toLowerCase().includes('/divulgador/');
 }
 
 // ---- orquestração ---------------------------------------------------------------------------------------------------
@@ -598,9 +564,6 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
   const stores = await env.CATALOG_DB.prepare('SELECT id,name,domain FROM stores WHERE deleted_at IS NULL').all<CatalogStore>();
   const store = matchStore(stores.results, host);
   if (!store) { await finish(env, item.id, 'failed', `Loja ${host} não cadastrada no site.`); return; }
-
-  // Página de outro divulgador da Magalu (não a do produto): Publisher.kt recusa publicar nesse caso, mesma regra aqui.
-  if (isMagaluAffiliatePage(item.url, host)) { await finish(env, item.id, 'failed', 'O endereço é a página de um divulgador da Magalu (/divulgador/), não a do produto.'); return; }
 
   // Shopee: a Publisher.kt da Spider recusa publicar sem o offerLink da nossa própria conta (link de outro afiliado
   // não é aceito); o Worker segue a mesma regra, bloqueando o item em vez de publicar com a URL crua da página.

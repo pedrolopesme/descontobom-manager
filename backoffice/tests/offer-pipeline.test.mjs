@@ -7,7 +7,7 @@ import {
   fallbackDescriptionHtml, visionExtract, mirrorImage, firstDynamicImageUrl, prepareExtensionOffers,
   parseStructuredDetails, fetchStructuredDetails, shopeeItemId, shopeeAffiliateUrl,
   aliexpressProductId, aliexpressAffiliateUrl,
-  magaluAffiliateUrl, amazonAffiliateUrl, awinAffiliateUrl, applyStaticAffiliate, isMagaluAffiliatePage,
+  amazonAffiliateUrl, awinAffiliateUrl, applyStaticAffiliate,
 } from '../src/offer-pipeline.ts';
 
 // ---- funções puras --------------------------------------------------------------------------------------------
@@ -149,23 +149,6 @@ test('aliexpressAffiliateUrl: assina com HMAC-SHA256 (hex maiúsculo) e devolve 
   assert.equal(await aliexpressAffiliateUrl('https://a.aliexpress.com/_mBtGq3x', 'minha-chave', 'meu-segredo'), null);
 });
 
-test('magaluAffiliateUrl: tira parâmetros de rastreio e acrescenta partner_id/promoter_id/utm_* da nossa conta (Affiliate.magalu)', () => {
-  const settings = new Map();
-  const url = magaluAffiliateUrl('https://www.magazineluiza.com.br/produto-x/p/123/eletro/?utm_source=outro&partner_id=999&gclid=abc', settings);
-  assert.ok(url.startsWith('https://www.magazineluiza.com.br/produto-x/p/123/eletro/?'));
-  assert.ok(url.includes('partner_id=3440')); assert.ok(url.includes('promoter_id=5026011')); // defaults de Defaults.kt
-  assert.ok(url.includes('utm_source=descontobom')); assert.ok(url.includes('utm_medium=site')); assert.ok(url.includes('utm_campaign=ofertas'));
-  assert.ok(!url.includes('utm_source=outro')); assert.ok(!url.includes('partner_id=999')); assert.ok(!url.includes('gclid')); // rastreio de outro divulgador removido
-
-  // já tem o nosso promoter_id: devolve como está (idempotente)
-  const already = 'https://www.magazineluiza.com.br/produto-x/p/123/eletro/?promoter_id=5026011&partner_id=3440';
-  assert.equal(magaluAffiliateUrl(already, settings), already);
-
-  // settings customizados sobrepõem os defaults
-  const custom = new Map([['magalu_partner_id', '999'], ['magalu_promoter_id', '888']]);
-  assert.ok(magaluAffiliateUrl('https://www.magazineluiza.com.br/x/p/1/', custom).includes('partner_id=999'));
-});
-
 test('amazonAffiliateUrl: canoniza pro ASIN em /dp/ antes de acrescentar ?tag= (equivalente a sanitize + Affiliate.apply)', () => {
   assert.equal(
     amazonAffiliateUrl('https://www.amazon.com.br/Last-Us-Part-Remastered/dp/B0CP689L59/?ref=dlx_deals&pf_rd_p=abc', 'descontobom06-20'),
@@ -186,18 +169,11 @@ test('awinAffiliateUrl: embrulha no cread.php da Awin pros merchants cadastrados
   assert.equal(awinAffiliateUrl('https://www.kabum.com.br/produto/123', 'www.kabum.com.br', ''), 'https://www.kabum.com.br/produto/123'); // sem publisher id
 });
 
-test('applyStaticAffiliate: despacha Magalu, Amazon e Awin pelo host real da página (Affiliate.apply)', () => {
+test('applyStaticAffiliate: despacha Amazon e Awin pelo host real da página (Affiliate.apply, sem o ramo da Magalu — roteada pra Spider antes de chegar aqui)', () => {
   const settings = new Map();
-  assert.ok(applyStaticAffiliate('https://www.magazineluiza.com.br/x/p/1/', 'www.magazineluiza.com.br', settings).includes('partner_id='));
   assert.equal(applyStaticAffiliate('https://www.amazon.com.br/dp/B0CP689L59', 'www.amazon.com.br', settings), 'https://www.amazon.com.br/dp/B0CP689L59?tag=descontobom06-20');
   assert.ok(applyStaticAffiliate('https://www.kabum.com.br/produto/1', 'www.kabum.com.br', settings).startsWith('https://www.awin1.com/cread.php'));
   assert.equal(applyStaticAffiliate('https://www.outraloja.com.br/x', 'www.outraloja.com.br', settings), 'https://www.outraloja.com.br/x'); // loja sem regra: inalterada
-});
-
-test('isMagaluAffiliatePage: identifica a página de outro divulgador (/divulgador/), não a do produto', () => {
-  assert.equal(isMagaluAffiliatePage('https://www.magazineluiza.com.br/produto-x/divulgador/oferta/123/abc/def/', 'www.magazineluiza.com.br'), true);
-  assert.equal(isMagaluAffiliatePage('https://www.magazineluiza.com.br/produto-x/p/123/eletro/', 'www.magazineluiza.com.br'), false);
-  assert.equal(isMagaluAffiliatePage('https://www.kabum.com.br/divulgador/oferta/123', 'www.kabum.com.br'), false); // host de outra loja: não se aplica
 });
 
 test('parseStructuredDetails: filtro anti-alucinação (só aceita valor/texto que apareça literalmente na fonte, igual Editor.kt::parseStructured)', () => {
