@@ -28,7 +28,11 @@ function captureFn() {
   for (const meta of metas) {
     if (Object.keys(opengraph).length >= 20) break;
     const key = meta.getAttribute('property') || meta.getAttribute('name');
-    const value = meta.getAttribute('content');
+    let value = meta.getAttribute('content');
+    // Algumas lojas (ex.: Lojas Renner) escrevem a imagem como URL relativa ao protocolo ("//cdn.../foto.jpg", sem
+    // "https:"); o atributo content não resolve isso sozinho (diferente de <img src>/<a href>), então sem isso a
+    // oferta ficava sem foto (nem a prévia nem o Manager reconhecem como URL http(s) válida).
+    if (value && value.startsWith('//')) value = location.protocol + value;
     if (key && value && !(key in opengraph)) opengraph[key] = value.slice(0, 2000);
   }
   return { html, opengraph, title: document.title || '' };
@@ -126,7 +130,7 @@ document.getElementById('options-link').addEventListener('click', (event) => {
 
 document.getElementById('history-refresh').addEventListener('click', () => loadHistory());
 
-// Captura pendente de confirmação, guardada entre "Enviar oferta" e "Confirmar e enviar".
+// Captura pendente de confirmação, guardada entre "Ler oferta" e "Confirmar e enviar".
 let pendingCapture = null;
 let lastApiBase = '';
 

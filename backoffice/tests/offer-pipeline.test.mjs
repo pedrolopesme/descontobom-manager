@@ -474,6 +474,50 @@ test('imagem: prioriza a foto já buscada pela extensão (image_key) sobre o og:
   assert.equal(publishBody.images[0].url, publishBody.seo.picture);
 });
 
+test('imagem: og:image sem protocolo ("//cdn.../foto.jpg", ex.: Lojas Renner) é normalizado pra https:// antes de baixar (regressão: oferta publicada sem foto)', async (t) => {
+  const { dbSql, catalogSql, db, catalogDb } = databases();
+  const { SETTINGS_ENCRYPTION_KEY, encrypt } = await encryptedSettings();
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const account = JSON.stringify({ client_email: 'spider@example.iam.gserviceaccount.com', private_key: pem });
+  const env = { DB: db, CATALOG_DB: catalogDb, SETTINGS_ENCRYPTION_KEY, FIREBASE_SERVICE_ACCOUNT: account };
+
+  dbSql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').run('ext-1', 'X', 'hash', new Date().toISOString());
+  const now = new Date().toISOString();
+  dbSql.prepare("INSERT INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,page_title,created_at,status) VALUES(?,?,?,NULL,?,?,?,'pending')")
+    .run('ext-1', 'https://loja.example/p/1', JSON.stringify({ 'og:image': '//img.loja.example/item/123/large/3.jpg' }), 'extensoes/ext-1/print.png', 'Produto', now);
+  for (const [key, value] of Object.entries({ siteUrl: 'https://descontobom.com', visionModel: 'test/vision', editorModel: 'test/editor', categoryEnabled: '0', editorTags: '0', editorSeoTitle: '0', editorSeoDescription: '0' })) dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run(key, value);
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('visionApiKey', await encrypt('openrouter-key'));
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('siteApiKey', await encrypt('site-key'));
+  catalogSql.prepare("INSERT INTO stores(id,name,domain) VALUES(1,'Loja Genérica','loja.example')").run();
+
+  const productJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0, 0, 0]);
+  env.CATEGORY_MEDIA = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => productJpeg.buffer } : null };
+
+  const calls = [];
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u === 'https://img.loja.example/item/123/large/3.jpg') { calls.push(['image', u]); return new Response(productJpeg, { status: 200 }); }
+    if (u === 'https://descontobom.com/api/promotions') { calls.push(['publish', JSON.parse(init.body)]); return new Response('', { status: 201 }); }
+    if (u === 'https://oauth2.googleapis.com/token') { calls.push(['oauth', u]); return Response.json({ access_token: 'tok-123' }); }
+    if (u.startsWith('https://storage.googleapis.com/upload/storage/v1/b/')) { calls.push(['upload', u]); return new Response('{}', { status: 200 }); }
+    const body = JSON.parse(init.body);
+    if (Array.isArray(body.messages[0].content)) { calls.push(['vision', u]); return Response.json({ choices: [{ message: { content: JSON.stringify({ is_product_page: true, name: 'Produto X', price_current: 50, price_original: 100 }) } }] }); }
+    calls.push(['unexpected', u]);
+    throw new Error('chamada inesperada: ' + u);
+  };
+
+  await prepareExtensionOffers(env);
+
+  const row = dbSql.prepare('SELECT status,error FROM discount_queue WHERE id=1').get();
+  assert.equal(row.status, 'done'); assert.equal(row.error, null);
+  assert.ok(calls.some(([kind, u]) => kind === 'image' && u === 'https://img.loja.example/item/123/large/3.jpg')); // baixou com https: adicionado, não a URL crua sem protocolo
+  const [, publishBody] = calls.find(([kind]) => kind === 'publish');
+  assert.match(publishBody.seo.picture, /^https:\/\/firebasestorage\.googleapis\.com\/v0\/b\/amadeus-632a3\.appspot\.com\/o\/extensao-chrome%2F/);
+});
+
 test('sem print capturado falha sem chamar nenhuma IA', async (t) => {
   const { dbSql, db, catalogDb } = databases();
   const now = new Date().toISOString();

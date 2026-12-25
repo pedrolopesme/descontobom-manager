@@ -658,7 +658,11 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
     : null;
 
   let pictureUrl: string | null = null;
-  const ogImage = opengraph['og:image'];
+  // Algumas lojas (ex.: Lojas Renner) escrevem a imagem como URL relativa ao protocolo ("//cdn.../foto.jpg"); a
+  // extensão já normaliza isso na captura (ver captureFn em popup.js), mas instalações antigas ainda podem mandar
+  // assim — sem isso a oferta publicava sem foto, mesmo com og:image presente.
+  const ogImageRaw = opengraph['og:image'];
+  const ogImage = ogImageRaw && ogImageRaw.startsWith('//') ? 'https:' + ogImageRaw : ogImageRaw;
   const needsImage = item.image_key || (ogImage && /^https?:\/\//i.test(ogImage)) || (item.html_key && host.endsWith('amazon.com.br'));
   if (needsImage) {
     const firebase = await firebaseConfig(env);
