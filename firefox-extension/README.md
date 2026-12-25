@@ -20,10 +20,9 @@ Igual ao `../chrome-extension/README.md` descreve — print da página inteira, 
 
 ### Desktop (teste rápido, não persiste)
 
-1. Baixe o zip mais recente em [Releases do repositório](../../../releases) (tags `ext-ff-v*`) ou gere localmente (não há build: é JavaScript puro).
-2. Abra `about:debugging#/runtime/this-firefox`.
-3. Clique em **Carregar complemento temporário** e selecione o `manifest.json` extraído (ou qualquer arquivo dentro da pasta).
-4. Some ao fechar o Firefox — recarregue depois de reabrir.
+1. Abra `about:debugging#/runtime/this-firefox`.
+2. Clique em **Carregar complemento temporário** e selecione `manager/firefox-extension/manifest.json` direto do repositório (sem baixar nem extrair nada — igual o "Carregar sem compactação" do Chrome, só que apontando pro arquivo `manifest.json` em vez da pasta).
+3. Some ao fechar o Firefox — repita o passo 2 depois de reabrir. Pra testar o zip publicado em vez do código local (ex.: conferir o que vai pra release), baixe-o em [Releases do repositório](../../../releases) (tags `ext-ff-v*`), extraia e selecione o `manifest.json` de dentro da pasta extraída.
 
 ### Android
 
