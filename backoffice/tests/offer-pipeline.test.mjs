@@ -7,7 +7,7 @@ import {
   fallbackDescriptionHtml, visionExtract, mirrorImage, firstDynamicImageUrl, prepareExtensionOffers,
   parseStructuredDetails, fetchStructuredDetails, shopeeItemId, shopeeAffiliateUrl,
   aliexpressProductId, aliexpressAffiliateUrl,
-  amazonAffiliateUrl, awinAffiliateUrl, applyStaticAffiliate, jsonLdProductImage,
+  amazonAffiliateUrl, awinAffiliateUrl, magaluAffiliateUrl, applyStaticAffiliate, jsonLdProductImage,
 } from '../src/offer-pipeline.ts';
 
 // ---- funções puras --------------------------------------------------------------------------------------------
@@ -169,11 +169,32 @@ test('awinAffiliateUrl: embrulha no cread.php da Awin pros merchants cadastrados
   assert.equal(awinAffiliateUrl('https://www.kabum.com.br/produto/123', 'www.kabum.com.br', ''), 'https://www.kabum.com.br/produto/123'); // sem publisher id
 });
 
-test('applyStaticAffiliate: despacha Amazon e Awin pelo host real da página (Affiliate.apply, sem o ramo da Magalu — roteada pra Spider antes de chegar aqui)', () => {
+test('magaluAffiliateUrl: igual ao "web_affiliate_url" do gerador oficial e ao Affiliate.magalu() do Android (partner_id/promoter_id/utm_*, troca o promoter de outro divulgador, idempotente)', () => {
+  assert.equal(
+    magaluAffiliateUrl(
+      'https://www.magazineluiza.com.br/smartphone-samsung-galaxy-s24/p/238478200/te/s245/?utm_source=x&seller_id=abc',
+      new Map([['magalu_utm_source', 'instagram'], ['magalu_utm_medium', 'stories'], ['magalu_utm_campaign', 'divulgacao_influencer']]),
+    ),
+    'https://www.magazineluiza.com.br/smartphone-samsung-galaxy-s24/p/238478200/te/s245/?seller_id=abc&partner_id=3440&promoter_id=5026011&utm_campaign=divulgacao_influencer&utm_source=instagram&utm_medium=stories',
+  );
+  assert.equal(
+    magaluAffiliateUrl('https://www.magazineluiza.com.br/tv/p/abc123/ev/', new Map()),
+    'https://www.magazineluiza.com.br/tv/p/abc123/ev/?partner_id=3440&promoter_id=5026011&utm_campaign=ofertas&utm_source=descontobom&utm_medium=site',
+  );
+  const once = magaluAffiliateUrl('https://www.magazineluiza.com.br/x/p/1/ab/?promoter_id=999&partner_id=1', new Map());
+  assert.equal(once, magaluAffiliateUrl(once, new Map()));
+  assert.ok(once.includes('promoter_id=5026011') && !once.includes('promoter_id=999'));
+});
+
+test('applyStaticAffiliate: despacha Magalu, Amazon e Awin pelo host real da página (Affiliate.apply)', () => {
   const settings = new Map();
   assert.equal(applyStaticAffiliate('https://www.amazon.com.br/dp/B0CP689L59', 'www.amazon.com.br', settings), 'https://www.amazon.com.br/dp/B0CP689L59?tag=descontobom06-20');
   assert.ok(applyStaticAffiliate('https://www.kabum.com.br/produto/1', 'www.kabum.com.br', settings).startsWith('https://www.awin1.com/cread.php'));
   assert.equal(applyStaticAffiliate('https://www.outraloja.com.br/x', 'www.outraloja.com.br', settings), 'https://www.outraloja.com.br/x'); // loja sem regra: inalterada
+  assert.equal(
+    applyStaticAffiliate('https://www.magazineluiza.com.br/tv/p/abc123/ev/', 'www.magazineluiza.com.br', settings),
+    'https://www.magazineluiza.com.br/tv/p/abc123/ev/?partner_id=3440&promoter_id=5026011&utm_campaign=ofertas&utm_source=descontobom&utm_medium=site',
+  );
 });
 
 test('parseStructuredDetails: filtro anti-alucinação (só aceita valor/texto que apareça literalmente na fonte, igual Editor.kt::parseStructured)', () => {

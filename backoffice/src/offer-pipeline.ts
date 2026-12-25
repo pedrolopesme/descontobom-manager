@@ -301,7 +301,9 @@ export function fallbackDescriptionHtml(description: string, name: string, aiHtm
 /** Algumas CDNs de imagem (ex.: Netshoes, Akamai) bloqueiam quem finge ser um navegador sem ser (sem User-Agent, ou
  * um User-Agent de navegador sem o fingerprint de TLS/HTTP2 que bate) — confirmado ao vivo (403 sem UA e com UA de
  * navegador, 200 com um User-Agent próprio e honesto). Não é o mesmo bloqueio da Magalu (Bot Manager com desafio de
- * JS de verdade): ali nem isso passa, só o navegador real da Spider — ver isMagazineLuiza em extension-source.ts. */
+ * JS de verdade): esse fetch de servidor continua bloqueado pra ela; quem resolve é a extensão, que busca a imagem
+ * abrindo a URL numa aba de verdade do navegador do usuário antes de enviar (background.js::fetchProductImage),
+ * chegando aqui já pronta como image_key — ver prioridade em uploadStoredImage logo abaixo. */
 const IMAGE_FETCH_USER_AGENT = 'DescontoBomBot/1.0 (+https://descontobom.com)';
 
 async function mirrorImageOnce(imageUrl: string, config: { account: string; bucket: string }): Promise<string | null> {
@@ -527,12 +529,10 @@ export async function aliexpressAffiliateUrl(url: string, key: string, secret: s
   return link || null;
 }
 
-// ---- links de afiliado sem API (Affiliate.apply() do ProductExtractor.kt): Amazon e a rede Awin ---------------------
+// ---- links de afiliado sem API (Affiliate.apply() do ProductExtractor.kt): Amazon, Magalu e a rede Awin -------------
 // Diferente de Shopee/AliExpress, é só transformação de texto (sem chamada de rede); roda pra qualquer loja que não
 // seja um dos dois casos acima. Valores-padrão iguais a Defaults.kt (nunca configurados em app_settings hoje — a
-// Spider também usa só os defaults locais, já que o Manager nunca sincronizou essas chaves pra ela). Magalu não entra
-// aqui: o CDN de imagens dela bloqueia fetch de servidor (Akamai Bot Manager), então esses produtos são desviados
-// pra fila da Spider já na captura (extension-source.ts), antes de chegar nesse pipeline.
+// Spider também usa só os defaults locais, já que o Manager nunca sincronizou essas chaves pra ela).
 
 const AWIN_MERCHANTS: Record<string, string> = { 'kabum.com.br': '17729', 'cea.com.br': '17648' };
 const AMAZON_ASIN = /\/(?:dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})/;
@@ -556,8 +556,41 @@ export function awinAffiliateUrl(url: string, host: string, publisherId: string)
   return `https://www.awin1.com/cread.php?awinmid=${merchantId}&awinaffid=${publisherId}&ued=${encodeURIComponent(url)}`;
 }
 
-/** Mesma ordem de ProductExtractor.kt::Affiliate.apply, sem o ramo da Magalu (roteada pra Spider antes de chegar aqui). */
+/** Parâmetros que o gerador oficial da Magalu remove do link antes de aplicar o do parceiro (Affiliate.magaluStripped do Android). */
+const MAGALU_STRIPPED: Record<string, true> = {
+  partner_id: true, promoter_id: true, utm_source: true, utm_medium: true, utm_campaign: true, utm_content: true,
+  utm_term: true, utm_id: true, utm_ad_id: true, utm_creative_id: true, gclid: true, fbclid: true, ads: true,
+  patrocinado: true, force: true,
+};
+
+/**
+ * Link de afiliado da Magalu, igual ao "web_affiliate_url" do gerador oficial (POST /api/v1/links/generate) e ao
+ * Affiliate.magalu() do Android: endereço do produto sem rastreio + partner_id, promoter_id e utm_*. Se já tem o
+ * nosso promoter_id, devolve como está; o de outro divulgador é trocado.
+ */
+export function magaluAffiliateUrl(url: string, settings: Map<string, string>): string {
+  const partner = settings.get('magalu_partner_id') || '3440';
+  const promoter = settings.get('magalu_promoter_id') || '5026011';
+  if (!partner || !promoter) return url;
+  const base = url.split('#')[0];
+  if (new RegExp(`[?&]promoter_id=${escapeRegExp(promoter)}(&|$)`).test(base)) return url;
+  const queryIndex = base.indexOf('?');
+  const path = queryIndex === -1 ? base : base.slice(0, queryIndex);
+  const queryString = queryIndex === -1 ? '' : base.slice(queryIndex + 1);
+  const kept = queryString ? queryString.split('&').filter((p) => p && !MAGALU_STRIPPED[p.split('=')[0].toLowerCase()]) : [];
+  const added = [
+    `partner_id=${encodeURIComponent(partner)}`,
+    `promoter_id=${encodeURIComponent(promoter)}`,
+    `utm_campaign=${encodeURIComponent(settings.get('magalu_utm_campaign') || 'ofertas')}`,
+    `utm_source=${encodeURIComponent(settings.get('magalu_utm_source') || 'descontobom')}`,
+    `utm_medium=${encodeURIComponent(settings.get('magalu_utm_medium') || 'site')}`,
+  ];
+  return `${path}?${[...kept, ...added].join('&')}`;
+}
+
+/** Mesma ordem de ProductExtractor.kt::Affiliate.apply. */
 export function applyStaticAffiliate(url: string, host: string, settings: Map<string, string>): string {
+  if (host.endsWith('magazineluiza.com.br') || host.endsWith('magalu.com')) return magaluAffiliateUrl(url, settings);
   if (host.endsWith('amazon.com.br')) return amazonAffiliateUrl(url, settings.get('amazon_tag') || 'descontobom06-20');
   return awinAffiliateUrl(url, host, settings.get('awin_publisher_id') || '1705131');
 }

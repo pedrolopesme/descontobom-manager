@@ -128,20 +128,20 @@ test('Mercado Livre vai pra fila do Telegram/Spider (link de afiliado só a Spid
  assert.equal(sql.prepare("SELECT count(*) AS n FROM discount_queue").get().n,0);
 });
 
-test('Magazine Luiza vai pra fila do Telegram/Spider (CDN de imagens barrado por antibot), não pro discount_queue', async () => {
+test('Magazine Luiza vai pra fila própria (discount_queue), igual a qualquer outra loja: o bypass de imagem da extensão resolveu o bloqueio da Akamai', async () => {
  const {sql,db}=database(); await setupExtension(sql); const env={DB:db};
  const body={url:'https://www.magazineluiza.com.br/cadeira-escritorio/p/ak0c0ah/mo/cdpd/',title:'Cadeira',html:'<html></html>',screenshot:png,opengraph:{}};
  let r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued'});
- assert.equal(sql.prepare("SELECT count(*) AS n FROM discount_queue").get().n,0); // nada no discount_queue
- const row=sql.prepare("SELECT chat_id,url,status FROM telegram_source_queue WHERE chat_id='__ext__:ext-1'").get();
- assert.equal(row.url,body.url); assert.equal(row.status,'pending');
+ assert.equal(sql.prepare("SELECT count(*) AS n FROM telegram_source_queue").get().n,0); // nada no Telegram/Spider
+ const row=sql.prepare("SELECT extension_id,url,status,page_title FROM discount_queue WHERE extension_id='ext-1'").get();
+ assert.equal(row.url,body.url); assert.equal(row.status,'pending'); assert.equal(row.page_title,'Cadeira');
  r=await extensionCapture(captureReq(body),env); assert.deepEqual(await r.json(),{ok:true,status:'duplicate'}); // mesma URL pendente
- // variantes do domínio (www, apelido magalu.com) também desviam
+ // variantes do domínio (www, apelido magalu.com) também entram na fila própria normalmente
  for (const url of ['https://magazineluiza.com.br/outro-produto','https://www.magalu.com/produto-x']) {
   await extensionCapture(captureReq({ ...body, url }), env);
  }
- assert.equal(sql.prepare("SELECT count(*) AS n FROM telegram_source_queue WHERE chat_id='__ext__:ext-1'").get().n,3);
- assert.equal(sql.prepare("SELECT count(*) AS n FROM discount_queue").get().n,0);
+ assert.equal(sql.prepare("SELECT count(*) AS n FROM discount_queue WHERE extension_id='ext-1'").get().n,3);
+ assert.equal(sql.prepare("SELECT count(*) AS n FROM telegram_source_queue").get().n,0);
 });
 
 test('lista os envios da extensão com status e link de publicação quando houver (unifica discount_queue e Mercado Livre)', async () => {

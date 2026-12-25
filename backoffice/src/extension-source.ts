@@ -2,9 +2,10 @@
 // A extensão captura o HTML visível, um print da aba e os itens relevantes do OpenGraph e envia para /api/extension/capture
 // autenticada por uma chave UUID por instalação (tabela extensions, igual ao padrão das Spiders). O link entra em uma fila
 // própria (discount_queue), processada pelo próprio Worker (offer-pipeline.ts, cron por minuto): classificação por IA,
-// descrição/SEO e publicação — sem depender de uma Spider conectada. Exceções: Mercado Livre (o link de afiliado só uma
-// Spider consegue gerar, sessão logada + automação do navegador) e Magazine Luiza (o CDN de imagens barra fetch de
-// servidor, Akamai Bot Manager; só o WebView da Spider passa) — esses dois vão para a fila do Telegram/Spider em vez disso.
+// descrição/SEO e publicação — sem depender de uma Spider conectada. Exceção: Mercado Livre, cujo link de afiliado só
+// uma Spider consegue gerar (sessão logada + automação do navegador); esse vai para a fila do Telegram/Spider em vez
+// disso. Magazine Luiza passou pela mesma exceção até a extensão resolver sozinha o bloqueio de imagens da Akamai
+// (abrindo a URL da foto numa aba de verdade do navegador do usuário antes de enviar — background.js::fetchProductImage).
 import { encrypt, decrypt } from './crypto';
 import { detectImageType } from './upload';
 import { adminify } from './admin';
@@ -21,21 +22,13 @@ const R2_PREFIX = 'extensoes/';
 const MAX_HTML = 3_000_000;
 const MAX_SCREENSHOT = 8_000_000; // print da página inteira (rola e cola); a extensão já reduz a imagem para caber aqui
 const MAX_PRODUCT_IMAGE = 6_500_000; // imagem do produto buscada pela própria extensão (ver fetch-product-image no background.js)
-/** Prefixo do chat_id usado para desviar Mercado Livre e Magazine Luiza pra fila do Telegram/Spider (ver extensionCapture). */
+/** Prefixo do chat_id usado para desviar Mercado Livre pra fila do Telegram/Spider (ver extensionCapture). */
 const CHAT_PREFIX = '__ext__:';
 
 /** Mesma checagem de domínio/apelidos do Mercado Livre em store-settings.ts; link de afiliado exige Spider conectada. */
 function isMercadoLivre(host: string): boolean {
   const h = host.toLowerCase().replace(/^www\./, '');
   return h === 'mercadolivre.com.br' || h.endsWith('.mercadolivre.com.br') || h === 'mercadolivre.com' || h.endsWith('.mercadolivre.com') || h === 'mercadolibre.com' || h.endsWith('.mercadolibre.com') || h === 'meli.la' || h.endsWith('.meli.la');
-}
-
-/** O CDN de imagens da Magalu (a-static.mlcdn.com.br / m.magazineluiza.com.br) é protegido por Akamai Bot Manager:
- * bloqueia qualquer fetch de servidor (confirmado direto no Worker, inclusive os domínios espelho conhecidos da
- * Spider). Só um navegador de verdade passa; a Spider usa o WebView do Android pra isso. */
-function isMagazineLuiza(host: string): boolean {
-  const h = host.toLowerCase().replace(/^www\./, '');
-  return h === 'magazineluiza.com.br' || h.endsWith('.magazineluiza.com.br') || h === 'magalu.com' || h.endsWith('.magalu.com');
 }
 
 /** Mesmas regras do envio manual: endereço público http(s), sem credenciais nem IP local. */
@@ -121,10 +114,9 @@ export async function extensionCapture(req: Request, env: Env): Promise<Response
   const body = parseCaptureBody(data); if (!body) return response({ error: 'Dados inválidos' }, 400);
   const now = new Date().toISOString();
   let host = ''; try { host = new URL(body.url).hostname; } catch { /* validCaptureUrl já garantiu uma URL válida */ }
-  if (isMercadoLivre(host) || isMagazineLuiza(host)) {
-    // Mercado Livre: o link de afiliado precisa de uma sessão logada + automação do navegador, só a Spider consegue.
-    // Magazine Luiza: o CDN de imagens barra qualquer fetch de servidor (Akamai Bot Manager), só o WebView da Spider
-    // passa. Em ambos os casos a Spider recrawleia a página sozinha, então não precisa do print/HTML capturados aqui.
+  if (isMercadoLivre(host)) {
+    // O link de afiliado do Mercado Livre precisa de uma sessão logada + automação do navegador, só a Spider
+    // consegue gerar; ela recrawleia a página sozinha, então não precisa do print/HTML capturados aqui.
     const messageId = Date.now() * 1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 1000);
     const insert = await env.DB.prepare("INSERT OR IGNORE INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES(?,?,?,?,'pending')").bind(CHAT_PREFIX + ext.id, messageId, body.url, now).run();
     await env.DB.prepare('UPDATE extensions SET last_seen=? WHERE id=?').bind(now, ext.id).run();
@@ -293,7 +285,7 @@ export async function extensionSourcePage(request: Request, env: Env, headers: R
     return `<div class="ext-row"><div><strong>${esc(e.name)}</strong><span class="status">${e.enabled ? 'Ativa' : 'Desativada'} · Cadastrada em ${esc(e.created_at.replace('T', ' ').slice(0, 16))} UTC · Último envio: ${last}</span></div><div class="ext-actions"><a class="button" href="${back}/chave?id=${encodeURIComponent(e.id)}">Ver chave</a><form method="post" action="${back}/toggle"><input type="hidden" name="id" value="${esc(e.id)}"><input type="hidden" name="enabled" value="${e.enabled ? '0' : '1'}"><button>${e.enabled ? 'Desativar' : 'Ativar'}</button></form>${!e.enabled ? `<form method="post" action="${back}/delete" onsubmit="return confirm('Excluir esta extensão? A chave deixará de funcionar.')"><input type="hidden" name="id" value="${esc(e.id)}"><button class="danger">Excluir</button></form>` : ''}</div></div>`;
   }).join('');
   const queueRows = queue.results.map(r => ({ ...r, name: r.name || 'Extensão removida' }));
-  const body = `<a href="/fontes">← Fontes</a><h1>Fonte: Extensão do Chrome</h1><p>Produtos enviados pela extensão do Chrome instalada manualmente nos navegadores do time entram numa fila própria, processada automaticamente pelo Manager a cada minuto (sem precisar de Spider), com classificação por IA, descrição/SEO e publicação. Mercado Livre e Magazine Luiza são exceção: o link de afiliado do Mercado Livre só uma Spider conectada consegue gerar, e o CDN de imagens da Magalu bloqueia qualquer requisição de servidor (Akamai Bot Manager; só um navegador de verdade passa) — produtos dessas duas lojas vão para a fila da Spider em vez de serem processados aqui.</p>` +
+  const body = `<a href="/fontes">← Fontes</a><h1>Fonte: Extensão do Chrome</h1><p>Produtos enviados pela extensão do Chrome instalada manualmente nos navegadores do time entram numa fila própria, processada automaticamente pelo Manager a cada minuto (sem precisar de Spider), com classificação por IA, descrição/SEO e publicação. Mercado Livre é exceção: o link de afiliado só uma Spider conectada consegue gerar (sessão logada + automação do navegador) — produtos dessa loja vão para a fila da Spider em vez de serem processados aqui.</p>` +
     `<section class="card ext-card"><h2>Nova extensão</h2><p>Uma chave UUID exclusiva será gerada para configurar a extensão no navegador.</p><form class="ext-form" method="post" action="${back}"><label>Nome<input name="name" required maxlength="100" placeholder="Ex.: Notebook do João"></label><button>Cadastrar extensão</button></form></section>` +
     `<section class="card ext-card"><h2>Extensões cadastradas</h2>${rows || '<div class="queue-empty">Nenhuma extensão cadastrada ainda.</div>'}</section>` +
     queueCard(queueRows);
