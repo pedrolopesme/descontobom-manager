@@ -213,7 +213,9 @@ previewCancel.addEventListener('click', () => { resetPreview(); setStatus(''); }
 
 previewConfirm.addEventListener('click', async () => {
   if (!pendingCapture) return;
+  const originalLabel = previewConfirm.textContent;
   previewConfirm.disabled = true;
+  previewConfirm.textContent = 'Enviando…';
   previewCancel.disabled = true;
   try {
     const { apiKey } = await getConfig();
@@ -234,6 +236,7 @@ previewConfirm.addEventListener('click', async () => {
     setStatus(error instanceof Error ? error.message : 'Não foi possível enviar a oferta.', 'error');
   } finally {
     previewConfirm.disabled = false;
+    previewConfirm.textContent = originalLabel;
     previewCancel.disabled = false;
   }
 });
