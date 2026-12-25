@@ -242,19 +242,25 @@ export function parseStructuredDetails(raw: unknown, product: { name: string; de
 }
 
 /** Chama a IA (modelo do Editor) e devolve os detalhes já filtrados, ou null se a extração falhar (mantém sem detalhes).
- * Essa chamada é a última de uma sequência longa (visão, classificação, descrição, SEO) no mesmo ciclo do item,
- * então repete uma vez em caso de falha de rede/HTTP (ex.: limite de requisições transitório do OpenRouter). */
+ * Repete a tentativa inteira (chamada + parse do JSON + filtro), não só a falha de rede: um 403/5xx transitório do
+ * OpenRouter já era coberto antes, mas uma resposta HTTP 200 com um texto que não é JSON válido ou que não respeita o
+ * formato combinado (sem o wrapper "response", despejando os campos soltos) passava direto sem nova tentativa — visto
+ * na publicação 2000037399 (Netshoes): o mesmo produto, reprocessado manualmente logo depois com o mesmo prompt e
+ * modelo, extraiu a ficha técnica normalmente, então não era um problema do prompt/produto, e sim de uma resposta
+ * ruim pontual do modelo (igual o espírito do retry de mirrorImage/image mirror). */
 export async function fetchStructuredDetails(apiKey: string, model: string, product: { name: string; description: string; coupon: string }, instructions: string): Promise<StructuredDetails | null> {
   const prompt = instructions + STRUCTURED_SUFFIX + `\nTítulo: ${product.name}\nDescrição: ${product.description}\nCondições extraídas: ${product.coupon}`;
-  const call = () => post('/api/v1/chat/completions', apiKey, { model, temperature: 0.4, max_tokens: 2500, response_format: { type: 'json_object' }, usage: { include: true }, messages: [{ role: 'user', content: prompt }] });
-  let result: any;
-  try { result = await call(); } catch { try { result = await call(); } catch { return null; } }
-  const text = result?.choices?.[0]?.message?.content;
-  if (typeof text !== 'string') return null;
-  const a = text.indexOf('{'), b = text.lastIndexOf('}'); if (a < 0 || b <= a) return null;
-  let parsed: unknown; try { parsed = JSON.parse(text.slice(a, b + 1)); } catch { return null; }
-  const response = parsed && typeof parsed === 'object' && 'response' in parsed ? parsed.response : undefined;
-  return parseStructuredDetails(response, product);
+  const attempt = async (): Promise<StructuredDetails | null> => {
+    let result: any;
+    try { result = await post('/api/v1/chat/completions', apiKey, { model, temperature: 0.4, max_tokens: 2500, response_format: { type: 'json_object' }, usage: { include: true }, messages: [{ role: 'user', content: prompt }] }); } catch { return null; }
+    const text = result?.choices?.[0]?.message?.content;
+    if (typeof text !== 'string') return null;
+    const a = text.indexOf('{'), b = text.lastIndexOf('}'); if (a < 0 || b <= a) return null;
+    let parsed: unknown; try { parsed = JSON.parse(text.slice(a, b + 1)); } catch { return null; }
+    const response = parsed && typeof parsed === 'object' && 'response' in parsed ? parsed.response : undefined;
+    return parseStructuredDetails(response, product);
+  };
+  return (await attempt()) ?? (await attempt());
 }
 
 // ---- descrição HTML: reaproveita DESCRIPTION_PROMPT de classify.ts, sanitiza com HTMLRewriter -----------------------

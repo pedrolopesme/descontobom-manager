@@ -214,6 +214,18 @@ test('fetchStructuredDetails: repete uma vez em caso de falha de rede/HTTP antes
   globalThis.fetch = async () => { attempts++; return new Response('', { status: 429 }); };
   assert.equal(await fetchStructuredDetails('key', 'model', product, 'instruções'), null);
   assert.equal(attempts, 2); // repete uma vez, não mais
+
+  // resposta HTTP 200 mas sem o wrapper "response" combinado (o modelo às vezes ignora essa parte do formato,
+  // regressão: publicação 2000037399 — reprocessado manualmente com o mesmo produto, extraiu normal na 2ª tentativa)
+  attempts = 0;
+  globalThis.fetch = async () => {
+    attempts++;
+    if (attempts === 1) return Response.json({ choices: [{ message: { content: '{"technical_specs":[{"label":"Tela","value":"6 polegadas"}]}' } }] }); // sem o wrapper "response"
+    return Response.json({ choices: [{ message: { content: '{"response":{"technical_specs":[{"label":"Tela","value":"6 polegadas"}],"selling_points":[],"usage_steps":[]}}' } }] });
+  };
+  const recoveredFromBadShape = await fetchStructuredDetails('key', 'model', product, 'instruções');
+  assert.equal(attempts, 2);
+  assert.deepEqual(recoveredFromBadShape.technicalSpecs, [{ label: 'Tela', value: '6 polegadas' }]);
 });
 
 // ---- visionExtract (mocka só a chamada ao OpenRouter) ----------------------------------------------------------
