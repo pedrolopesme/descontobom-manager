@@ -57,7 +57,28 @@ function captureFn() {
       for (const node of Array.isArray(parsed) ? parsed : [parsed]) { const found = productImageOf(node); if (found) { jsonLdImage = found; break; } }
     } catch { /* JSON-LD inválido; ignora e segue pro og:image */ }
   }
-  return { html, opengraph, jsonLdImage, title: document.title || '' };
+  // Amazon não tem og:image nem JSON-LD de imagem confiável no PDP; a foto real fica no <img id="landingImage">
+  // (ou imgBlkFront/main-image, variações mais antigas do layout) — mesma prioridade de atributos do
+  // AmazonPage.read() da Spider (ProductExtractor.kt) e do Worker (offer-pipeline.ts::extractAmazonImage):
+  // data-old-hires > primeira chave de data-a-dynamic-image > src.
+  let amazonImage = '';
+  for (const id of ['landingImage', 'imgBlkFront', 'main-image']) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    const hires = el.getAttribute('data-old-hires');
+    if (hires && /^https?:\/\//i.test(hires)) { amazonImage = hires; break; }
+    const dynamic = el.getAttribute('data-a-dynamic-image');
+    if (dynamic) {
+      try {
+        const parsed = JSON.parse(dynamic);
+        const key = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? Object.keys(parsed)[0] : '';
+        if (key && /^https?:\/\//i.test(key)) { amazonImage = key; break; }
+      } catch { /* JSON inválido; ignora e segue pro src */ }
+    }
+    const src = el.getAttribute('src');
+    if (src && /^https?:\/\//i.test(src)) { amazonImage = src; break; }
+  }
+  return { html, opengraph, jsonLdImage, amazonImage, title: document.title || '' };
 }
 
 function setStatus(text, kind) {
@@ -181,13 +202,14 @@ sendButton.addEventListener('click', async () => {
       if (capture?.dataUrl) screenshot = capture.dataUrl;
     } catch { /* o print é só um complemento; segue sem ele */ }
     // A imagem é buscada aqui (navegador de verdade do usuário) porque alguns CDNs (ex.: Magalu, com antibot) barram
-    // o fetch de servidor que o Manager faria depois; sem ela embutida, o Manager ainda tenta pela mesma URL (JSON-LD
-    // ou og:image). Prioriza o JSON-LD schema.org/Product sobre o og:image, igual o Worker: várias lojas (ex.:
-    // Natura) têm um og:image genérico da marca (o logo, não o produto); mostrar essa prioridade já na prévia evita
+    // o fetch de servidor que o Manager faria depois; sem ela embutida, o Manager ainda tenta pela mesma URL (Amazon,
+    // JSON-LD ou og:image). Mesma prioridade do Worker (offer-pipeline.ts::processOne): #landingImage da Amazon (que
+    // não tem og:image nem JSON-LD confiável) > JSON-LD schema.org/Product (várias lojas, ex.: Natura, têm um
+    // og:image genérico da marca — o logo, não o produto) > og:image. Mostrar essa prioridade já na prévia evita
     // enviar uma foto diferente da que o Manager de fato vai usar pra publicar.
     let productImage = null;
     const ogImage = captured.opengraph['og:image'];
-    const imageUrl = captured.jsonLdImage || (ogImage && /^https?:\/\//i.test(ogImage) ? ogImage : '');
+    const imageUrl = captured.amazonImage || captured.jsonLdImage || (ogImage && /^https?:\/\//i.test(ogImage) ? ogImage : '');
     if (imageUrl) {
       setStatus('Buscando a imagem do produto…');
       try {
