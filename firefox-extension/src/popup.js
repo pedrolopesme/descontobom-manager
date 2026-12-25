@@ -1,0 +1,242 @@
+import { getConfig } from './shared.js';
+
+const statusEl = document.getElementById('status');
+const sendButton = document.getElementById('send');
+const titleEl = document.getElementById('page-title');
+const urlEl = document.getElementById('page-url');
+const versionEl = document.getElementById('version');
+const historySection = document.getElementById('history');
+const historyList = document.getElementById('history-list');
+const previewSection = document.getElementById('preview');
+const previewImage = document.getElementById('preview-image');
+const previewImageEmpty = document.getElementById('preview-image-empty');
+const previewTitleInput = document.getElementById('preview-title');
+const previewConfirm = document.getElementById('preview-confirm');
+const previewCancel = document.getElementById('preview-cancel');
+
+const STATUS_LABELS = { pending: 'Aguardando', leased: 'Processando', done: 'Publicado', failed: 'Falhou' };
+
+versionEl.textContent = 'v' + (chrome.runtime.getManifest().version || '');
+
+/** Roda na página (mundo isolado): HTML visível, título e os itens de OpenGraph/Twitter Card relevantes. */
+function captureFn() {
+  const MAX_HTML = 2_000_000;
+  let html = document.documentElement ? document.documentElement.outerHTML : '';
+  if (html.length > MAX_HTML) html = html.slice(0, MAX_HTML);
+  const opengraph = {};
+  const metas = document.querySelectorAll('meta[property^="og:"], meta[property^="product:"], meta[name^="twitter:"]');
+  for (const meta of metas) {
+    if (Object.keys(opengraph).length >= 20) break;
+    const key = meta.getAttribute('property') || meta.getAttribute('name');
+    let value = meta.getAttribute('content');
+    // Algumas lojas (ex.: Lojas Renner) escrevem a imagem como URL relativa ao protocolo ("//cdn.../foto.jpg", sem
+    // "https:"); o atributo content não resolve isso sozinho (diferente de <img src>/<a href>), então sem isso a
+    // oferta ficava sem foto (nem a prévia nem o Manager reconhecem como URL http(s) válida).
+    if (value && value.startsWith('//')) value = location.protocol + value;
+    if (key && value && !(key in opengraph)) opengraph[key] = value.slice(0, 2000);
+  }
+  // Algumas lojas (ex.: Natura) têm um og:image genérico de toda a marca (o logo, não o produto), mas o JSON-LD
+  // schema.org/Product da própria página (pensado pra rich snippets de busca) costuma ter a foto certa — mesma
+  // prioridade do Worker (offer-pipeline.ts::extractJsonLdProductImage, igual ProductExtractor.kt::picture).
+  let jsonLdImage = '';
+  const productImageOf = (node) => {
+    if (!node || typeof node !== 'object') return '';
+    const type = node['@type'];
+    if (type === 'Product' || (Array.isArray(type) && type.includes('Product'))) {
+      const image = node.image;
+      const url = typeof image === 'string' ? image : Array.isArray(image) ? image.find((v) => typeof v === 'string') : '';
+      if (url && /^https?:\/\//i.test(url)) return url;
+    }
+    if (Array.isArray(node['@graph'])) for (const entry of node['@graph']) { const found = productImageOf(entry); if (found) return found; }
+    return '';
+  };
+  for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+    if (jsonLdImage) break;
+    try {
+      const parsed = JSON.parse(script.textContent || '');
+      for (const node of Array.isArray(parsed) ? parsed : [parsed]) { const found = productImageOf(node); if (found) { jsonLdImage = found; break; } }
+    } catch { /* JSON-LD inválido; ignora e segue pro og:image */ }
+  }
+  return { html, opengraph, jsonLdImage, title: document.title || '' };
+}
+
+function setStatus(text, kind) {
+  statusEl.textContent = text;
+  statusEl.className = kind || '';
+}
+
+function hostOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
+}
+
+/** Monta cada linha do histórico via DOM (não innerHTML): título/url vêm do que o usuário navegou, sem confiar neles como HTML. */
+function renderHistory(items) {
+  historyList.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement('p');
+    empty.className = 'history-empty';
+    empty.textContent = 'Nenhum envio ainda.';
+    historyList.append(empty);
+    return;
+  }
+  for (const item of items.slice(0, 6)) {
+    const row = document.createElement('div');
+    row.className = 'history-item';
+
+    const status = document.createElement('span');
+    status.className = 'history-status ' + item.status;
+    status.textContent = STATUS_LABELS[item.status] || item.status;
+
+    const info = document.createElement('div');
+    info.className = 'history-info';
+    const title = document.createElement('strong');
+    title.textContent = item.title || hostOf(item.url);
+    title.title = item.title || item.url;
+    info.append(title);
+    if (item.status === 'done' && item.site_url) {
+      const link = document.createElement('a');
+      link.href = item.site_url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = 'Ver oferta publicada →';
+      info.append(link);
+    } else {
+      const sub = document.createElement('span');
+      sub.textContent = hostOf(item.url);
+      sub.title = item.url;
+      info.append(sub);
+    }
+
+    row.append(status, info);
+    historyList.append(row);
+  }
+}
+
+async function loadHistory() {
+  const { apiBase, apiKey } = await getConfig();
+  if (!apiKey) { historySection.hidden = true; return; }
+  historySection.hidden = false;
+  try {
+    const response = await fetch(new URL('/api/extension/submissions', apiBase), { headers: { 'x-api-key': apiKey } });
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    renderHistory(Array.isArray(data.items) ? data.items : []);
+  } catch {
+    historyList.replaceChildren();
+    const failed = document.createElement('p');
+    failed.className = 'history-empty';
+    failed.textContent = 'Não foi possível carregar os envios recentes.';
+    historyList.append(failed);
+  }
+}
+
+async function activeTab() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tab;
+}
+
+(async () => {
+  const tab = await activeTab();
+  if (tab?.url) { titleEl.textContent = tab.title || tab.url; urlEl.textContent = tab.url; }
+  if (!tab?.url || !/^https?:/.test(tab.url)) {
+    sendButton.disabled = true;
+    setStatus('Abra uma página de produto em um site para enviar.', 'error');
+  }
+  loadHistory();
+})();
+
+document.getElementById('options-link').addEventListener('click', (event) => {
+  event.preventDefault();
+  chrome.runtime.openOptionsPage();
+});
+
+document.getElementById('history-refresh').addEventListener('click', () => loadHistory());
+
+// Captura pendente de confirmação, guardada entre "Ler oferta" e "Confirmar e enviar".
+let pendingCapture = null;
+let lastApiBase = '';
+
+function resetPreview() {
+  pendingCapture = null;
+  previewSection.hidden = true;
+  sendButton.hidden = false;
+  sendButton.disabled = false;
+}
+
+sendButton.addEventListener('click', async () => {
+  sendButton.disabled = true;
+  try {
+    const { apiBase, apiKey } = await getConfig();
+    if (!apiKey) { setStatus('Configure a chave da extensão em Opções antes de enviar.', 'error'); sendButton.disabled = false; return; }
+    lastApiBase = apiBase;
+    setStatus('Capturando a página…');
+    const tab = await activeTab();
+    if (!tab?.id || !tab.url || !/^https?:/.test(tab.url)) throw new Error('Abra uma página de produto antes de enviar.');
+    const [injection] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: captureFn });
+    const captured = injection?.result || { html: '', opengraph: {}, title: tab.title || '' };
+    let screenshot = null;
+    setStatus('Tirando o print da página (rolando se for preciso)…');
+    try {
+      const capture = await chrome.runtime.sendMessage({ type: 'capture-full-page', tabId: tab.id, windowId: tab.windowId });
+      if (capture?.dataUrl) screenshot = capture.dataUrl;
+    } catch { /* o print é só um complemento; segue sem ele */ }
+    // A imagem é buscada aqui (navegador de verdade do usuário) porque alguns CDNs (ex.: Magalu, com antibot) barram
+    // o fetch de servidor que o Manager faria depois; sem ela embutida, o Manager ainda tenta pela mesma URL (JSON-LD
+    // ou og:image). Prioriza o JSON-LD schema.org/Product sobre o og:image, igual o Worker: várias lojas (ex.:
+    // Natura) têm um og:image genérico da marca (o logo, não o produto); mostrar essa prioridade já na prévia evita
+    // enviar uma foto diferente da que o Manager de fato vai usar pra publicar.
+    let productImage = null;
+    const ogImage = captured.opengraph['og:image'];
+    const imageUrl = captured.jsonLdImage || (ogImage && /^https?:\/\//i.test(ogImage) ? ogImage : '');
+    if (imageUrl) {
+      setStatus('Buscando a imagem do produto…');
+      try {
+        const result = await chrome.runtime.sendMessage({ type: 'fetch-product-image', url: imageUrl });
+        if (result?.dataUrl) productImage = result.dataUrl;
+      } catch { /* segue sem a imagem embutida */ }
+    }
+    pendingCapture = { url: tab.url, captured, screenshot, productImage };
+    previewTitleInput.value = captured.title || tab.title || '';
+    const previewSrc = productImage || imageUrl;
+    if (previewSrc) { previewImage.src = previewSrc; previewImage.hidden = false; previewImageEmpty.hidden = true; }
+    else { previewImage.hidden = true; previewImageEmpty.hidden = false; }
+    previewSection.hidden = false;
+    sendButton.hidden = true;
+    setStatus('Confira os dados antes de enviar.');
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : 'Não foi possível capturar a página.', 'error');
+    sendButton.disabled = false;
+  }
+});
+
+previewCancel.addEventListener('click', () => { resetPreview(); setStatus(''); });
+
+previewConfirm.addEventListener('click', async () => {
+  if (!pendingCapture) return;
+  const originalLabel = previewConfirm.textContent;
+  previewConfirm.disabled = true;
+  previewConfirm.textContent = 'Enviando…';
+  previewCancel.disabled = true;
+  try {
+    const { apiKey } = await getConfig();
+    if (!apiKey) { setStatus('Configure a chave da extensão em Opções antes de enviar.', 'error'); return; }
+    setStatus('Enviando para o Manager…');
+    const { url, captured, screenshot, productImage } = pendingCapture;
+    const response = await fetch(new URL('/api/extension/capture', lastApiBase), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
+      body: JSON.stringify({ url, title: previewTitleInput.value.trim() || captured.title, html: captured.html, screenshot, productImage, opengraph: captured.opengraph }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `Falha ao enviar (HTTP ${response.status}).`);
+    setStatus(data.status === 'duplicate' ? 'Este produto já estava na fila de processamento.' : 'Oferta enviada! Acompanhe em Fontes → Extensão do Chrome no Manager.', 'ok');
+    resetPreview();
+    loadHistory();
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : 'Não foi possível enviar a oferta.', 'error');
+  } finally {
+    previewConfirm.disabled = false;
+    previewConfirm.textContent = originalLabel;
+    previewCancel.disabled = false;
+  }
+});

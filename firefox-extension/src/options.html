@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Opções · DescontoBom</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #211a34; background: #f6f5f9; }
+    header { background: #21172f; color: #fff; padding: 20px 28px; display: flex; align-items: center; gap: 12px; }
+    header .mark { width: 34px; height: 34px; border-radius: 11px; background: #7131d8; display: grid; place-items: center; font-weight: 800; font-size: 18px; }
+    main { max-width: 520px; margin: 0 auto; padding: 28px 24px 60px; }
+    h1 { font-size: 22px; margin: 0 0 6px; }
+    p.sub { color: #756d80; margin: 0 0 24px; }
+    .card { background: #fff; border: 1px solid #e9e5ef; border-radius: 14px; padding: 22px; }
+    label { display: block; font-size: 13px; font-weight: 650; margin-bottom: 18px; }
+    input { display: block; width: 100%; margin-top: 7px; padding: 11px; border: 1px solid #dcd6e3; border-radius: 8px; font: inherit; }
+    button { padding: 11px 20px; border: none; border-radius: 9px; background: #7131d8; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+    #status { margin-top: 14px; font-size: 13px; }
+    #status.ok { color: #187044; }
+    #status.error { color: #a32134; }
+    .steps { margin-top: 22px; color: #756d80; font-size: 13px; }
+    .steps li { margin-bottom: 6px; }
+  </style>
+</head>
+<body>
+  <header><span class="mark">D</span><strong>DescontoBom &mdash; Extensão do Firefox</strong></header>
+  <main>
+    <h1>Configurar extensão</h1>
+    <p class="sub">A chave conecta esta instalação a uma fonte de ofertas no Manager.</p>
+    <form class="card" id="form">
+      <label>Chave da extensão
+        <input id="apiKey" name="apiKey" placeholder="00000000-0000-4000-8000-000000000000" autocomplete="off" required>
+      </label>
+      <label>Endereço do Manager
+        <input id="apiBase" name="apiBase" placeholder="https://manager.descontobom.com">
+      </label>
+      <button type="submit">Salvar</button>
+      <div id="status" role="status"></div>
+    </form>
+    <ol class="steps">
+      <li>No Manager, abra <strong>Fontes → Extensão do Chrome</strong> e cadastre uma nova extensão.</li>
+      <li>Copie a chave gerada (ou abra "Ver chave" depois) e cole acima.</li>
+      <li>Deixe o endereço do Manager padrão, a menos que esteja testando um ambiente próprio.</li>
+    </ol>
+  </main>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "DescontoBom \u2013 Enviar oferta",
+  "short_name": "DescontoBom",
+  "description": "Envia o produto da aba atual (HTML vis\u00edvel, print e OpenGraph) para o Manager do DescontoBom, para classifica\u00e7\u00e3o por IA e publica\u00e7\u00e3o autom\u00e1tica.",
+  "version": "1.0.0",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "src/popup.html",
+    "default_title": "Enviar oferta para o DescontoBom",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "options_page": "src/options.html",
+  "background": {
+    "scripts": ["src/background.js"],
+    "service_worker": "src/background.js"
+  },
+  "permissions": ["activeTab", "scripting", "storage", "tabs"],
+  "host_permissions": ["<all_urls>"],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "descontobom-extensao@descontobom.com",
+      "strict_min_version": "109.0"
+    },
+    "gecko_android": {
+      "strict_min_version": "109.0"
+    }
+  }
+}
