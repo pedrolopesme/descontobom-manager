@@ -1,5 +1,7 @@
-// Fonte "Extensão do Chrome": o usuário navega em um e-commerce e envia o produto da aba atual para o Manager.
-// A extensão captura o HTML visível, um print da aba e os itens relevantes do OpenGraph e envia para /api/extension/capture
+// Fonte "Extensão Navegador": o usuário navega em um e-commerce e envia o produto da aba atual para o Manager, pela
+// extensão de Chrome (chrome-extension/) ou de Firefox (firefox-extension/) — mesmo backend pras duas, uma só chave
+// de instalação por navegador/pessoa. A extensão captura o HTML visível, um print da aba e os itens relevantes do
+// OpenGraph e envia para /api/extension/capture
 // autenticada por uma chave UUID por instalação (tabela extensions, igual ao padrão das Spiders). O link entra em uma fila
 // própria (discount_queue), processada pelo próprio Worker (offer-pipeline.ts, cron por minuto): classificação por IA,
 // descrição/SEO e publicação — sem depender de uma Spider conectada. Exceção: Mercado Livre, cujo link de afiliado só
@@ -223,7 +225,7 @@ export async function extensionSourcePage(request: Request, env: Env, headers: R
     if (request.method === 'GET') {
       if (row.encrypted_key && env.SETTINGS_ENCRYPTION_KEY) {
         let key: string; try { key = await decrypt(row.encrypted_key, env.SETTINGS_ENCRYPTION_KEY); } catch { return new Response('Não foi possível acessar a chave', { status: 503, headers }); }
-        return new Response(wrap('Chave da extensão', `<a href="${back}">← Voltar para Extensão do Chrome</a><h1>Chave da extensão</h1><p>${esc(row.name)}</p><div class="card ext-card"><p class="key">${esc(key)}</p><p>Cole esta chave em Opções da extensão do Chrome para conectá-la a este Manager.</p></div>`), { headers });
+        return new Response(wrap('Chave da extensão', `<a href="${back}">← Voltar para Extensão Navegador</a><h1>Chave da extensão</h1><p>${esc(row.name)}</p><div class="card ext-card"><p class="key">${esc(key)}</p><p>Cole esta chave em Opções da extensão para conectá-la a este Manager.</p></div>`), { headers });
       }
       return new Response(wrap('Chave indisponível', `<a href="${back}">← Voltar</a><h1>Chave indisponível</h1><p>Esta extensão foi cadastrada sem criptografia de configurações disponível; recadastre-a.</p>`), { status: 404, headers });
     }
@@ -272,7 +274,7 @@ export async function extensionSourcePage(request: Request, env: Env, headers: R
       env.DB.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').bind(id, name, await digest(key.toLowerCase()), new Date().toISOString()),
       env.DB.prepare('INSERT INTO extension_keys(extension_id,encrypted_key) VALUES(?,?)').bind(id, cipher),
     ]);
-    return new Response(wrap('Extensão cadastrada', `<a href="${back}">← Voltar para Extensão do Chrome</a><h1>Extensão cadastrada</h1><p>A chave de <strong>${esc(name)}</strong> foi gerada.</p><div class="card ext-card"><strong>Chave da extensão</strong><p class="key">${esc(key)}</p><p>Cole esta chave em Opções da extensão do Chrome instalada no navegador. Você também pode consultá-la depois nesta área.</p><a class="button" href="${back}">Concluir</a></div>`), { headers });
+    return new Response(wrap('Extensão cadastrada', `<a href="${back}">← Voltar para Extensão Navegador</a><h1>Extensão cadastrada</h1><p>A chave de <strong>${esc(name)}</strong> foi gerada.</p><div class="card ext-card"><strong>Chave da extensão</strong><p class="key">${esc(key)}</p><p>Cole esta chave em Opções da extensão instalada no navegador. Você também pode consultá-la depois nesta área.</p><a class="button" href="${back}">Concluir</a></div>`), { headers });
   }
 
   if (request.method !== 'GET') return new Response('Método não permitido', { status: 405, headers });
@@ -285,9 +287,9 @@ export async function extensionSourcePage(request: Request, env: Env, headers: R
     return `<div class="ext-row"><div><strong>${esc(e.name)}</strong><span class="status">${e.enabled ? 'Ativa' : 'Desativada'} · Cadastrada em ${esc(e.created_at.replace('T', ' ').slice(0, 16))} UTC · Último envio: ${last}</span></div><div class="ext-actions"><a class="button" href="${back}/chave?id=${encodeURIComponent(e.id)}">Ver chave</a><form method="post" action="${back}/toggle"><input type="hidden" name="id" value="${esc(e.id)}"><input type="hidden" name="enabled" value="${e.enabled ? '0' : '1'}"><button>${e.enabled ? 'Desativar' : 'Ativar'}</button></form>${!e.enabled ? `<form method="post" action="${back}/delete" onsubmit="return confirm('Excluir esta extensão? A chave deixará de funcionar.')"><input type="hidden" name="id" value="${esc(e.id)}"><button class="danger">Excluir</button></form>` : ''}</div></div>`;
   }).join('');
   const queueRows = queue.results.map(r => ({ ...r, name: r.name || 'Extensão removida' }));
-  const body = `<a href="/fontes">← Fontes</a><h1>Fonte: Extensão do Chrome</h1><p>Produtos enviados pela extensão do Chrome instalada manualmente nos navegadores do time entram numa fila própria, processada automaticamente pelo Manager a cada minuto (sem precisar de Spider), com classificação por IA, descrição/SEO e publicação. Mercado Livre é exceção: o link de afiliado só uma Spider conectada consegue gerar (sessão logada + automação do navegador) — produtos dessa loja vão para a fila da Spider em vez de serem processados aqui.</p>` +
+  const body = `<a href="/fontes">← Fontes</a><h1>Fonte: Extensão Navegador</h1><p>Produtos enviados pela extensão instalada manualmente nos navegadores do time entram numa fila própria, processada automaticamente pelo Manager a cada minuto (sem precisar de Spider), com classificação por IA, descrição/SEO e publicação. Mercado Livre é exceção: o link de afiliado só uma Spider conectada consegue gerar (sessão logada + automação do navegador) — produtos dessa loja vão para a fila da Spider em vez de serem processados aqui.</p>` +
     `<section class="card ext-card"><h2>Nova extensão</h2><p>Uma chave UUID exclusiva será gerada para configurar a extensão no navegador.</p><form class="ext-form" method="post" action="${back}"><label>Nome<input name="name" required maxlength="100" placeholder="Ex.: Notebook do João"></label><button>Cadastrar extensão</button></form></section>` +
     `<section class="card ext-card"><h2>Extensões cadastradas</h2>${rows || '<div class="queue-empty">Nenhuma extensão cadastrada ainda.</div>'}</section>` +
     queueCard(queueRows);
-  return new Response(wrap('Fonte Extensão do Chrome', body), { headers });
+  return new Response(wrap('Fonte Extensão Navegador', body), { headers });
 }

@@ -1,4 +1,4 @@
-// Fila de produtos da Extensão do Chrome processada aqui mesmo no Worker (sem depender de uma Spider conectada):
+// Fila de produtos da fonte "Extensão Navegador" processada aqui mesmo no Worker (sem depender de uma Spider conectada):
 // visão computacional (OpenRouter) lê o print já capturado, classifica e escreve a descrição/SEO (reaproveitando os
 // mesmos prompts de classify.ts/Editor.kt) e publica via POST {siteUrl}/api/promotions — a mesma API que a Spider usa.
 // Mantém os prompts e o contrato em sincronia com VisionCrawler.kt, Editor.kt e Publisher.kt da Spider.
