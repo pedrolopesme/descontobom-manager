@@ -2,8 +2,9 @@
 // A extensão captura o HTML visível, um print da aba e os itens relevantes do OpenGraph e envia para /api/extension/capture
 // autenticada por uma chave UUID por instalação (tabela extensions, igual ao padrão das Spiders). O link entra em uma fila
 // própria (discount_queue), processada pelo próprio Worker (offer-pipeline.ts, cron por minuto): classificação por IA,
-// descrição/SEO e publicação — sem depender de uma Spider conectada. Exceção: Mercado Livre, cujo link de afiliado só uma
-// Spider consegue gerar (sessão logada + automação do navegador); esses vão para a fila do Telegram/Spider em vez disso.
+// descrição/SEO e publicação — sem depender de uma Spider conectada. Exceções: Mercado Livre (o link de afiliado só uma
+// Spider consegue gerar, sessão logada + automação do navegador) e Magazine Luiza (o CDN de imagens barra fetch de
+// servidor, Akamai Bot Manager; só o WebView da Spider passa) — esses dois vão para a fila do Telegram/Spider em vez disso.
 import { encrypt, decrypt } from './crypto';
 import { detectImageType } from './upload';
 import { adminify } from './admin';
