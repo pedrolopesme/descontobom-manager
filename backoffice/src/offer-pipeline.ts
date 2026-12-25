@@ -292,8 +292,14 @@ export function fallbackDescriptionHtml(description: string, name: string, aiHtm
 
 // ---- imagem: espelha a foto do OpenGraph no Firebase (mesmo arquivo nos dois slots; sem recorte/variantes) ----------
 
+/** Algumas CDNs de imagem (ex.: Netshoes, Akamai) bloqueiam quem finge ser um navegador sem ser (sem User-Agent, ou
+ * um User-Agent de navegador sem o fingerprint de TLS/HTTP2 que bate) — confirmado ao vivo (403 sem UA e com UA de
+ * navegador, 200 com um User-Agent próprio e honesto). Não é o mesmo bloqueio da Magalu (Bot Manager com desafio de
+ * JS de verdade): ali nem isso passa, só o navegador real da Spider — ver isMagazineLuiza em extension-source.ts. */
+const IMAGE_FETCH_USER_AGENT = 'DescontoBomBot/1.0 (+https://descontobom.com)';
+
 async function mirrorImageOnce(imageUrl: string, config: { account: string; bucket: string }): Promise<string | null> {
-  let response: Response; try { response = await fetch(imageUrl); } catch { return null; }
+  let response: Response; try { response = await fetch(imageUrl, { headers: { 'User-Agent': IMAGE_FETCH_USER_AGENT } }); } catch { return null; }
   if (!response.ok) return null;
   const bytes = new Uint8Array(await response.arrayBuffer());
   const detected = detectImageType(bytes); if (!detected) return null;
