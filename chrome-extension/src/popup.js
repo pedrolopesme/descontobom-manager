@@ -35,7 +35,29 @@ function captureFn() {
     if (value && value.startsWith('//')) value = location.protocol + value;
     if (key && value && !(key in opengraph)) opengraph[key] = value.slice(0, 2000);
   }
-  return { html, opengraph, title: document.title || '' };
+  // Algumas lojas (ex.: Natura) têm um og:image genérico de toda a marca (o logo, não o produto), mas o JSON-LD
+  // schema.org/Product da própria página (pensado pra rich snippets de busca) costuma ter a foto certa — mesma
+  // prioridade do Worker (offer-pipeline.ts::extractJsonLdProductImage, igual ProductExtractor.kt::picture).
+  let jsonLdImage = '';
+  const productImageOf = (node) => {
+    if (!node || typeof node !== 'object') return '';
+    const type = node['@type'];
+    if (type === 'Product' || (Array.isArray(type) && type.includes('Product'))) {
+      const image = node.image;
+      const url = typeof image === 'string' ? image : Array.isArray(image) ? image.find((v) => typeof v === 'string') : '';
+      if (url && /^https?:\/\//i.test(url)) return url;
+    }
+    if (Array.isArray(node['@graph'])) for (const entry of node['@graph']) { const found = productImageOf(entry); if (found) return found; }
+    return '';
+  };
+  for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+    if (jsonLdImage) break;
+    try {
+      const parsed = JSON.parse(script.textContent || '');
+      for (const node of Array.isArray(parsed) ? parsed : [parsed]) { const found = productImageOf(node); if (found) { jsonLdImage = found; break; } }
+    } catch { /* JSON-LD inválido; ignora e segue pro og:image */ }
+  }
+  return { html, opengraph, jsonLdImage, title: document.title || '' };
 }
 
 function setStatus(text, kind) {
@@ -159,19 +181,23 @@ sendButton.addEventListener('click', async () => {
       if (capture?.dataUrl) screenshot = capture.dataUrl;
     } catch { /* o print é só um complemento; segue sem ele */ }
     // A imagem é buscada aqui (navegador de verdade do usuário) porque alguns CDNs (ex.: Magalu, com antibot) barram
-    // o fetch de servidor que o Manager faria depois; sem ela embutida, o Manager ainda tenta pela URL do og:image.
+    // o fetch de servidor que o Manager faria depois; sem ela embutida, o Manager ainda tenta pela mesma URL (JSON-LD
+    // ou og:image). Prioriza o JSON-LD schema.org/Product sobre o og:image, igual o Worker: várias lojas (ex.:
+    // Natura) têm um og:image genérico da marca (o logo, não o produto); mostrar essa prioridade já na prévia evita
+    // enviar uma foto diferente da que o Manager de fato vai usar pra publicar.
     let productImage = null;
     const ogImage = captured.opengraph['og:image'];
-    if (ogImage && /^https?:\/\//i.test(ogImage)) {
+    const imageUrl = captured.jsonLdImage || (ogImage && /^https?:\/\//i.test(ogImage) ? ogImage : '');
+    if (imageUrl) {
       setStatus('Buscando a imagem do produto…');
       try {
-        const result = await chrome.runtime.sendMessage({ type: 'fetch-product-image', url: ogImage });
+        const result = await chrome.runtime.sendMessage({ type: 'fetch-product-image', url: imageUrl });
         if (result?.dataUrl) productImage = result.dataUrl;
       } catch { /* segue sem a imagem embutida */ }
     }
     pendingCapture = { url: tab.url, captured, screenshot, productImage };
     previewTitleInput.value = captured.title || tab.title || '';
-    const previewSrc = productImage || (ogImage && /^https?:\/\//i.test(ogImage) ? ogImage : '');
+    const previewSrc = productImage || imageUrl;
     if (previewSrc) { previewImage.src = previewSrc; previewImage.hidden = false; previewImageEmpty.hidden = true; }
     else { previewImage.hidden = true; previewImageEmpty.hidden = false; }
     previewSection.hidden = false;
