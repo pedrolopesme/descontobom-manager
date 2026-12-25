@@ -239,7 +239,7 @@ test('jsonLdProductImage: acha a imagem no JSON-LD schema.org/Product (igual Pro
   );
 });
 
-test('fetchStructuredDetails: repete uma vez em caso de falha de rede/HTTP antes de desistir (regressão: falha transitória do OpenRouter deixava a oferta sem detalhes)', async (t) => {
+test('fetchStructuredDetails: repete uma vez em caso de falha de rede/HTTP, e tolera o modelo escapar do wrapper "response" (regressões: 2000037399 Netshoes e 2000037454 Magalu/projetor)', async (t) => {
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
   const product = { name: 'Produto X', description: 'Tela de 6 polegadas e bateria de longa duração.', coupon: '' };
@@ -266,6 +266,19 @@ test('fetchStructuredDetails: repete uma vez em caso de falha de rede/HTTP antes
   const recoveredFromBadShape = await fetchStructuredDetails('key', 'model', product, 'instruções');
   assert.equal(attempts, 2);
   assert.deepEqual(recoveredFromBadShape.technicalSpecs, [{ label: 'Tela', value: '6 polegadas' }]);
+
+  // Wrapper "response" só parcial: alguns campos escapam pra fora dele, não todos (regressão: publicação 2000037454,
+  // Magalu/projetor — reproduzia de forma consistente pra esse produto, as duas tentativas erravam do mesmo jeito,
+  // então não dava pra confiar só no retry; acha certo já na 1ª tentativa, sem gastar a 2ª à toa).
+  attempts = 0;
+  globalThis.fetch = async () => {
+    attempts++;
+    return Response.json({ choices: [{ message: { content: '{"response":{"technical_specs":[{"label":"Tela","value":"6 polegadas"}]},"selling_points":[{"title":"Durável","description":"Bateria de longa duração"}],"usage_steps":[]}' } }] });
+  };
+  const recoveredFromPartialEscape = await fetchStructuredDetails('key', 'model', product, 'instruções');
+  assert.equal(attempts, 1);
+  assert.deepEqual(recoveredFromPartialEscape.technicalSpecs, [{ label: 'Tela', value: '6 polegadas' }]);
+  assert.deepEqual(recoveredFromPartialEscape.sellingPoints, [{ title: 'Durável', description: 'Bateria de longa duração' }]);
 });
 
 // ---- visionExtract (mocka só a chamada ao OpenRouter) ----------------------------------------------------------

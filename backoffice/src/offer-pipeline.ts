@@ -243,11 +243,15 @@ export function parseStructuredDetails(raw: unknown, product: { name: string; de
 
 /** Chama a IA (modelo do Editor) e devolve os detalhes já filtrados, ou null se a extração falhar (mantém sem detalhes).
  * Repete a tentativa inteira (chamada + parse do JSON + filtro), não só a falha de rede: um 403/5xx transitório do
- * OpenRouter já era coberto antes, mas uma resposta HTTP 200 com um texto que não é JSON válido ou que não respeita o
- * formato combinado (sem o wrapper "response", despejando os campos soltos) passava direto sem nova tentativa — visto
- * na publicação 2000037399 (Netshoes): o mesmo produto, reprocessado manualmente logo depois com o mesmo prompt e
- * modelo, extraiu a ficha técnica normalmente, então não era um problema do prompt/produto, e sim de uma resposta
- * ruim pontual do modelo (igual o espírito do retry de mirrorImage/image mirror). */
+ * OpenRouter já era coberto antes, mas uma resposta HTTP 200 com um texto que não é JSON válido passava direto sem
+ * nova tentativa — visto na publicação 2000037399 (Netshoes): o mesmo produto, reprocessado manualmente logo depois
+ * com o mesmo prompt e modelo, extraiu a ficha técnica normalmente, então não era um problema do prompt/produto, e
+ * sim de uma resposta ruim pontual do modelo (igual o espírito do retry de mirrorImage/image mirror).
+ * Além disso tolera o modelo escapar do wrapper "response" só pra alguns campos (visto ao vivo, publicação 2000037454,
+ * Magalu/projetor: {"response":{"technical_specs":[...]},"selling_points":[...],"usage_steps":[...]} em vez de tudo
+ * dentro de "response") — reproduz de forma consistente pra esse produto (descrição longa, muitos itens de ficha
+ * técnica), não é sorte de retry: as duas tentativas erravam do mesmo jeito. Usa o que estiver dentro de "response"
+ * pra cada campo, com a raiz do JSON como reserva pro que vazou, sem afrouxar o filtro anti-alucinação. */
 export async function fetchStructuredDetails(apiKey: string, model: string, product: { name: string; description: string; coupon: string }, instructions: string): Promise<StructuredDetails | null> {
   const prompt = instructions + STRUCTURED_SUFFIX + `\nTítulo: ${product.name}\nDescrição: ${product.description}\nCondições extraídas: ${product.coupon}`;
   const attempt = async (): Promise<StructuredDetails | null> => {
@@ -257,8 +261,13 @@ export async function fetchStructuredDetails(apiKey: string, model: string, prod
     if (typeof text !== 'string') return null;
     const a = text.indexOf('{'), b = text.lastIndexOf('}'); if (a < 0 || b <= a) return null;
     let parsed: unknown; try { parsed = JSON.parse(text.slice(a, b + 1)); } catch { return null; }
-    const response = parsed && typeof parsed === 'object' && 'response' in parsed ? parsed.response : undefined;
-    return parseStructuredDetails(response, product);
+    const wrapped = deepProp(parsed, 'response');
+    const merged = {
+      technical_specs: propOf(wrapped, 'technical_specs') ?? propOf(parsed, 'technical_specs'),
+      selling_points: propOf(wrapped, 'selling_points') ?? propOf(parsed, 'selling_points'),
+      usage_steps: propOf(wrapped, 'usage_steps') ?? propOf(parsed, 'usage_steps'),
+    };
+    return parseStructuredDetails(merged, product);
   };
   return (await attempt()) ?? (await attempt());
 }
