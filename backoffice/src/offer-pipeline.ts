@@ -362,6 +362,43 @@ export async function extractAmazonImage(html: string): Promise<string | null> {
   return found;
 }
 
+/** Primeira URL http(s) de um valor de JSON-LD "image": pode vir como string única ou como array (schema.org aceita
+ * os dois); usa o primeiro item válido do array. */
+function jsonLdImageUrl(value: unknown): string | null {
+  if (typeof value === 'string') return /^https?:\/\//i.test(value) ? value : null;
+  if (Array.isArray(value)) { const url = value.find((v): v is string => typeof v === 'string' && /^https?:\/\//i.test(v)); return url ?? null; }
+  return null;
+}
+
+/** Acha a imagem num nó de JSON-LD schema.org Product (@type pode ser a string sozinha ou um array de tipos), ou
+ * desce por um "@graph" (vários sites, ex.: plugins de SEO no WordPress, agrupam todo o JSON-LD da página assim). */
+export function jsonLdProductImage(node: unknown): string | null {
+  const type = propOf(node, '@type');
+  if (type === 'Product' || (Array.isArray(type) && type.includes('Product'))) {
+    const found = jsonLdImageUrl(propOf(node, 'image'));
+    if (found) return found;
+  }
+  const graph = propOf(node, '@graph');
+  if (Array.isArray(graph)) for (const entry of graph) { const found = jsonLdProductImage(entry); if (found) return found; }
+  return null;
+}
+
+/** Igual ProductExtractor.kt::picture (ld?.get("image")), verificado antes do og:image: várias lojas (ex.: Natura)
+ * têm um og:image genérico de toda a marca (o logo, não o produto), mas o JSON-LD schema.org/Product da própria
+ * página de produto (pensado pra rich snippets de busca) tem a foto certa. */
+export async function extractJsonLdProductImage(html: string): Promise<string | null> {
+  const scripts: string[] = [];
+  await new HTMLRewriter().on('script[type="application/ld+json"]', {
+    element() { scripts.push(''); },
+    text(chunk) { scripts[scripts.length - 1] += chunk.text; },
+  }).transform(new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })).text();
+  for (const raw of scripts) {
+    let parsed: unknown; try { parsed = JSON.parse(raw); } catch { continue; }
+    for (const node of Array.isArray(parsed) ? parsed : [parsed]) { const found = jsonLdProductImage(node); if (found) return found; }
+  }
+  return null;
+}
+
 // ---- link de afiliado Shopee (ShopeeApi.kt): a página não tem offerLink no HTML, só a API GraphQL de afiliados --------
 // A Shopee exige que o link publicado seja o offerLink da nossa própria conta (Publisher.kt bloqueia a publicação sem
 // ele, mesmo se o produto já tiver nome/preço/imagem extraídos por outra via); mantém o mesmo bloqueio aqui.
@@ -663,18 +700,32 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
   // assim — sem isso a oferta publicava sem foto, mesmo com og:image presente.
   const ogImageRaw = opengraph['og:image'];
   const ogImage = ogImageRaw && ogImageRaw.startsWith('//') ? 'https:' + ogImageRaw : ogImageRaw;
-  const needsImage = item.image_key || (ogImage && /^https?:\/\//i.test(ogImage)) || (item.html_key && host.endsWith('amazon.com.br'));
+  const needsImage = item.image_key || (ogImage && /^https?:\/\//i.test(ogImage)) || item.html_key;
   if (needsImage) {
     const firebase = await firebaseConfig(env);
     if (firebase) {
-      // Prioridade: imagem já buscada pela própria extensão no navegador do usuário (funciona mesmo em CDNs com
-      // antibot, ex.: Magalu) > URL do og:image > extração do HTML da Amazon (que não tem og:image na página).
+      // Prioridade, igual ProductExtractor.kt::picture: imagem já buscada pela própria extensão no navegador do
+      // usuário (funciona mesmo em CDNs com antibot, ex.: Magalu) > extração específica da Amazon (que não tem
+      // og:image nem JSON-LD confiável) > JSON-LD schema.org/Product do HTML (várias lojas, ex.: Natura, têm um
+      // og:image genérico da marca — o logo, não o produto — mas o JSON-LD da própria página tem a foto certa) >
+      // URL do og:image (último recurso, só quando nada acima achou nada).
+      let htmlText: string | null = null;
+      const html = async () => {
+        if (htmlText !== null) return htmlText || null;
+        const htmlObj = item.html_key ? await env.CATEGORY_MEDIA?.get(item.html_key) : null;
+        htmlText = htmlObj ? await htmlObj.text() : '';
+        return htmlText || null;
+      };
       if (item.image_key) pictureUrl = await uploadStoredImage(env, item.image_key, firebase);
-      if (!pictureUrl && ogImage && /^https?:\/\//i.test(ogImage)) pictureUrl = await mirrorImage(ogImage, firebase);
-      if (!pictureUrl && item.html_key && host.endsWith('amazon.com.br')) {
-        const htmlObj = await env.CATEGORY_MEDIA.get(item.html_key);
-        if (htmlObj) { const amazonImage = await extractAmazonImage(await htmlObj.text()); if (amazonImage) pictureUrl = await mirrorImage(amazonImage, firebase); }
+      if (!pictureUrl && host.endsWith('amazon.com.br')) {
+        const text = await html();
+        if (text) { const amazonImage = await extractAmazonImage(text); if (amazonImage) pictureUrl = await mirrorImage(amazonImage, firebase); }
       }
+      if (!pictureUrl) {
+        const text = await html();
+        if (text) { const ldImage = await extractJsonLdProductImage(text); if (ldImage) pictureUrl = await mirrorImage(ldImage, firebase); }
+      }
+      if (!pictureUrl && ogImage && /^https?:\/\//i.test(ogImage)) pictureUrl = await mirrorImage(ogImage, firebase);
     }
   }
 

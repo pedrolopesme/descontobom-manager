@@ -7,7 +7,7 @@ import {
   fallbackDescriptionHtml, visionExtract, mirrorImage, firstDynamicImageUrl, prepareExtensionOffers,
   parseStructuredDetails, fetchStructuredDetails, shopeeItemId, shopeeAffiliateUrl,
   aliexpressProductId, aliexpressAffiliateUrl,
-  amazonAffiliateUrl, awinAffiliateUrl, applyStaticAffiliate,
+  amazonAffiliateUrl, awinAffiliateUrl, applyStaticAffiliate, jsonLdProductImage,
 } from '../src/offer-pipeline.ts';
 
 // ---- funções puras --------------------------------------------------------------------------------------------
@@ -197,6 +197,25 @@ test('parseStructuredDetails: filtro anti-alucinação (só aceita valor/texto q
   assert.deepEqual(valid.technicalSpecs, [{ label: 'Tipo', value: 'sem óleo' }]);
   assert.deepEqual(valid.sellingPoints, [{ title: 'Fácil de limpar', description: 'Praticidade no dia a dia' }]);
   assert.deepEqual(valid.usageSteps, [{ text: '10% OFF com o código FRITA10', couponCode: 'FRITA10' }]);
+});
+
+test('jsonLdProductImage: acha a imagem no JSON-LD schema.org/Product (igual ProductExtractor.kt::picture, regressão: Natura tinha og:image do logo, não do produto)', () => {
+  assert.equal(jsonLdProductImage(null), null);
+  assert.equal(jsonLdProductImage({ '@type': 'WebSite' }), null); // tipo errado, mesmo com campo image
+  assert.equal(jsonLdProductImage({ '@type': 'Product' }), null); // sem campo image
+  // caso real: Natura manda "image" como array de strings (schema.org aceita os dois formatos)
+  assert.equal(
+    jsonLdProductImage({ '@type': 'Product', name: 'Kit Desodorante', image: ['https://production.na01.natura.com/foto.jpg', 'https://production.na01.natura.com/foto2.jpg'] }),
+    'https://production.na01.natura.com/foto.jpg',
+  );
+  assert.equal(jsonLdProductImage({ '@type': 'Product', image: 'https://cdn.loja.example/foto.jpg' }), 'https://cdn.loja.example/foto.jpg'); // image como string única
+  assert.equal(jsonLdProductImage({ '@type': ['Product', 'Thing'], image: 'https://cdn.loja.example/foto.jpg' }), 'https://cdn.loja.example/foto.jpg'); // @type como array de tipos
+  assert.equal(jsonLdProductImage({ '@type': 'Product', image: 'ftp://nao-e-http/foto.jpg' }), null); // não é http(s)
+  // @graph: vários sites (ex.: plugins de SEO no WordPress) agrupam todo o JSON-LD da página num só bloco
+  assert.equal(
+    jsonLdProductImage({ '@graph': [{ '@type': 'WebSite' }, { '@type': 'Product', image: 'https://cdn.loja.example/no-grafo.jpg' }] }),
+    'https://cdn.loja.example/no-grafo.jpg',
+  );
 });
 
 test('fetchStructuredDetails: repete uma vez em caso de falha de rede/HTTP antes de desistir (regressão: falha transitória do OpenRouter deixava a oferta sem detalhes)', async (t) => {
