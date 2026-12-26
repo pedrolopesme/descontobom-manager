@@ -18,6 +18,19 @@ interface Env { DB: D1Database; CATEGORY_MEDIA?: R2Bucket; SETTINGS_ENCRYPTION_K
 
 const esc = (x: unknown) => String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+/** Formato aceito pra chave da extensão (o segredo enviado em x-api-key, diferente do id interno da linha acima):
+ * alfanumérico + hífen/underscore, 6 a 100 caracteres. Cobre os UUIDs já emitidos (hex + hífens) e também valores
+ * escolhidos pelo admin — mais fáceis de digitar num celular do que colar um UUID de 36 caracteres. Comparação sem
+ * diferenciar maiúsculas/minúsculas, igual já era (hash sempre em minúsculas). */
+const keyPattern = /^[A-Za-z0-9_-]{6,100}$/;
+
+/** Lê e valida a chave personalizada opcional de um formulário (campo "key"): null = campo vazio, gera uma
+ * automaticamente; undefined = valor fora do formato aceito (keyPattern). */
+function customKeyFrom(form: FormData): string | null | undefined {
+  const raw = String(form.get('key') || '').trim();
+  if (!raw) return null;
+  return keyPattern.test(raw) ? raw : undefined;
+}
 const digest = async (s: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))), b => b.toString(16).padStart(2, '0')).join('');
 const CORS_HEADERS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, x-api-key', 'Access-Control-Max-Age': '86400' };
 const response = (x: object, status = 200) => Response.json(x, { status, headers: { 'Cache-Control': 'no-store', ...CORS_HEADERS } });
@@ -106,7 +119,7 @@ export function imageBytesFromDataUrl(value: string, maxBytes: number): Uint8Arr
 }
 
 async function authExtension(req: Request, env: Env) {
-  const key = req.headers.get('x-api-key') || ''; if (!idPattern.test(key)) return null;
+  const key = req.headers.get('x-api-key') || ''; if (!keyPattern.test(key)) return null;
   return env.DB.prepare('SELECT id,enabled FROM extensions WHERE key_hash=?').bind(await digest(key.toLowerCase())).first<{ id: string; enabled: number }>();
 }
 
@@ -166,7 +179,7 @@ export async function extensionCapture(req: Request, env: Env): Promise<Response
 export async function extensionSubmissions(req: Request, env: Env): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
   if (req.method !== 'GET') return response({ error: 'Método não permitido' }, 405);
-  const key = req.headers.get('x-api-key') || ''; if (!idPattern.test(key)) return response({ error: 'Chave inválida' }, 401);
+  const key = req.headers.get('x-api-key') || ''; if (!keyPattern.test(key)) return response({ error: 'Chave inválida' }, 401);
   const ext = await env.DB.prepare('SELECT id FROM extensions WHERE key_hash=?').bind(await digest(key.toLowerCase())).first<{ id: string }>();
   if (!ext) return response({ error: 'Chave inválida' }, 401);
   const rows = await env.DB.prepare(
@@ -237,11 +250,31 @@ export async function extensionSourcePage(request: Request, env: Env, headers: R
     if (request.method === 'GET') {
       if (row.encrypted_key && env.SETTINGS_ENCRYPTION_KEY) {
         let key: string; try { key = await decrypt(row.encrypted_key, env.SETTINGS_ENCRYPTION_KEY); } catch { return new Response('Não foi possível acessar a chave', { status: 503, headers }); }
-        return new Response(wrap('Chave da extensão', `<a href="${back}">← Voltar para Extensão Navegador</a><h1>Chave da extensão</h1><p>${esc(row.name)}</p><div class="card ext-card"><p class="key">${esc(key)}</p><p>Cole esta chave em Opções da extensão para conectá-la a este Manager.</p></div>`), { headers });
+        return new Response(wrap('Chave da extensão', `<a href="${back}">← Voltar para Extensão Navegador</a><h1>Chave da extensão</h1><p>${esc(row.name)}</p><div class="card ext-card"><p class="key">${esc(key)}</p><p>Cole esta chave em Opções da extensão para conectá-la a este Manager.</p></div><div class="card ext-card"><strong>Trocar chave</strong><p>A chave atual deixa de funcionar assim que a nova for salva.</p><form method="post" action="${back}/chave/trocar"><input type="hidden" name="id" value="${esc(id)}"><label>Nova chave (letras, números, hífen ou underscore, 6 a 100 caracteres)<input name="key" maxlength="100" placeholder="Deixe em branco para gerar automaticamente"></label><button>Trocar chave</button></form></div>`), { headers });
       }
       return new Response(wrap('Chave indisponível', `<a href="${back}">← Voltar</a><h1>Chave indisponível</h1><p>Esta extensão foi cadastrada sem criptografia de configurações disponível; recadastre-a.</p>`), { status: 404, headers });
     }
     return new Response('Não encontrado', { status: 404, headers });
+  }
+
+  if (path === back + '/chave/trocar') {
+    if (request.method !== 'POST') return new Response('Método não permitido', { status: 405, headers });
+    if (request.headers.get('Origin') !== url.origin) return new Response('Origem inválida', { status: 403, headers });
+    if (!env.SETTINGS_ENCRYPTION_KEY) return new Response('Criptografia indisponível', { status: 503, headers });
+    const form = await request.formData(), id = String(form.get('id') || '');
+    if (!idPattern.test(id)) return new Response('Extensão inválida', { status: 400, headers });
+    const existing = await env.DB.prepare('SELECT name FROM extensions WHERE id=?').bind(id).first<{ name: string }>();
+    if (!existing) return new Response('Extensão não encontrada', { status: 404, headers });
+    const customKey = customKeyFrom(form);
+    if (customKey === undefined) return new Response('Chave inválida: use de 6 a 100 letras, números, hífen ou underscore.', { status: 400, headers });
+    const key = customKey ?? crypto.randomUUID(), cipher = await encrypt(key, env.SETTINGS_ENCRYPTION_KEY);
+    try {
+      await env.DB.batch([
+        env.DB.prepare('UPDATE extensions SET key_hash=? WHERE id=?').bind(await digest(key.toLowerCase()), id),
+        env.DB.prepare('INSERT INTO extension_keys(extension_id,encrypted_key) VALUES(?,?) ON CONFLICT(extension_id) DO UPDATE SET encrypted_key=excluded.encrypted_key').bind(id, cipher),
+      ]);
+    } catch { return new Response('Essa chave já está em uso por outra extensão; escolha outra.', { status: 409, headers }); }
+    return new Response(wrap('Chave trocada', `<a href="${back}">← Voltar para Extensão Navegador</a><h1>Chave trocada</h1><p>A nova chave de <strong>${esc(existing.name)}</strong> foi gerada.</p><div class="card ext-card"><strong>Chave da extensão</strong><p class="key">${esc(key)}</p><p>Cole esta chave em Opções da extensão instalada no navegador — a chave antiga parou de funcionar.</p><a class="button" href="${back}">Concluir</a></div>`), { headers });
   }
 
   if (path === back + '/toggle') {
@@ -281,11 +314,15 @@ export async function extensionSourcePage(request: Request, env: Env, headers: R
     const form = await request.formData(), name = String(form.get('name') || '').trim();
     if (!name || name.length > 100) return new Response('Informe um nome para a extensão.', { status: 400, headers });
     if (!env.SETTINGS_ENCRYPTION_KEY) return new Response('Criptografia indisponível', { status: 503, headers });
-    const id = crypto.randomUUID(), key = crypto.randomUUID(), cipher = await encrypt(key, env.SETTINGS_ENCRYPTION_KEY);
-    await env.DB.batch([
-      env.DB.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').bind(id, name, await digest(key.toLowerCase()), new Date().toISOString()),
-      env.DB.prepare('INSERT INTO extension_keys(extension_id,encrypted_key) VALUES(?,?)').bind(id, cipher),
-    ]);
+    const customKey = customKeyFrom(form);
+    if (customKey === undefined) return new Response('Chave inválida: use de 6 a 100 letras, números, hífen ou underscore.', { status: 400, headers });
+    const id = crypto.randomUUID(), key = customKey ?? crypto.randomUUID(), cipher = await encrypt(key, env.SETTINGS_ENCRYPTION_KEY);
+    try {
+      await env.DB.batch([
+        env.DB.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').bind(id, name, await digest(key.toLowerCase()), new Date().toISOString()),
+        env.DB.prepare('INSERT INTO extension_keys(extension_id,encrypted_key) VALUES(?,?)').bind(id, cipher),
+      ]);
+    } catch { return new Response('Essa chave já está em uso por outra extensão; escolha outra.', { status: 409, headers }); }
     return new Response(wrap('Extensão cadastrada', `<a href="${back}">← Voltar para Extensão Navegador</a><h1>Extensão cadastrada</h1><p>A chave de <strong>${esc(name)}</strong> foi gerada.</p><div class="card ext-card"><strong>Chave da extensão</strong><p class="key">${esc(key)}</p><p>Cole esta chave em Opções da extensão instalada no navegador. Você também pode consultá-la depois nesta área.</p><a class="button" href="${back}">Concluir</a></div>`), { headers });
   }
 
@@ -300,7 +337,7 @@ export async function extensionSourcePage(request: Request, env: Env, headers: R
   }).join('');
   const queueRows = queue.results.map(r => ({ ...r, name: r.name || 'Extensão removida' }));
   const body = `<a href="/fontes">← Fontes</a><h1>Fonte: Extensão Navegador</h1><p>Produtos enviados pela extensão instalada manualmente nos navegadores do time entram numa fila própria, processada automaticamente pelo Manager a cada minuto (sem precisar de Spider), com classificação por IA, descrição/SEO e publicação. Mercado Livre é exceção parcial: o link de afiliado só é gerado pelo componente "Compartilhar" da barra de afiliados, no navegador de quem está logado como afiliado — quando a extensão consegue ler esse link, o produto entra na fila normalmente; quando não (não está logado como afiliado), vai para a fila da Spider em vez de ser processado aqui.</p>` +
-    `<section class="card ext-card"><h2>Nova extensão</h2><p>Uma chave UUID exclusiva será gerada para configurar a extensão no navegador.</p><form class="ext-form" method="post" action="${back}"><label>Nome<input name="name" required maxlength="100" placeholder="Ex.: Notebook do João"></label><button>Cadastrar extensão</button></form></section>` +
+    `<section class="card ext-card"><h2>Nova extensão</h2><p>Uma chave será gerada para configurar a extensão no navegador, ou escolha uma personalizada (mais fácil de digitar num celular do que uma chave gerada).</p><form class="ext-form" method="post" action="${back}"><label>Nome<input name="name" required maxlength="100" placeholder="Ex.: Notebook do João"></label><label>Chave personalizada (opcional)<input name="key" maxlength="100" placeholder="Deixe em branco para gerar automaticamente"></label><button>Cadastrar extensão</button></form></section>` +
     `<section class="card ext-card"><h2>Extensões cadastradas</h2>${rows || '<div class="queue-empty">Nenhuma extensão cadastrada ainda.</div>'}</section>` +
     queueCard(queueRows);
   return new Response(wrap('Fonte Extensão Navegador', body), { headers });

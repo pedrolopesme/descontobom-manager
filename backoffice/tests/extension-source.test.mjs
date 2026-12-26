@@ -15,6 +15,7 @@ function database(){
  const sql=new DatabaseSync(':memory:');
  sql.exec(`
   CREATE TABLE extensions(id TEXT PRIMARY KEY,name TEXT,key_hash TEXT UNIQUE,enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT,last_seen TEXT);
+  CREATE TABLE extension_keys(extension_id TEXT PRIMARY KEY,encrypted_key TEXT NOT NULL);
   CREATE TABLE discount_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,extension_id TEXT NOT NULL,url TEXT NOT NULL,opengraph TEXT NOT NULL DEFAULT '{}',html_key TEXT,screenshot_key TEXT,image_key TEXT,page_title TEXT,affiliate_url TEXT,status TEXT NOT NULL DEFAULT 'pending',lease_token TEXT,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,site_url TEXT,created_at TEXT NOT NULL,completed_at TEXT);
   CREATE UNIQUE INDEX active_url ON discount_queue(url) WHERE status IN ('pending','leased');
   CREATE TABLE telegram_source_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id TEXT NOT NULL,message_id INTEGER NOT NULL,url TEXT NOT NULL,created_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',lease_token TEXT,lease_spider TEXT,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,completed_at TEXT,UNIQUE(chat_id,message_id,url));
@@ -34,6 +35,10 @@ async function setupExtension(sql,{enabled=1}={}){
  sql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,?,?)').run('ext-1','Notebook do João',await hash(extKey),enabled,new Date().toISOString());
 }
 function captureReq(body,key=extKey){return new Request('https://manager.example/api/extension/capture',{method:'POST',headers:{'x-api-key':key,'Content-Type':'application/json'},body:JSON.stringify(body)})}
+
+function encryptionKey(){
+ return Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
+}
 
 test('valida o corpo do envio: URL, limites de tamanho e OpenGraph', () => {
  assert.equal(parseCaptureBody(null),null);
@@ -201,4 +206,44 @@ test('tela de fila mostra itens do Mercado Livre sem botão de tentar de novo (a
  assert.equal(retryForms,1); // só o item do discount_queue; o do Mercado Livre (mesmo id, outra tabela) não ganha botão
  assert.match(html,/Processado por uma Spider conectada \(link de afiliado do Mercado Livre\)/);
  assert.match(html,/sem link de afiliado/); // erro do item do Mercado Livre aparece mesmo sem botão de retry
+});
+
+test('cadastra extensão com chave personalizada (não precisa ser UUID): autentica e aparece em "Ver chave"', async () => {
+ const {sql,db}=database(); const env={DB:db,SETTINGS_ENCRYPTION_KEY:encryptionKey()};
+ const create=(name,key)=>extensionSourcePage(new Request('https://manager.example/fontes/extensao-chrome',{method:'POST',headers:{'Origin':'https://manager.example'},body:new URLSearchParams({name,key})}),env,{});
+ const res=await create('Tablet do Pedro','meu-tablet-2026');
+ assert.equal(res.status,200);
+ assert.match(await res.text(),/meu-tablet-2026/);
+
+ const capture=await extensionCapture(new Request('https://manager.example/api/extension/capture',{method:'POST',headers:{'x-api-key':'meu-tablet-2026','Content-Type':'application/json'},body:JSON.stringify({url:'https://loja.example/p/1'})}),env);
+ assert.equal(capture.status,200); assert.deepEqual(await capture.json(),{ok:true,status:'queued'});
+
+ const id=sql.prepare("SELECT id FROM extensions WHERE name='Tablet do Pedro'").get().id;
+ const viewRes=await extensionSourcePage(new Request(`https://manager.example/fontes/extensao-chrome/chave?id=${id}`),env,{});
+ assert.match(await viewRes.text(),/meu-tablet-2026/);
+});
+
+test('chave personalizada duplicada é recusada (409), não derruba o cadastro de outra extensão; fora do formato é recusada (400)', async () => {
+ const {sql,db}=database(); const env={DB:db,SETTINGS_ENCRYPTION_KEY:encryptionKey()};
+ const create=(name,key)=>extensionSourcePage(new Request('https://manager.example/fontes/extensao-chrome',{method:'POST',headers:{'Origin':'https://manager.example'},body:new URLSearchParams({name,key})}),env,{});
+ assert.equal((await create('Tablet 1','minha-chave')).status,200);
+ assert.equal((await create('Tablet 2','minha-chave')).status,409); // mesma chave de outra extensão
+ assert.equal((await create('Tablet 3','curta')).status,400); // menos de 6 caracteres
+ assert.equal((await create('Tablet 4','tem espaço')).status,400); // caractere fora do permitido
+ assert.equal(sql.prepare("SELECT count(*) AS n FROM extensions").get().n,1); // só a primeira foi criada
+});
+
+test('trocar chave de uma extensão existente: a antiga para de autenticar, a nova (personalizada) passa a funcionar', async () => {
+ const {sql,db}=database(); const env={DB:db,SETTINGS_ENCRYPTION_KEY:encryptionKey()};
+ const id='11111111-1111-4111-8111-111111111111';
+ sql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').run(id,'Notebook do João',await hash(extKey),new Date().toISOString());
+ const trocar=key=>extensionSourcePage(new Request('https://manager.example/fontes/extensao-chrome/chave/trocar',{method:'POST',headers:{'Origin':'https://manager.example'},body:new URLSearchParams({id,key})}),env,{});
+ const res=await trocar('nova-chave-pedro');
+ assert.equal(res.status,200); assert.match(await res.text(),/nova-chave-pedro/);
+
+ const oldAuth=await extensionCapture(new Request('https://manager.example/api/extension/capture',{method:'POST',headers:{'x-api-key':extKey,'Content-Type':'application/json'},body:JSON.stringify({url:'https://loja.example/p/1'})}),env);
+ assert.equal(oldAuth.status,401); // chave antiga não autentica mais
+
+ const newAuth=await extensionCapture(new Request('https://manager.example/api/extension/capture',{method:'POST',headers:{'x-api-key':'nova-chave-pedro','Content-Type':'application/json'},body:JSON.stringify({url:'https://loja.example/p/1'})}),env);
+ assert.equal(newAuth.status,200); // chave nova autentica
 });
