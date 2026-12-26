@@ -8,7 +8,7 @@ const uri=s=>'data:text/javascript;base64,'+Buffer.from(s).toString('base64');
 const read=async n=>compile(await readFile(new URL('../src/'+n+'.ts',import.meta.url),'utf8'));
 const admin=uri(await read('admin')),cryptoModule=uri(await read('crypto'));
 const uploadModule=uri((await read('upload')).replace("'./crypto.ts'",JSON.stringify(cryptoModule)));
-const extensionSource=await import(uri((await read('extension-source')).replace("'./admin'",JSON.stringify(admin)).replace("'./crypto'",JSON.stringify(cryptoModule)).replace("'./upload'",JSON.stringify(uploadModule))));
+const extensionSource=await import(uri((await read('extension-source')).replace("'./admin'",JSON.stringify(admin)).replace("'./crypto'",JSON.stringify(cryptoModule)).replace("'./upload'",JSON.stringify(uploadModule)).replace("import qrcode from 'qrcode-generator';","const qrcode=()=>({addData(){},make(){},createSvgTag:()=>'<svg></svg>'});")));
 const {extensionCapture,extensionSubmissions,extensionSourcePage,parseCaptureBody,validCaptureUrl,pngBytesFromDataUrl,imageBytesFromDataUrl}=extensionSource;
 
 function database(){
@@ -213,14 +213,18 @@ test('cadastra extensão com chave personalizada (não precisa ser UUID): autent
  const create=(name,key)=>extensionSourcePage(new Request('https://manager.example/fontes/extensao-chrome',{method:'POST',headers:{'Origin':'https://manager.example'},body:new URLSearchParams({name,key})}),env,{});
  const res=await create('Tablet do Pedro','meu-tablet-2026');
  assert.equal(res.status,200);
- assert.match(await res.text(),/meu-tablet-2026/);
+ const html=await res.text();
+ assert.match(html,/meu-tablet-2026/);
+ assert.match(html,/class="key-qr"/); // QR code da chave, pra ler com a câmera do celular
 
  const capture=await extensionCapture(new Request('https://manager.example/api/extension/capture',{method:'POST',headers:{'x-api-key':'meu-tablet-2026','Content-Type':'application/json'},body:JSON.stringify({url:'https://loja.example/p/1'})}),env);
  assert.equal(capture.status,200); assert.deepEqual(await capture.json(),{ok:true,status:'queued'});
 
  const id=sql.prepare("SELECT id FROM extensions WHERE name='Tablet do Pedro'").get().id;
  const viewRes=await extensionSourcePage(new Request(`https://manager.example/fontes/extensao-chrome/chave?id=${id}`),env,{});
- assert.match(await viewRes.text(),/meu-tablet-2026/);
+ const viewHtml=await viewRes.text();
+ assert.match(viewHtml,/meu-tablet-2026/);
+ assert.match(viewHtml,/class="key-qr"/);
 });
 
 test('chave personalizada duplicada é recusada (409), não derruba o cadastro de outra extensão; fora do formato é recusada (400)', async () => {
