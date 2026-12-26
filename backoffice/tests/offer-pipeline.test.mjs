@@ -349,7 +349,7 @@ function databases() {
   dbSql.exec(`
     CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE extensions(id TEXT PRIMARY KEY, name TEXT, key_hash TEXT, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT, last_seen TEXT);
-    CREATE TABLE discount_queue(id INTEGER PRIMARY KEY AUTOINCREMENT, extension_id TEXT NOT NULL, url TEXT NOT NULL, opengraph TEXT NOT NULL DEFAULT '{}', html_key TEXT, screenshot_key TEXT, image_key TEXT, page_title TEXT, status TEXT NOT NULL DEFAULT 'pending', lease_token TEXT, lease_until TEXT, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, site_url TEXT, created_at TEXT NOT NULL, completed_at TEXT);
+    CREATE TABLE discount_queue(id INTEGER PRIMARY KEY AUTOINCREMENT, extension_id TEXT NOT NULL, url TEXT NOT NULL, opengraph TEXT NOT NULL DEFAULT '{}', html_key TEXT, screenshot_key TEXT, image_key TEXT, page_title TEXT, affiliate_url TEXT, status TEXT NOT NULL DEFAULT 'pending', lease_token TEXT, lease_until TEXT, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, site_url TEXT, created_at TEXT NOT NULL, completed_at TEXT);
   `);
   const db = sqliteEnv(dbSql);
   const catalogSql = new DatabaseSync(':memory:');
@@ -428,6 +428,47 @@ test('prepara e publica uma oferta da extensão de ponta a ponta (sem imagem, co
   assert.ok(calls.some(([kind, body]) => kind === 'vision' && body.model === 'test/vision'));
   assert.ok(calls.some(([kind, body]) => kind === 'classify' && body.model === 'test/editor'));
   assert.ok(calls.some(([kind, body]) => kind === 'structured' && body.model === 'test/editor'));
+});
+
+test('prepareExtensionOffers: Mercado Livre usa o affiliate_url já montado pela extensão, sem rodar nenhuma lógica de afiliado (diferente de toda outra loja)', async (t) => {
+  const { dbSql, catalogSql, db, catalogDb } = databases();
+  const { SETTINGS_ENCRYPTION_KEY, encrypt } = await encryptedSettings();
+  const env = { DB: db, CATALOG_DB: catalogDb, SETTINGS_ENCRYPTION_KEY };
+
+  dbSql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').run('ext-1', 'Notebook', 'hash', new Date().toISOString());
+  const now = new Date().toISOString();
+  dbSql.prepare("INSERT INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,page_title,affiliate_url,created_at,status) VALUES(?,?,?,NULL,?,?,?,?,'pending')")
+    .run('ext-1', 'https://www.mercadolivre.com.br/camisa-polo/p/MLB123', JSON.stringify({}), 'extensoes/ext-1/print.png', 'Camisa Polo', 'https://meli.la/1o9d2Hj', now);
+  for (const [key, value] of Object.entries({ siteUrl: 'https://descontobom.com', visionModel: 'test/vision', editorModel: 'test/editor', categoryEnabled: '0', editorStructured: '0' })) dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run(key, value);
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('visionApiKey', await encrypt('openrouter-key'));
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('siteApiKey', await encrypt('site-key'));
+  catalogSql.prepare("INSERT INTO stores(id,name,domain) VALUES(1,'Mercado Livre','mercadolivre.com.br')").run();
+
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  env.CATEGORY_MEDIA = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
+
+  const calls = [];
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u === 'https://descontobom.com/api/promotions') { calls.push(['publish', JSON.parse(init.body)]); return new Response('', { status: 201 }); }
+    const body = JSON.parse(init.body);
+    const content = body.messages[0].content;
+    if (Array.isArray(content)) { return Response.json({ choices: [{ message: { content: JSON.stringify({ is_product_page: true, name: 'Camisa Polo', price_current: 79.9, price_original: 129.9, rating: 4.5, rating_count: 50, description: 'Camisa polo slim fit.', coupon: {}, tags: [] }) } }] }); }
+    throw new Error('chamada inesperada: ' + content.slice(0, 80));
+  };
+
+  await prepareExtensionOffers(env);
+
+  const row = dbSql.prepare('SELECT status,error FROM discount_queue WHERE id=1').get();
+  assert.equal(row.status, 'done'); assert.equal(row.error, null);
+
+  const [, publishBody] = calls.find(([kind]) => kind === 'publish');
+  // O afiliado já veio pronto da extensão (meli.la/...) — não é a URL crua do produto nem o resultado de
+  // applyStaticAffiliate (que, sem regra pro Mercado Livre, devolveria a URL inalterada via awinAffiliateUrl).
+  assert.equal(publishBody.store_url, 'https://meli.la/1o9d2Hj');
+  assert.equal(publishBody.store_affiliate_url, 'https://meli.la/1o9d2Hj');
 });
 
 test('categoryModel do tipo Jev (typesafe/jev-*) usa o endpoint de decisões, não o chat normal (regressão: categoria sempre vazia em produção)', async (t) => {

@@ -5,9 +5,11 @@
 // autenticada por uma chave UUID por instalação (tabela extensions, igual ao padrão das Spiders). O link entra em uma fila
 // própria (discount_queue), processada pelo próprio Worker (offer-pipeline.ts, cron por minuto): classificação por IA,
 // descrição/SEO e publicação — sem depender de uma Spider conectada. Exceção: Mercado Livre, cujo link de afiliado só
-// uma Spider consegue gerar (sessão logada + automação do navegador); esse vai para a fila do Telegram/Spider em vez
-// disso. Magazine Luiza passou pela mesma exceção até a extensão resolver sozinha o bloqueio de imagens da Akamai
-// (abrindo a URL da foto numa aba de verdade do navegador do usuário antes de enviar — background.js::fetchProductImage).
+// é gerado pelo componente "Compartilhar" da barra de afiliados, no navegador de verdade do usuário (a extensão já
+// clica e lê o campo — ver extractMercadoLivreAffiliateLink em popup.js); quando ela consegue, o link já vem pronto
+// (campo affiliateUrl) e o produto entra na fila própria normalmente, só usando esse link em vez de montar um
+// (offer-pipeline.ts::processOne). Quando não consegue (não está logado como afiliado nesse navegador), cai pra
+// fila do Telegram/Spider, como sempre foi.
 import { encrypt, decrypt } from './crypto';
 import { detectImageType } from './upload';
 import { adminify } from './admin';
@@ -43,7 +45,7 @@ export function validCaptureUrl(value: unknown): value is string {
   } catch { return false; }
 }
 
-export type CaptureBody = { url: string; title: string; html: string; screenshot: string | null; opengraph: Record<string, string>; productImage: string | null };
+export type CaptureBody = { url: string; title: string; html: string; screenshot: string | null; opengraph: Record<string, string>; productImage: string | null; affiliateUrl: string | null };
 
 /** Valida e normaliza o corpo enviado pela extensão; retorna null para qualquer formato fora do esperado. */
 export function parseCaptureBody(data: unknown): CaptureBody | null {
@@ -58,6 +60,12 @@ export function parseCaptureBody(data: unknown): CaptureBody | null {
   if (screenshot != null && (typeof screenshot !== 'string' || screenshot.length > MAX_SCREENSHOT)) return null;
   const productImage = 'productImage' in data ? data.productImage : undefined;
   if (productImage != null && (typeof productImage !== 'string' || productImage.length > MAX_PRODUCT_IMAGE)) return null;
+  // Mercado Livre: o link de afiliado só é gerado pelo componente "Compartilhar" da barra de afiliados, no navegador
+  // de verdade do usuário (a extensão já clica e lê o campo — ver extractMercadoLivreAffiliateLink em popup.js); o
+  // Worker não tem como montar isso por código/API. Vem pronto, só valida o formato de URL aqui — extensionCapture
+  // só aceita de fato quando o host da página é o próprio Mercado Livre (ver isMercadoLivre), senão ignora.
+  const affiliateUrl = 'affiliateUrl' in data ? data.affiliateUrl : undefined;
+  if (affiliateUrl != null && !validCaptureUrl(affiliateUrl)) return null;
   const opengraph: Record<string, string> = {};
   const rawOpengraph = 'opengraph' in data ? data.opengraph : undefined;
   if (rawOpengraph != null) {
@@ -72,11 +80,11 @@ export function parseCaptureBody(data: unknown): CaptureBody | null {
   }
   return {
     url, title: typeof title === 'string' ? title.trim() : '', html: typeof html === 'string' ? html : '',
-    screenshot: typeof screenshot === 'string' ? screenshot : null, productImage: typeof productImage === 'string' ? productImage : null, opengraph,
+    screenshot: typeof screenshot === 'string' ? screenshot : null, productImage: typeof productImage === 'string' ? productImage : null,
+    affiliateUrl: typeof affiliateUrl === 'string' ? affiliateUrl : null, opengraph,
   };
 }
 
-/** Confere a assinatura PNG e decodifica o base64 de um "data:image/png;base64,...". */
 export function pngBytesFromDataUrl(value: string): Uint8Array | null {
   const match = /^data:image\/png;base64,([a-zA-Z0-9+/=]+)$/.exec(value.trim());
   if (!match) return null;
@@ -116,9 +124,13 @@ export async function extensionCapture(req: Request, env: Env): Promise<Response
   const body = parseCaptureBody(data); if (!body) return response({ error: 'Dados inválidos' }, 400);
   const now = new Date().toISOString();
   let host = ''; try { host = new URL(body.url).hostname; } catch { /* validCaptureUrl já garantiu uma URL válida */ }
-  if (isMercadoLivre(host)) {
-    // O link de afiliado do Mercado Livre precisa de uma sessão logada + automação do navegador, só a Spider
-    // consegue gerar; ela recrawleia a página sozinha, então não precisa do print/HTML capturados aqui.
+  // Só confia no link de afiliado quando a própria página é do Mercado Livre — mesmo que o corpo da requisição
+  // alegue um affiliateUrl pra outra loja, ignora (só o Mercado Livre monta esse campo, ver captureFn/popup.js).
+  const affiliateUrl = isMercadoLivre(host) ? body.affiliateUrl : null;
+  if (isMercadoLivre(host) && !affiliateUrl) {
+    // Sem o link de afiliado (a extensão não achou a barra de afiliados: não está logado como afiliado nesse
+    // navegador), só a Spider consegue gerar (sessão logada + automação do navegador); ela recrawleia a página
+    // sozinha, então não precisa do print/HTML capturados aqui.
     const messageId = Date.now() * 1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 1000);
     const insert = await env.DB.prepare("INSERT OR IGNORE INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES(?,?,?,?,'pending')").bind(CHAT_PREFIX + ext.id, messageId, body.url, now).run();
     await env.DB.prepare('UPDATE extensions SET last_seen=? WHERE id=?').bind(now, ext.id).run();
@@ -143,8 +155,8 @@ export async function extensionCapture(req: Request, env: Env): Promise<Response
       await env.CATEGORY_MEDIA.put(imageKey, bytes, { httpMetadata: { contentType: detected.type } });
     }
   }
-  const insert = await env.DB.prepare("INSERT OR IGNORE INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,image_key,page_title,created_at,status) VALUES(?,?,?,?,?,?,?,?,'pending')")
-    .bind(ext.id, body.url, JSON.stringify(body.opengraph), htmlKey, screenshotKey, imageKey, body.title || null, now).run();
+  const insert = await env.DB.prepare("INSERT OR IGNORE INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,image_key,page_title,affiliate_url,created_at,status) VALUES(?,?,?,?,?,?,?,?,?,'pending')")
+    .bind(ext.id, body.url, JSON.stringify(body.opengraph), htmlKey, screenshotKey, imageKey, body.title || null, affiliateUrl, now).run();
   await env.DB.prepare('UPDATE extensions SET last_seen=? WHERE id=?').bind(now, ext.id).run();
   if (!insert.meta.changes) return response({ ok: true, status: 'duplicate' });
   return response({ ok: true, status: 'queued' });
@@ -287,7 +299,7 @@ export async function extensionSourcePage(request: Request, env: Env, headers: R
     return `<div class="ext-row"><div><strong>${esc(e.name)}</strong><span class="status">${e.enabled ? 'Ativa' : 'Desativada'} · Cadastrada em ${esc(e.created_at.replace('T', ' ').slice(0, 16))} UTC · Último envio: ${last}</span></div><div class="ext-actions"><a class="button" href="${back}/chave?id=${encodeURIComponent(e.id)}">Ver chave</a><form method="post" action="${back}/toggle"><input type="hidden" name="id" value="${esc(e.id)}"><input type="hidden" name="enabled" value="${e.enabled ? '0' : '1'}"><button>${e.enabled ? 'Desativar' : 'Ativar'}</button></form>${!e.enabled ? `<form method="post" action="${back}/delete" onsubmit="return confirm('Excluir esta extensão? A chave deixará de funcionar.')"><input type="hidden" name="id" value="${esc(e.id)}"><button class="danger">Excluir</button></form>` : ''}</div></div>`;
   }).join('');
   const queueRows = queue.results.map(r => ({ ...r, name: r.name || 'Extensão removida' }));
-  const body = `<a href="/fontes">← Fontes</a><h1>Fonte: Extensão Navegador</h1><p>Produtos enviados pela extensão instalada manualmente nos navegadores do time entram numa fila própria, processada automaticamente pelo Manager a cada minuto (sem precisar de Spider), com classificação por IA, descrição/SEO e publicação. Mercado Livre é exceção: o link de afiliado só uma Spider conectada consegue gerar (sessão logada + automação do navegador) — produtos dessa loja vão para a fila da Spider em vez de serem processados aqui.</p>` +
+  const body = `<a href="/fontes">← Fontes</a><h1>Fonte: Extensão Navegador</h1><p>Produtos enviados pela extensão instalada manualmente nos navegadores do time entram numa fila própria, processada automaticamente pelo Manager a cada minuto (sem precisar de Spider), com classificação por IA, descrição/SEO e publicação. Mercado Livre é exceção parcial: o link de afiliado só é gerado pelo componente "Compartilhar" da barra de afiliados, no navegador de quem está logado como afiliado — quando a extensão consegue ler esse link, o produto entra na fila normalmente; quando não (não está logado como afiliado), vai para a fila da Spider em vez de ser processado aqui.</p>` +
     `<section class="card ext-card"><h2>Nova extensão</h2><p>Uma chave UUID exclusiva será gerada para configurar a extensão no navegador.</p><form class="ext-form" method="post" action="${back}"><label>Nome<input name="name" required maxlength="100" placeholder="Ex.: Notebook do João"></label><button>Cadastrar extensão</button></form></section>` +
     `<section class="card ext-card"><h2>Extensões cadastradas</h2>${rows || '<div class="queue-empty">Nenhuma extensão cadastrada ainda.</div>'}</section>` +
     queueCard(queueRows);

@@ -15,7 +15,7 @@ function database(){
  const sql=new DatabaseSync(':memory:');
  sql.exec(`
   CREATE TABLE extensions(id TEXT PRIMARY KEY,name TEXT,key_hash TEXT UNIQUE,enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT,last_seen TEXT);
-  CREATE TABLE discount_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,extension_id TEXT NOT NULL,url TEXT NOT NULL,opengraph TEXT NOT NULL DEFAULT '{}',html_key TEXT,screenshot_key TEXT,image_key TEXT,page_title TEXT,status TEXT NOT NULL DEFAULT 'pending',lease_token TEXT,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,site_url TEXT,created_at TEXT NOT NULL,completed_at TEXT);
+  CREATE TABLE discount_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,extension_id TEXT NOT NULL,url TEXT NOT NULL,opengraph TEXT NOT NULL DEFAULT '{}',html_key TEXT,screenshot_key TEXT,image_key TEXT,page_title TEXT,affiliate_url TEXT,status TEXT NOT NULL DEFAULT 'pending',lease_token TEXT,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,site_url TEXT,created_at TEXT NOT NULL,completed_at TEXT);
   CREATE UNIQUE INDEX active_url ON discount_queue(url) WHERE status IN ('pending','leased');
   CREATE TABLE telegram_source_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id TEXT NOT NULL,message_id INTEGER NOT NULL,url TEXT NOT NULL,created_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',lease_token TEXT,lease_spider TEXT,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,completed_at TEXT,UNIQUE(chat_id,message_id,url));
   CREATE UNIQUE INDEX idx_telegram_source_pending_url ON telegram_source_queue(url) WHERE status IN ('pending','leased');
@@ -41,8 +41,11 @@ test('valida o corpo do envio: URL, limites de tamanho e OpenGraph', () => {
  assert.equal(parseCaptureBody({url:'http://127.0.0.1/produto'}),null);
  assert.equal(parseCaptureBody({url:'https://loja.example/p/1',opengraph:{'og:title':'x'.repeat(2001)}}),null);
  assert.equal(parseCaptureBody({url:'https://loja.example/p/1',opengraph:{'bad key':'x'}}),null);
+ assert.equal(parseCaptureBody({url:'https://loja.example/p/1',affiliateUrl:'javascript:alert(1)'}),null); // affiliateUrl também precisa ser http(s) válido
  const ok=parseCaptureBody({url:'https://loja.example/p/1',title:' Produto ',html:'<html></html>',opengraph:{'og:title':'Produto','og:price:amount':'199.90'}});
- assert.deepEqual(ok,{url:'https://loja.example/p/1',title:'Produto',html:'<html></html>',screenshot:null,productImage:null,opengraph:{'og:title':'Produto','og:price:amount':'199.90'}});
+ assert.deepEqual(ok,{url:'https://loja.example/p/1',title:'Produto',html:'<html></html>',screenshot:null,productImage:null,affiliateUrl:null,opengraph:{'og:title':'Produto','og:price:amount':'199.90'}});
+ const withAffiliate=parseCaptureBody({url:'https://www.mercadolivre.com.br/p/MLB123',affiliateUrl:'https://meli.la/1o9d2Hj'});
+ assert.equal(withAffiliate.affiliateUrl,'https://meli.la/1o9d2Hj');
 });
 
 test('valida a assinatura PNG do print', () => {
@@ -112,7 +115,7 @@ test('fila própria (discount_queue), independente do Telegram: a captura nunca 
  assert.equal(row.status,'pending'); // aguarda prepareExtensionOffers (offer-pipeline.ts) processar, sem Spider envolvida
 });
 
-test('Mercado Livre vai pra fila do Telegram/Spider (link de afiliado só a Spider gera), não pro discount_queue', async () => {
+test('Mercado Livre vai pra fila do Telegram/Spider quando a extensão não achou o link de afiliado (não logado como afiliado nesse navegador), não pro discount_queue', async () => {
  const {sql,db}=database(); await setupExtension(sql); const env={DB:db};
  const body={url:'https://produto.mercadolivre.com.br/MLB-123-exemplo',title:'Produto ML',html:'<html></html>',screenshot:png,opengraph:{}};
  let r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued'});
@@ -126,6 +129,23 @@ test('Mercado Livre vai pra fila do Telegram/Spider (link de afiliado só a Spid
  }
  assert.equal(sql.prepare("SELECT count(*) AS n FROM telegram_source_queue WHERE chat_id='__ext__:ext-1'").get().n,4);
  assert.equal(sql.prepare("SELECT count(*) AS n FROM discount_queue").get().n,0);
+});
+
+test('Mercado Livre vai pra fila própria (discount_queue) quando a extensão já achou o link de afiliado (clicou em Compartilhar e leu o campo)', async () => {
+ const {sql,db}=database(); await setupExtension(sql); const env={DB:db};
+ const body={url:'https://produto.mercadolivre.com.br/MLB-123-exemplo',title:'Produto ML',html:'<html></html>',screenshot:png,opengraph:{},affiliateUrl:'https://meli.la/1o9d2Hj'};
+ const r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued'});
+ assert.equal(sql.prepare("SELECT count(*) AS n FROM telegram_source_queue").get().n,0); // não foi pra Spider
+ const row=sql.prepare("SELECT url,affiliate_url,status FROM discount_queue WHERE extension_id='ext-1'").get();
+ assert.equal(row.url,body.url); assert.equal(row.affiliate_url,'https://meli.la/1o9d2Hj'); assert.equal(row.status,'pending');
+});
+
+test('affiliateUrl de uma página que não é Mercado Livre é ignorado (só o Mercado Livre monta esse campo de verdade; não confia no que o corpo alega)', async () => {
+ const {sql,db}=database(); await setupExtension(sql); const env={DB:db};
+ const body={url:'https://loja.example/p/1',title:'Produto X',html:'<html></html>',screenshot:png,opengraph:{},affiliateUrl:'https://outro-dominio.example/x'};
+ const r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200);
+ const row=sql.prepare("SELECT affiliate_url FROM discount_queue WHERE url='https://loja.example/p/1'").get();
+ assert.equal(row.affiliate_url,null);
 });
 
 test('Magazine Luiza vai pra fila própria (discount_queue), igual a qualquer outra loja: o bypass de imagem da extensão resolveu o bloqueio da Akamai', async () => {

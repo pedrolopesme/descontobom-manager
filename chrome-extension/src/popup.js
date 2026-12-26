@@ -267,7 +267,7 @@ sendButton.addEventListener('click', async () => {
         affiliateLink = linkInjection?.result || null;
       }
     } catch { /* segue sem o link de afiliado */ }
-    pendingCapture = { url: tab.url, captured, screenshot, productImage };
+    pendingCapture = { url: tab.url, captured, screenshot, productImage, affiliateLink };
     previewTitleInput.value = captured.title || tab.title || '';
     const previewSrc = productImage || imageUrl;
     if (previewSrc) { previewImage.src = previewSrc; previewImage.hidden = false; previewImageEmpty.hidden = true; }
@@ -300,15 +300,15 @@ previewConfirm.addEventListener('click', async () => {
     const { apiKey } = await getConfig();
     if (!apiKey) { setStatus('Configure a chave da extensão em Opções antes de enviar.', 'error'); return; }
     setStatus('Enviando para o Manager…');
-    const { url, captured, screenshot, productImage } = pendingCapture;
+    const { url, captured, screenshot, productImage, affiliateLink } = pendingCapture;
     const response = await fetch(new URL('/api/extension/capture', lastApiBase), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-      body: JSON.stringify({ url, title: previewTitleInput.value.trim() || captured.title, html: captured.html, screenshot, productImage, opengraph: captured.opengraph }),
+      body: JSON.stringify({ url, title: previewTitleInput.value.trim() || captured.title, html: captured.html, screenshot, productImage, affiliateUrl: affiliateLink, opengraph: captured.opengraph }),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `Falha ao enviar (HTTP ${response.status}).`);
-    setStatus(data.status === 'duplicate' ? 'Este produto já estava na fila de processamento.' : 'Oferta enviada! Acompanhe em Fontes → Extensão do Chrome no Manager.', 'ok');
+    setStatus(data.status === 'duplicate' ? 'Este produto já estava na fila de processamento.' : 'Oferta enviada! Acompanhe em Fontes → Extensão Navegador no Manager.', 'ok');
     resetPreview();
     loadHistory();
   } catch (error) {

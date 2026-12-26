@@ -606,7 +606,7 @@ export function applyStaticAffiliate(url: string, host: string, settings: Map<st
 
 // ---- orquestração ---------------------------------------------------------------------------------------------------
 
-type QueueItem = { id: number; url: string; opengraph: string; html_key: string | null; screenshot_key: string | null; image_key: string | null; page_title: string | null };
+type QueueItem = { id: number; url: string; opengraph: string; html_key: string | null; screenshot_key: string | null; image_key: string | null; page_title: string | null; affiliate_url: string | null };
 
 async function settingsMap(env: Env): Promise<Map<string, string>> {
   const rows = await env.DB.prepare('SELECT key,value FROM app_settings').all<{ key: string; value: string }>();
@@ -631,7 +631,7 @@ export async function prepareExtensionOffers(env: Env): Promise<void> {
 
 async function claimNext(env: Env): Promise<QueueItem | null> {
   const now = new Date().toISOString(), until = new Date(Date.now() + LEASE_MS).toISOString(), token = crypto.randomUUID();
-  return await env.DB.prepare(`UPDATE discount_queue SET status='leased',lease_token=?,lease_until=?,attempts=attempts+1 WHERE id=(SELECT q.id FROM discount_queue q JOIN extensions e ON e.id=q.extension_id WHERE (q.status='pending' OR (q.status='leased' AND q.lease_until<?)) AND e.enabled=1 ORDER BY q.id ASC LIMIT 1) RETURNING id,url,opengraph,html_key,screenshot_key,image_key,page_title`)
+  return await env.DB.prepare(`UPDATE discount_queue SET status='leased',lease_token=?,lease_until=?,attempts=attempts+1 WHERE id=(SELECT q.id FROM discount_queue q JOIN extensions e ON e.id=q.extension_id WHERE (q.status='pending' OR (q.status='leased' AND q.lease_until<?)) AND e.enabled=1 ORDER BY q.id ASC LIMIT 1) RETURNING id,url,opengraph,html_key,screenshot_key,image_key,page_title,affiliate_url`)
     .bind(token, until, now).first<QueueItem>();
 }
 
@@ -669,7 +669,13 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
   // Shopee: a Publisher.kt da Spider recusa publicar sem o offerLink da nossa própria conta (link de outro afiliado
   // não é aceito); o Worker segue a mesma regra, bloqueando o item em vez de publicar com a URL crua da página.
   let affiliateUrl = item.url;
-  if (store.domain === 'shopee.com.br') {
+  if (item.affiliate_url) {
+    // Mercado Livre: diferente de toda outra loja, o link de afiliado não dá pra montar por código/API — só gerando
+    // pelo componente "Compartilhar" da barra de afiliados, no navegador de verdade do usuário. A extensão já clica,
+    // lê o campo e manda pronto (extension-source.ts valida que só vem daí); usa direto, sem rodar nenhuma lógica
+    // de afiliado abaixo (nem Shopee/AliExpress, nem a transformação estática da Amazon/Magalu/Awin).
+    affiliateUrl = item.affiliate_url;
+  } else if (store.domain === 'shopee.com.br') {
     const shopeeKeyEnc = settings.get(credentialKey('shopee.com.br', 'app_key')), shopeeSecretEnc = settings.get(credentialKey('shopee.com.br', 'app_secret'));
     if (!shopeeKeyEnc || !shopeeSecretEnc) { await finish(env, item.id, 'failed', 'Configure as credenciais de afiliado da Shopee (Loja → Credenciais) para publicar itens dessa loja.'); return; }
     const shopeeKey = await decrypt(shopeeKeyEnc, env.SETTINGS_ENCRYPTION_KEY), shopeeSecret = await decrypt(shopeeSecretEnc, env.SETTINGS_ENCRYPTION_KEY);
