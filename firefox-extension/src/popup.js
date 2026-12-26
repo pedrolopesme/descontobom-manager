@@ -205,7 +205,9 @@ async function activeTab() {
 
 document.getElementById('options-link').addEventListener('click', (event) => {
   event.preventDefault();
-  chrome.runtime.openOptionsPage();
+  // runtime.openOptionsPage() não abre nada no Firefox for Android (bug aberto desde 2017, nunca corrigido —
+  // bugzilla.mozilla.org/show_bug.cgi?id=1364945); abrir como aba comum funciona em qualquer navegador/plataforma.
+  chrome.tabs.create({ url: chrome.runtime.getURL('src/options.html') });
 });
 
 document.getElementById('history-refresh').addEventListener('click', () => loadHistory());
