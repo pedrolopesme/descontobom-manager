@@ -31,14 +31,32 @@ jobs:
           set -e
           mkdir -p dist
           zip -r "dist/descontobom-extensao-firefox-v${{ steps.version.outputs.version }}.zip" manifest.json icons src -x '*.DS_Store'
+      - name: Assinar na AMO (self-distribution, canal unlisted)
+        id: sign
+        if: ${{ secrets.AMO_API_KEY != '' && secrets.AMO_API_SECRET != '' }}
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_API_KEY }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_API_SECRET }}
+        run: |
+          set -e
+          npx --yes web-ext sign --source-dir . --artifacts-dir signed --channel unlisted \
+            --api-key "$WEB_EXT_API_KEY" --api-secret "$WEB_EXT_API_SECRET"
+          XPI=$(ls signed/*.xpi | head -1)
+          mv "$XPI" "dist/descontobom-extensao-firefox-v${{ steps.version.outputs.version }}.xpi"
+          echo "signed=1" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: descontobom-extensao-firefox
-          path: firefox-extension/dist/*.zip
+          path: firefox-extension/dist/*
       - name: Publicar release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "ext-ff-v${{ steps.version.outputs.version }}" dist/*.zip \
+          if [ "${{ steps.sign.outputs.signed }}" = "1" ]; then
+            NOTES="Build automático a partir do commit ${{ github.sha }}. Assinado pela Mozilla (self-distribution/unlisted): baixe o .xpi e instale direto — \"Instalar extensão de um arquivo\" no Firefox for Android (ver README), ou arraste no Firefox desktop. O .zip continua disponível pra quem prefere carregar via about:debugging (complemento temporário)."
+          else
+            NOTES="Build automático a partir do commit ${{ github.sha }}. Não assinado (ver README): carregue via about:debugging#/runtime/this-firefox → Carregar complemento temporário (desktop) ou web-ext run -t firefox-android (mobile, via ADB)."
+          fi
+          gh release create "ext-ff-v${{ steps.version.outputs.version }}" dist/* \
             --title "Extensão do Firefox v${{ steps.version.outputs.version }}" \
-            --notes "Build automático a partir do commit ${{ github.sha }}. Não assinado (ver README): carregue via about:debugging#/runtime/this-firefox → Carregar complemento temporário (desktop) ou web-ext run -t firefox-android (mobile, via ADB)."
+            --notes "$NOTES"
