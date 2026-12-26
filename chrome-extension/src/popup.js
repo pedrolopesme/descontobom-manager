@@ -79,7 +79,15 @@ function captureFn() {
     const src = el.getAttribute('src');
     if (src && /^https?:\/\//i.test(src)) { amazonImage = src; break; }
   }
-  return { html, opengraph, jsonLdImage, amazonImage, title: document.title || '' };
+  // AliExpress não tem og:title/og:description e o og:image é um genérico fixo da marca (logo vermelho) pra todo
+  // produto (og:type vem "activity", não "product"), sem JSON-LD — mesma situação de offer-pipeline.ts::
+  // extractAliExpressImage; a foto real está no carrossel principal, <img class="aec-image mainImage--xxxxx">
+  // (o sufixo é um hash de build que muda a cada deploy do front-end, então casa só pela presença das duas
+  // classes), pega o primeiro (capa do produto).
+  const aliImg = document.querySelector('img.aec-image[class*="mainImage"]');
+  const aliSrc = aliImg ? aliImg.getAttribute('src') : '';
+  const aliexpressImage = aliSrc && /^https?:\/\//i.test(aliSrc) ? aliSrc : '';
+  return { html, opengraph, jsonLdImage, amazonImage, aliexpressImage, title: document.title || '' };
 }
 
 /** Mesma checagem de domínio/apelidos do Mercado Livre em store-settings.ts/extension-source.ts (backend). */
@@ -247,11 +255,12 @@ sendButton.addEventListener('click', async () => {
     // o fetch de servidor que o Manager faria depois; sem ela embutida, o Manager ainda tenta pela mesma URL (Amazon,
     // JSON-LD ou og:image). Mesma prioridade do Worker (offer-pipeline.ts::processOne): #landingImage da Amazon (que
     // não tem og:image nem JSON-LD confiável) > JSON-LD schema.org/Product (várias lojas, ex.: Natura, têm um
-    // og:image genérico da marca — o logo, não o produto) > og:image. Mostrar essa prioridade já na prévia evita
-    // enviar uma foto diferente da que o Manager de fato vai usar pra publicar.
+    // og:image genérico da marca — o logo, não o produto) > carrossel principal da AliExpress (og:image lá também é
+    // genérico, igual Natura, mas sem JSON-LD) > og:image. Mostrar essa prioridade já na prévia evita enviar uma
+    // foto diferente da que o Manager de fato vai usar pra publicar.
     let productImage = null;
     const ogImage = captured.opengraph['og:image'];
-    const imageUrl = captured.amazonImage || captured.jsonLdImage || (ogImage && /^https?:\/\//i.test(ogImage) ? ogImage : '');
+    const imageUrl = captured.amazonImage || captured.jsonLdImage || captured.aliexpressImage || (ogImage && /^https?:\/\//i.test(ogImage) ? ogImage : '');
     if (imageUrl) {
       setStatus('Buscando a imagem do produto…');
       try {

@@ -6,9 +6,46 @@ import {
   staticTags, mergeTags, priceLooksValid, matchStore, offerSlug, parseVisionProduct,
   fallbackDescriptionHtml, visionExtract, mirrorImage, firstDynamicImageUrl, prepareExtensionOffers,
   parseStructuredDetails, fetchStructuredDetails, shopeeItemId, shopeeAffiliateUrl,
-  aliexpressProductId, aliexpressAffiliateUrl,
+  aliexpressProductId, aliexpressAffiliateUrl, extractAliExpressImage,
   amazonAffiliateUrl, awinAffiliateUrl, magaluAffiliateUrl, applyStaticAffiliate, jsonLdProductImage,
 } from '../src/offer-pipeline.ts';
+
+// Polyfill mínimo do HTMLRewriter (só existe no runtime real dos Workers, não em Node) — usado pelos extratores de
+// imagem/JSON-LD do offer-pipeline.ts (extractAmazonImage, extractJsonLdProductImage, extractAliExpressImage).
+// Cobre só os dois padrões de seletor que esse arquivo usa: tag solta ("img") e tag com um atributo exato
+// ("script[type=\"application/ld+json\"]"); suficiente pros testes, não é um parser de HTML de verdade.
+globalThis.HTMLRewriter = class {
+  #rules = [];
+  on(selector, handlers) { this.#rules.push({ selector, handlers }); return this; }
+  transform(response) {
+    const rules = this.#rules;
+    return new Response(new ReadableStream({
+      async start(controller) {
+        const html = await response.text();
+        for (const { selector, handlers } of rules) {
+          const m = /^(\w+)(?:\[(\w[\w-]*)="([^"]*)"\])?$/.exec(selector.trim());
+          if (!m) continue;
+          const [, tag, attrName, attrValue] = m;
+          const tagRe = new RegExp(`<${tag}\\b([^>]*)>`, 'gi');
+          let match;
+          while ((match = tagRe.exec(html))) {
+            const attrs = {};
+            const attrRe = /([\w-]+)\s*=\s*"([^"]*)"/g;
+            let am; while ((am = attrRe.exec(match[1]))) attrs[am[1]] = am[2];
+            if (attrName && attrs[attrName] !== attrValue) continue;
+            if (handlers.element) handlers.element({ getAttribute: (n) => attrs[n] ?? null });
+            if (handlers.text) {
+              const closeIdx = html.indexOf(`</${tag}>`, tagRe.lastIndex);
+              const content = closeIdx >= 0 ? html.slice(tagRe.lastIndex, closeIdx) : '';
+              handlers.text({ text: content });
+            }
+          }
+        }
+        controller.close();
+      },
+    }));
+  }
+};
 
 // ---- funções puras --------------------------------------------------------------------------------------------
 
@@ -236,6 +273,15 @@ test('jsonLdProductImage: acha a imagem no JSON-LD schema.org/Product (igual Pro
   assert.equal(
     jsonLdProductImage({ '@graph': [{ '@type': 'WebSite' }, { '@type': 'Product', image: 'https://cdn.loja.example/no-grafo.jpg' }] }),
     'https://cdn.loja.example/no-grafo.jpg',
+  );
+});
+
+test('extractAliExpressImage: acha a foto no carrossel principal (regressão: publicação 2000037681, og:image é o logo genérico pra todo produto)', async () => {
+  assert.equal(await extractAliExpressImage('<img class="thumbImage--abc" src="https://ae.example/thumb.jpg">'), null); // thumbnail, não o carrossel principal
+  assert.equal(await extractAliExpressImage('<img class="aec-image" src="https://ae.example/sem-mainimage.jpg">'), null); // sem a classe mainImage
+  assert.equal(
+    await extractAliExpressImage('<div class="swiper-slide"><img class="aec-image mainImage--c5g3ygxE" src="https://ae-pic-a1.aliexpress-media.com/kf/real.jpg"></div><img class="aec-image mainImage--c5g3ygxE" src="https://ae-pic-a1.aliexpress-media.com/kf/outra-foto.jpg">'),
+    'https://ae-pic-a1.aliexpress-media.com/kf/real.jpg', // pega a primeira ocorrência (primeiro slide do carrossel)
   );
 });
 
@@ -566,6 +612,61 @@ test('imagem: prioriza a foto já buscada pela extensão (image_key) sobre o og:
   const [, publishBody] = calls.find(([kind]) => kind === 'publish');
   assert.match(publishBody.seo.picture, /^https:\/\/firebasestorage\.googleapis\.com\/v0\/b\/amadeus-632a3\.appspot\.com\/o\/extensao-chrome%2F/);
   assert.equal(publishBody.images[0].url, publishBody.seo.picture);
+});
+
+test('imagem: AliExpress ignora image_key e og:image (ambos podem ser o logo genérico da marca) e extrai a foto real do HTML (regressão: publicação 2000037681, Smartwatch D20 publicado com o logo da AliExpress)', async (t) => {
+  const { dbSql, catalogSql, db, catalogDb } = databases();
+  const { SETTINGS_ENCRYPTION_KEY, encrypt } = await encryptedSettings();
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const account = JSON.stringify({ client_email: 'spider@example.iam.gserviceaccount.com', private_key: pem });
+  const env = { DB: db, CATALOG_DB: catalogDb, SETTINGS_ENCRYPTION_KEY, FIREBASE_SERVICE_ACCOUNT: account };
+
+  dbSql.prepare('INSERT INTO extensions(id,name,key_hash,enabled,created_at) VALUES(?,?,?,1,?)').run('ext-1', 'X', 'hash', new Date().toISOString());
+  const now = new Date().toISOString();
+  dbSql.prepare("INSERT INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,image_key,page_title,created_at,status) VALUES(?,?,?,?,?,?,?,?,'pending')")
+    .run('ext-1', 'https://pt.aliexpress.com/item/1005012210241010.html', JSON.stringify({ 'og:image': 'https://ae-pic-a1.aliexpress-media.com/kf/logo-generico.png' }), 'extensoes/ext-1/pagina.html', 'extensoes/ext-1/print.png', 'extensoes/ext-1/foto-errada.webp', 'Smartwatch D20', now);
+  for (const [key, value] of Object.entries({ siteUrl: 'https://descontobom.com', visionModel: 'test/vision', editorModel: 'test/editor', categoryEnabled: '0', editorTags: '0', editorSeoTitle: '0', editorSeoDescription: '0' })) dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run(key, value);
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('visionApiKey', await encrypt('openrouter-key'));
+  dbSql.prepare('INSERT INTO app_settings(key,value) VALUES(?,?)').run('siteApiKey', await encrypt('site-key'));
+  catalogSql.prepare("INSERT INTO stores(id,name,domain) VALUES(1,'AliExpress','aliexpress.com')").run();
+
+  const screenshotPng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const wrongImageWebp = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0]); // o logo genérico, se o pipeline cair nele por engano
+  const html = '<meta property="og:image" content="https://ae-pic-a1.aliexpress-media.com/kf/logo-generico.png"><img class="aec-image mainImage--c5g3ygxE" src="https://ae-pic-a1.aliexpress-media.com/kf/real.jpg">';
+  env.DISCOUNT_UPLOADS = {
+    get: async key => {
+      if (key === 'extensoes/ext-1/print.png') return { arrayBuffer: async () => screenshotPng.buffer };
+      if (key === 'extensoes/ext-1/pagina.html') return { text: async () => html };
+      if (key === 'extensoes/ext-1/foto-errada.webp') return { arrayBuffer: async () => wrongImageWebp.buffer }; // nunca deveria ser lida
+      return null;
+    },
+  };
+
+  const calls = [];
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u === 'https://descontobom.com/api/promotions') { calls.push(['publish', JSON.parse(init.body)]); return new Response('', { status: 201 }); }
+    if (u === 'https://oauth2.googleapis.com/token') { calls.push(['oauth', u]); return Response.json({ access_token: 'tok-123' }); }
+    if (u.startsWith('https://storage.googleapis.com/upload/storage/v1/b/')) { calls.push(['upload', u]); return new Response('{}', { status: 200 }); }
+    if (u === 'https://ae-pic-a1.aliexpress-media.com/kf/real.jpg') { calls.push(['real-image', u]); return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0, 0, 0]), { status: 200 }); }
+    if (u === 'https://ae-pic-a1.aliexpress-media.com/kf/logo-generico.png') { calls.push(['logo-generico', u]); throw new Error('não deveria baixar o og:image genérico da AliExpress'); }
+    const body = JSON.parse(init.body);
+    if (Array.isArray(body.messages[0].content)) { calls.push(['vision', u]); return Response.json({ choices: [{ message: { content: JSON.stringify({ is_product_page: true, name: 'Smartwatch D20', price_current: 36.85, price_original: 37.99 }) } }] }); }
+    calls.push(['unexpected', u]);
+    throw new Error('chamada inesperada: ' + u);
+  };
+
+  await prepareExtensionOffers(env);
+
+  const row = dbSql.prepare('SELECT status,error FROM discount_queue WHERE id=1').get();
+  assert.equal(row.status, 'done'); assert.equal(row.error, null);
+  assert.ok(calls.some(([kind]) => kind === 'real-image')); // extraiu e baixou a foto real do HTML
+  assert.ok(!calls.some(([kind]) => kind === 'logo-generico')); // nunca tentou o og:image genérico
+  const [, publishBody] = calls.find(([kind]) => kind === 'publish');
+  assert.match(publishBody.seo.picture, /^https:\/\/firebasestorage\.googleapis\.com\/v0\/b\/amadeus-632a3\.appspot\.com\/o\/extensao-chrome%2F/);
 });
 
 test('imagem: og:image sem protocolo ("//cdn.../foto.jpg", ex.: Lojas Renner) é normalizado pra https:// antes de baixar (regressão: oferta publicada sem foto)', async (t) => {

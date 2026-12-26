@@ -373,6 +373,27 @@ export async function extractAmazonImage(html: string): Promise<string | null> {
   return found;
 }
 
+/** AliExpress não tem og:title/og:description e o og:image é um genérico fixo da marca pra todo produto (og:type vem
+ * "activity", não "product" — o bloco de Open Graph parece pensado pra uma página de atividade/promo qualquer, não
+ * pra PDP; confirmado direto num HTML capturado: publicação 2000037681, Smartwatch D20, veio com o logo vermelho da
+ * AliExpress em vez da foto do produto). A foto real está no carrossel principal, <img class="aec-image …
+ * mainImage--xxxxx">: o sufixo depois de "mainImage--" é um hash de build (CSS module) que muda a cada deploy do
+ * front-end da AliExpress, então casa só pela presença das duas classes, não pelo nome completo. Pega a primeira
+ * ocorrência (primeiro slide do carrossel = foto de capa do produto). */
+export async function extractAliExpressImage(html: string): Promise<string | null> {
+  let found: string | null = null;
+  await new HTMLRewriter().on('img', {
+    element(el) {
+      if (found) return;
+      const cls = el.getAttribute('class') || '';
+      if (!cls.includes('aec-image') || !cls.includes('mainImage')) return;
+      const src = el.getAttribute('src');
+      if (src && /^https?:\/\//i.test(src)) found = src;
+    },
+  }).transform(new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })).text();
+  return found;
+}
+
 /** Primeira URL http(s) de um valor de JSON-LD "image": pode vir como string única ou como array (schema.org aceita
  * os dois); usa o primeiro item válido do array. */
 function jsonLdImageUrl(value: unknown): string | null {
@@ -752,11 +773,16 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
   if (needsImage) {
     const firebase = await firebaseConfig(env);
     if (firebase) {
-      // Prioridade, igual ProductExtractor.kt::picture: imagem já buscada pela própria extensão no navegador do
-      // usuário (funciona mesmo em CDNs com antibot, ex.: Magalu) > extração específica da Amazon (que não tem
-      // og:image nem JSON-LD confiável) > JSON-LD schema.org/Product do HTML (várias lojas, ex.: Natura, têm um
-      // og:image genérico da marca — o logo, não o produto — mas o JSON-LD da própria página tem a foto certa) >
-      // URL do og:image (último recurso, só quando nada acima achou nada).
+      // Prioridade, igual ProductExtractor.kt::picture, com uma exceção: AliExpress (og:type "activity", og:image
+      // genérico da marca pra todo produto, sem JSON-LD — publicação 2000037681 publicou com o logo da AliExpress
+      // em vez da foto por causa disso) tem prioridade própria, antes até de confiar na imagem que a extensão já
+      // buscou: o CDN de imagem da AliExpress não bloqueia fetch de servidor (diferente da Magalu/Akamai, onde o
+      // byte já buscado pela extensão é a única saída), então vale mais extrair a foto certa do HTML do que confiar
+      // num image_key que pode ter vindo do mesmo og:image genérico (extensões antigas, antes desse fix). Pro resto:
+      // imagem já buscada pela própria extensão no navegador do usuário (funciona mesmo em CDNs com antibot, ex.:
+      // Magalu) > extração específica da Amazon (que não tem og:image nem JSON-LD confiável) > JSON-LD
+      // schema.org/Product do HTML (várias lojas, ex.: Natura, têm um og:image genérico da marca — o logo, não o
+      // produto — mas o JSON-LD da própria página tem a foto certa) > URL do og:image (último recurso).
       let htmlText: string | null = null;
       const html = async () => {
         if (htmlText !== null) return htmlText || null;
@@ -764,7 +790,11 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
         htmlText = htmlObj ? await htmlObj.text() : '';
         return htmlText || null;
       };
-      if (item.image_key) pictureUrl = await uploadStoredImage(env, item.image_key, firebase);
+      if (store.domain === 'aliexpress.com') {
+        const text = await html();
+        if (text) { const aliImage = await extractAliExpressImage(text); if (aliImage) pictureUrl = await mirrorImage(aliImage, firebase); }
+      }
+      if (!pictureUrl && item.image_key) pictureUrl = await uploadStoredImage(env, item.image_key, firebase);
       if (!pictureUrl && host.endsWith('amazon.com.br')) {
         const text = await html();
         if (text) { const amazonImage = await extractAmazonImage(text); if (amazonImage) pictureUrl = await mirrorImage(amazonImage, firebase); }
