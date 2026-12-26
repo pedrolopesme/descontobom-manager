@@ -9,11 +9,12 @@ const read=async n=>compile(await readFile(new URL('../src/'+n+'.ts',import.meta
 const admin=uri(await read('admin')),cryptoModule=uri(await read('crypto'));
 const uploadModule=uri((await read('upload')).replace("'./crypto.ts'",JSON.stringify(cryptoModule)));
 const extensionSource=await import(uri((await read('extension-source')).replace("'./admin'",JSON.stringify(admin)).replace("'./crypto'",JSON.stringify(cryptoModule)).replace("'./upload'",JSON.stringify(uploadModule)).replace("import qrcode from 'qrcode-generator';","const qrcode=()=>({addData(){},make(){},createSvgTag:()=>'<svg></svg>'});")));
-const {extensionCapture,extensionSubmissions,extensionSourcePage,parseCaptureBody,validCaptureUrl,pngBytesFromDataUrl,imageBytesFromDataUrl}=extensionSource;
+const {spiderExtensionStatus,extensionCapture,extensionSubmissions,extensionSourcePage,parseCaptureBody,validCaptureUrl,pngBytesFromDataUrl,imageBytesFromDataUrl}=extensionSource;
 
 function database(){
  const sql=new DatabaseSync(':memory:');
  sql.exec(`
+  CREATE TABLE spiders(id TEXT PRIMARY KEY,key_hash TEXT,enabled INTEGER);
   CREATE TABLE extensions(id TEXT PRIMARY KEY,name TEXT,key_hash TEXT UNIQUE,enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT,last_seen TEXT);
   CREATE TABLE extension_keys(extension_id TEXT PRIMARY KEY,encrypted_key TEXT NOT NULL);
   CREATE TABLE discount_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,extension_id TEXT NOT NULL,url TEXT NOT NULL,opengraph TEXT NOT NULL DEFAULT '{}',html_key TEXT,screenshot_key TEXT,image_key TEXT,page_title TEXT,affiliate_url TEXT,status TEXT NOT NULL DEFAULT 'pending',lease_token TEXT,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,site_url TEXT,created_at TEXT NOT NULL,completed_at TEXT);
@@ -79,8 +80,8 @@ test('responde ao preflight CORS e inclui o cabeçalho em toda resposta (fetch d
 test('aceita um envio autenticado, recusa chave errada e detecta duplicata', async () => {
  const {sql,db}=database(); await setupExtension(sql); const env={DB:db};
  const body={url:'https://loja.example/p/123',title:'Produto X',html:'<html>produto</html>',screenshot:png,opengraph:{'og:title':'Produto X'}};
- let r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued'});
- r=await extensionCapture(captureReq(body),env); assert.deepEqual(await r.json(),{ok:true,status:'duplicate'});
+ let r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued',id:1});
+ r=await extensionCapture(captureReq(body),env); assert.deepEqual(await r.json(),{ok:true,status:'duplicate',id:1});
  r=await extensionCapture(captureReq(body,'00000000-0000-4000-8000-000000000000'),env); assert.equal(r.status,401);
  const row=sql.prepare("SELECT extension_id,url,status,page_title FROM discount_queue WHERE extension_id='ext-1'").get();
  assert.equal(row.url,'https://loja.example/p/123'); assert.equal(row.status,'pending'); assert.equal(row.page_title,'Produto X');
@@ -90,7 +91,7 @@ test('imagem do produto (buscada pela própria extensão) sobe pro R2 e fica com
  const {sql,db}=database(); await setupExtension(sql);
  const put=[]; const env={DB:db,DISCOUNT_UPLOADS:{put:async(key,bytes,opts)=>{put.push({key,bytes,opts})}}};
  const body={url:'https://loja.example/p/456',title:'Produto Y',html:'',screenshot:null,productImage:jpeg,opengraph:{}};
- const r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued'});
+ const r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued',id:1});
  const row=sql.prepare("SELECT image_key FROM discount_queue WHERE url='https://loja.example/p/456'").get();
  assert.match(row.image_key,/^extensoes\/ext-1\/.+\.jpg$/);
  assert.equal(put.length,1); assert.equal(put[0].key,row.image_key); assert.equal(put[0].opts.httpMetadata.contentType,'image/jpeg');
@@ -102,7 +103,7 @@ test('imagem do produto malformada (sem assinatura de imagem reconhecida) não d
  const put=[]; const env={DB:db,DISCOUNT_UPLOADS:{put:async(key,bytes,opts)=>{put.push({key,bytes,opts})}}};
  const lixo='data:image/jpeg;base64,'+Buffer.from([1,2,3,4]).toString('base64'); // base64 válido, mas sem assinatura de imagem nenhuma
  const body={url:'https://loja.example/p/789',title:'Produto Z',html:'',screenshot:null,productImage:lixo,opengraph:{}};
- const r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued'});
+ const r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued',id:1});
  const row=sql.prepare("SELECT image_key FROM discount_queue WHERE url='https://loja.example/p/789'").get();
  assert.equal(row.image_key,null); assert.equal(put.length,0);
 });
@@ -139,7 +140,7 @@ test('Mercado Livre vai pra fila do Telegram/Spider quando a extensão não acho
 test('Mercado Livre vai pra fila própria (discount_queue) quando a extensão já achou o link de afiliado (clicou em Compartilhar e leu o campo)', async () => {
  const {sql,db}=database(); await setupExtension(sql); const env={DB:db};
  const body={url:'https://produto.mercadolivre.com.br/MLB-123-exemplo',title:'Produto ML',html:'<html></html>',screenshot:png,opengraph:{},affiliateUrl:'https://meli.la/1o9d2Hj'};
- const r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued'});
+ const r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued',id:1});
  assert.equal(sql.prepare("SELECT count(*) AS n FROM telegram_source_queue").get().n,0); // não foi pra Spider
  const row=sql.prepare("SELECT url,affiliate_url,status FROM discount_queue WHERE extension_id='ext-1'").get();
  assert.equal(row.url,body.url); assert.equal(row.affiliate_url,'https://meli.la/1o9d2Hj'); assert.equal(row.status,'pending');
@@ -156,11 +157,11 @@ test('affiliateUrl de uma página que não é Mercado Livre é ignorado (só o M
 test('Magazine Luiza vai pra fila própria (discount_queue), igual a qualquer outra loja: o bypass de imagem da extensão resolveu o bloqueio da Akamai', async () => {
  const {sql,db}=database(); await setupExtension(sql); const env={DB:db};
  const body={url:'https://www.magazineluiza.com.br/cadeira-escritorio/p/ak0c0ah/mo/cdpd/',title:'Cadeira',html:'<html></html>',screenshot:png,opengraph:{}};
- let r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued'});
+ let r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued',id:1});
  assert.equal(sql.prepare("SELECT count(*) AS n FROM telegram_source_queue").get().n,0); // nada no Telegram/Spider
  const row=sql.prepare("SELECT extension_id,url,status,page_title FROM discount_queue WHERE extension_id='ext-1'").get();
  assert.equal(row.url,body.url); assert.equal(row.status,'pending'); assert.equal(row.page_title,'Cadeira');
- r=await extensionCapture(captureReq(body),env); assert.deepEqual(await r.json(),{ok:true,status:'duplicate'}); // mesma URL pendente
+ r=await extensionCapture(captureReq(body),env); assert.deepEqual(await r.json(),{ok:true,status:'duplicate',id:1}); // mesma URL pendente
  // variantes do domínio (www, apelido magalu.com) também entram na fila própria normalmente
  for (const url of ['https://magazineluiza.com.br/outro-produto','https://www.magalu.com/produto-x']) {
   await extensionCapture(captureReq({ ...body, url }), env);
@@ -218,7 +219,7 @@ test('cadastra extensão com chave personalizada (não precisa ser UUID): autent
  assert.match(html,/class="key-qr"/); // QR code da chave, pra ler com a câmera do celular
 
  const capture=await extensionCapture(new Request('https://manager.example/api/extension/capture',{method:'POST',headers:{'x-api-key':'meu-tablet-2026','Content-Type':'application/json'},body:JSON.stringify({url:'https://loja.example/p/1'})}),env);
- assert.equal(capture.status,200); assert.deepEqual(await capture.json(),{ok:true,status:'queued'});
+ assert.equal(capture.status,200); assert.deepEqual(await capture.json(),{ok:true,status:'queued',id:1});
 
  const id=sql.prepare("SELECT id FROM extensions WHERE name='Tablet do Pedro'").get().id;
  const viewRes=await extensionSourcePage(new Request(`https://manager.example/fontes/extensao-chrome/chave?id=${id}`),env,{});
@@ -262,4 +263,15 @@ test('imagem do produto enviado pela extensão fica oculta por padrão (botão c
  const html=await res.text();
  assert.doesNotMatch(html,/<img[^>]*src="\/fontes\/extensao-chrome\/captura/); // nada carrega a imagem sem clique
  assert.match(html,new RegExp(`class="ext-thumb-toggle" data-thumb-src="/fontes/extensao-chrome/captura\\?id=${id}&amp;tipo=print"`));
+});
+
+test('Spider autenticada acompanha o envio específico e suas falhas',async()=>{
+ const {sql,db}=database(); await setupExtension(sql); const spiderKey='12345678-1234-4123-8123-abcdef012346';
+ sql.prepare('INSERT INTO spiders(id,key_hash,enabled) VALUES(?,?,1)').run('spider-1',await hash(spiderKey));
+ const sent=await extensionCapture(captureReq({url:'https://loja.example/item'}),{DB:db});const {id}=await sent.json();
+ sql.prepare("UPDATE discount_queue SET status='failed',error='Preço ausente' WHERE id=?").run(id);
+ const req=key=>new Request(`https://manager.example/api/spider/extension-status?id=${id}`,{headers:{'x-api-key':key}});
+ assert.equal((await spiderExtensionStatus(req(extKey),{DB:db})).status,401);
+ const response=await spiderExtensionStatus(req(spiderKey),{DB:db});assert.equal(response.status,200);
+ const {item}=await response.json();assert.equal(item.id,id);assert.equal(item.status,'failed');assert.equal(item.error,'Preço ausente');
 });

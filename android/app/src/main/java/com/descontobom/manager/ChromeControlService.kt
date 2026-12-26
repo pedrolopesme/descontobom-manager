@@ -323,6 +323,22 @@ class ChromeControlService : AccessibilityService() {
         return !r.isEmpty && tap(r.exactCenterX(), r.exactCenterY())
     }
 
+    /** Aciona a última ocorrência exata: no menu do Firefox o resumo e a extensão têm o mesmo nome. */
+    suspend fun clickLastExactText(label: String): Boolean {
+        var target: AccessibilityNodeInfo? = null
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 70 || node.className?.toString() == "android.webkit.WebView") return
+            if (node.text?.toString()?.trim() == label) target = node
+            for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
+        }
+        walk(rootInActiveWindow, 0)
+        var node = target ?: return false
+        while (!node.isClickable && node.parent != null) node = node.parent
+        if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        val rect = Rect().also { node.getBoundsInScreen(it) }
+        return !rect.isEmpty && tapAt(rect.exactCenterX(), rect.exactCenterY())
+    }
+
     /** Primeira linha de sugestão da barra cujo texto começa com [prefix] (ou o ancestral clicável dela). */
     private fun findSuggestion(prefix: String): AccessibilityNodeInfo? {
         var found: AccessibilityNodeInfo? = null

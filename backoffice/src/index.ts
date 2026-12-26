@@ -5,7 +5,7 @@ import { partnerAnalytics } from './partner-analytics';
 import { searchConsole } from './search-console';
 import { analytics, analyticsScript } from './analytics';
 import { telegramWebhook, telegramQueue, telegramSourcePage } from './telegram-source';
-import { extensionCapture, extensionSubmissions, extensionSourcePage, cleanExtensionCaptures } from './extension-source';
+import { extensionCapture, extensionSubmissions, spiderExtensionStatus, extensionSourcePage, cleanExtensionCaptures } from './extension-source';
 import { prepareExtensionOffers } from './offer-pipeline';
 import { manualQueuePage } from './manual-queue';
 import { logStreamScript } from './log-stream';
@@ -59,6 +59,7 @@ const worker = { async fetch(request: Request, env: Env): Promise<Response> {
  if (new URL(request.url).pathname === '/api/extension/capture') { try { return await extensionCapture(request,env); } catch(e) { console.error('Extension capture failed',e); return Response.json({error:'Serviço indisponível'},{status:503,headers:{'Cache-Control':'no-store'}}); } }
  if (new URL(request.url).pathname === '/api/extension/submissions') { try { return await extensionSubmissions(request,env); } catch(e) { console.error('Extension submissions failed',e); return Response.json({error:'Serviço indisponível'},{status:503,headers:{'Cache-Control':'no-store'}}); } }
  if (new URL(request.url).pathname === '/api/telegram/source') return telegramWebhook(request,env);
+ if (new URL(request.url).pathname === '/api/spider/extension-status') return spiderExtensionStatus(request,env);
  if (new URL(request.url).pathname === '/api/spider/telegram-queue') return telegramQueue(request,env);
  if (!auth(request, env)) return new Response('Autenticação necessária', { status:401, headers:{'WWW-Authenticate':'Basic realm="DescontoBom Manager", charset="UTF-8"','Cache-Control':'no-store'} });
  const url=new URL(request.url);

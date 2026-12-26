@@ -29,3 +29,4 @@ test('configuração de rolagens é salva por loja sem alterar os tempos',async(
  const saved=e.writes.find(s=>s.sql.startsWith('INSERT INTO store_options'));assert.deepEqual(JSON.parse(saved.args[4]),{settleMinMs:25000,visionScrollCount:7});
  const e2=env();assert.equal((await storeSettings(post({visionScrollCount:'11'}),e2,{})).status,400);assert.equal(e2.writes.length,0);
 });
+test('oferece e salva a leitura por extensão sem alterar o esquema de lojas',async()=>{const e=env();const get=await storeSettings(new Request('https://manager.example/loja?domain=shopee.com.br'),e,{});assert.match(await get.text(),/Extensão do Navegador/);const r=await storeSettings(post({visionMode:'extension'}),e,{});assert.equal(r.status,303);assert.ok(e.writes.some(x=>x.args[0]==='storeReadingMethod:shopee.com.br'&&x.args[1]==='extension'));});

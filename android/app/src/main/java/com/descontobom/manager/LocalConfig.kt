@@ -50,6 +50,7 @@ data class StoreEntry(
     val aliases: List<String> = emptyList(),
     /** Escolha do usuário para o Vision Crawler (Chrome + IA) nesta loja; null = usa o padrão da loja. */
     val visionMode: Boolean? = null,
+    val readingMethod: String? = null,
     /** Padrão do app para esta loja (vem do código, não do que está salvo). */
     val visionByDefault: Boolean = false,
     /** Origens da imagem da publicação, só as habilitadas e na ordem de tentativa (a primeira que entregar vence). */
@@ -124,7 +125,7 @@ data class LocalConfig(val sources: List<SourceEntry> = emptyList(), val stores:
                 val known = s.urls.map { it.url }.toSet()
                 b.copy(enabled = s.enabled, urls = s.urls + b.urls.filter { it.url !in known }, maxOffers = s.maxOffers)
             }
-            val stores = base.stores.map { b -> saved.stores.firstOrNull { it.domain == b.domain }?.let { b.copy(enabled = it.enabled, maxProducts = it.maxProducts, windowMinutes = it.windowMinutes, visionMode = it.visionMode, imageSources = it.imageSources, visionTimingOverrides = it.visionTimingOverrides) } ?: b }
+            val stores = base.stores.map { b -> saved.stores.firstOrNull { it.domain == b.domain }?.let { b.copy(enabled = it.enabled, maxProducts = it.maxProducts, windowMinutes = it.windowMinutes, visionMode = it.visionMode, readingMethod = it.readingMethod, imageSources = it.imageSources, visionTimingOverrides = it.visionTimingOverrides) } ?: b }
             return LocalConfig(sources, stores)
         }
 

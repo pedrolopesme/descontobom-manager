@@ -289,6 +289,21 @@ class Pipeline(private val ctx: Context) {
                             val storeName = storeEntry?.name ?: current.storeFor(host)?.name ?: host
                             PipelineState.item(promo.url, storeName) { it.copy(name = host, status = ItemStatus.Reading) }
                             try {
+                                if (current.storeFor(host)?.readingMethod == "extension") {
+                                    if (limit != null && extracted.incrementAndGet() > limit) { oneDone(); return }
+                                    if (limit == null) extracted.incrementAndGet()
+                                    val outcome = BrowserExtension.publish(ctx, promo.url)
+                                    val success = outcome.error == null && !outcome.siteUrl.isNullOrBlank()
+                                    PipelineState.item(promo.url) { it.copy(status = if (success) ItemStatus.Done else ItemStatus.Failed, detail = outcome.error.orEmpty(), siteUrl = outcome.siteUrl) }
+                                    PipelineState.state.update { if (success) it.copy(products = it.products + 1, published = it.published + 1) else it.copy(failed = it.failed + 1) }
+                                    if (success) {
+                                        DailyStats.increment(ctx)
+                                        if (singleUrl == null) synchronized(seen) { seen.mark(promo.url) }
+                                    }
+                                    PipelineState.log(if (success) "Extensão: oferta publicada ${outcome.siteUrl}" else "Extensão: ${outcome.error ?: "publicação sem URL"}")
+                                    oneDone()
+                                    return
+                                }
                                 // Shopee e AliExpress combinam o link de afiliado da API com o preço visual da página.
                                 val shopee = ShopeeApi.handles(host)
                                 val aliexpress = AliExpressApi.handles(host)
@@ -367,7 +382,7 @@ class Pipeline(private val ctx: Context) {
                             val promo = candidates.receive() ?: break
                             val h = UrlUtils.host(promo.url)
                             val st = LocalConfig.load(ctx).storeFor(h)
-                            if (ShopeeApi.handles(h) || AliExpressApi.handles(h) || st?.useVision == true) visionQueue.send(st?.name ?: h, promo) else handle(promo)
+                            if (st?.readingMethod == "extension" || ShopeeApi.handles(h) || AliExpressApi.handles(h) || st?.useVision == true) visionQueue.send(st?.name ?: h, promo) else handle(promo)
                         }
                     }
                 }

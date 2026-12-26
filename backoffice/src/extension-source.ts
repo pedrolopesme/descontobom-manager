@@ -175,8 +175,11 @@ export async function extensionCapture(req: Request, env: Env): Promise<Response
   const insert = await env.DB.prepare("INSERT OR IGNORE INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,image_key,page_title,affiliate_url,created_at,status) VALUES(?,?,?,?,?,?,?,?,?,'pending')")
     .bind(ext.id, body.url, JSON.stringify(body.opengraph), htmlKey, screenshotKey, imageKey, body.title || null, affiliateUrl, now).run();
   await env.DB.prepare('UPDATE extensions SET last_seen=? WHERE id=?').bind(now, ext.id).run();
-  if (!insert.meta.changes) return response({ ok: true, status: 'duplicate' });
-  return response({ ok: true, status: 'queued' });
+  if (!insert.meta.changes) {
+    const existing = await env.DB.prepare("SELECT id FROM discount_queue WHERE url=? AND status IN ('pending','leased') ORDER BY id DESC LIMIT 1").bind(body.url).first<{id:number}>();
+    return response({ ok: true, status: 'duplicate', id: existing?.id ?? null });
+  }
+  return response({ ok: true, status: 'queued', id: insert.meta.last_row_id });
 }
 
 /** GET /api/extension/submissions — últimos envios desta extensão, para a lista rápida no popup. */
@@ -345,4 +348,17 @@ export async function extensionSourcePage(request: Request, env: Env, headers: R
     `<section class="card ext-card"><h2>Extensões cadastradas</h2>${rows || '<div class="queue-empty">Nenhuma extensão cadastrada ainda.</div>'}</section>` +
     queueCard(queueRows);
   return new Response(wrap('Fonte Extensão Navegador', body), { headers });
+}
+
+/** Consulta autenticada pela Spider para acompanhar a publicação delegada à extensão. */
+export async function spiderExtensionStatus(req: Request, env: Env): Promise<Response> {
+  if (req.method !== 'GET') return response({error:'Método não permitido'}, 405);
+  const key = req.headers.get('x-api-key') || '';
+  if (!idPattern.test(key)) return response({error:'Não autorizado'}, 401);
+  const spider = await env.DB.prepare('SELECT id FROM spiders WHERE key_hash=? AND enabled=1').bind(await digest(key.toLowerCase())).first();
+  if (!spider) return response({error:'Não autorizado'}, 401);
+  const id = Number(new URL(req.url).searchParams.get('id'));
+  if (!Number.isSafeInteger(id) || id < 1) return response({error:'Envio inválido'}, 400);
+  const row = await env.DB.prepare('SELECT id,url,status,error,site_url FROM discount_queue WHERE id=?').bind(id).first();
+  return row ? response({item:row}) : response({error:'Envio não encontrado'}, 404);
 }

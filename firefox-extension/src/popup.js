@@ -349,7 +349,7 @@ sendButton.addEventListener('click', async () => {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `Falha ao enviar (HTTP ${response.status}).`);
-    setStatus(data.status === 'duplicate' ? 'Este produto já estava na fila de processamento.' : 'Oferta enviada! Acompanhe em Fontes → Extensão Navegador no Manager.', 'ok');
+    setStatus((data.status === 'duplicate' ? 'Este produto já estava na fila de processamento.' : 'Oferta enviada! Acompanhe em Fontes → Extensão Navegador no Manager.') + (Number.isSafeInteger(data.id) ? ` Envio #${data.id}` : ''), 'ok');
     loadHistory();
   } catch (error) {
     setStatus(error instanceof Error ? error.message : 'Não foi possível enviar a oferta.', 'error');
