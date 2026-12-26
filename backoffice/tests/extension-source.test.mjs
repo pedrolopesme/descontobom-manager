@@ -251,3 +251,15 @@ test('trocar chave de uma extensão existente: a antiga para de autenticar, a no
  const newAuth=await extensionCapture(new Request('https://manager.example/api/extension/capture',{method:'POST',headers:{'x-api-key':'nova-chave-pedro','Content-Type':'application/json'},body:JSON.stringify({url:'https://loja.example/p/1'})}),env);
  assert.equal(newAuth.status,200); // chave nova autentica
 });
+
+test('imagem do produto enviado pela extensão fica oculta por padrão (botão com data-thumb-src, sem <img> eager que pesaria a página)', async () => {
+ const {sql,db}=database(); await setupExtension(sql); const env={DB:db};
+ await extensionCapture(captureReq({url:'https://loja.example/p/com-print',title:'Produto com print'}),env);
+ const id=sql.prepare("SELECT id FROM discount_queue WHERE url='https://loja.example/p/com-print'").get().id;
+ sql.prepare("UPDATE discount_queue SET screenshot_key=? WHERE id=?").run('capturas/alguma-chave.png',id);
+
+ const res=await extensionSourcePage(new Request('https://manager.example/fontes/extensao-chrome'),env,{});
+ const html=await res.text();
+ assert.doesNotMatch(html,/<img[^>]*src="\/fontes\/extensao-chrome\/captura/); // nada carrega a imagem sem clique
+ assert.match(html,new RegExp(`class="ext-thumb-toggle" data-thumb-src="/fontes/extensao-chrome/captura\\?id=${id}&amp;tipo=print"`));
+});

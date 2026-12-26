@@ -247,6 +247,22 @@ export const uiScript = String.raw`(() => {
   paint();
  }
 
+// --- Imagens de produtos enviados pela extensão ficam ocultas por padrão (a fila carrega até 100 prints; o botão busca
+// e mostra só quando clicado, e na próxima vez só esconde/mostra de novo, sem refazer a requisição) ---
+ document.addEventListener('click', e => {
+  const b = e.target instanceof Element ? e.target.closest('.ext-thumb-toggle') : null;
+  if (!b) return;
+  let img = b.nextElementSibling;
+  if (!(img instanceof HTMLImageElement)) {
+   img = document.createElement('img');
+   img.className = 'ext-thumb'; img.alt = 'Print da página enviada'; img.src = b.getAttribute('data-thumb-src'); img.hidden = true;
+   b.after(img);
+  }
+  img.hidden = !img.hidden;
+  b.setAttribute('aria-expanded', String(!img.hidden));
+  b.textContent = img.hidden ? '🖼️ Ver imagem' : '🖼️ Ocultar imagem';
+ });
+
  document.addEventListener('submit', e => {
   const f = e.target, sub = e.submitter, msg = (sub && sub.getAttribute('data-confirm-msg')) || (f && f.getAttribute && f.getAttribute('data-confirm-msg'));
   if (!msg) return;
