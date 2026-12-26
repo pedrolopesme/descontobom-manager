@@ -6,54 +6,62 @@
   <style>
     :root { color-scheme: light; }
     * { box-sizing: border-box; }
-    body { margin: 0; width: 340px; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #211a34; background: #fff; }
-    header { display: flex; align-items: center; gap: 10px; padding: 16px 18px; background: #21172f; color: #fff; }
-    header .mark { width: 28px; height: 28px; border-radius: 9px; background: #7131d8; display: grid; place-items: center; font-weight: 800; flex: none; }
-    header strong { font-size: 14px; }
-    header small { display: block; color: #d1b9ed; font-size: 11px; }
-    header .version { margin-left: auto; font-size: 10px; color: #a98fd1; white-space: nowrap; }
-    main { padding: 18px; }
-    p.hint { margin: 0 0 14px; color: #756d80; font-size: 12px; }
-    #page-title { margin: 0 0 12px; font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #page-url { margin: -8px 0 14px; font-size: 11px; color: #756d80; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    button#send { width: 100%; padding: 12px; border: none; border-radius: 9px; background: #7131d8; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+    html { font-size: 14px; }
+    body { margin: 0; width: 340px; font: 1rem/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #211a34; background: #fff; }
+    header { display: flex; align-items: center; gap: 10px; padding: 1.14em 1.28em; background: #21172f; color: #fff; }
+    header .mark { width: 2em; height: 2em; border-radius: .64em; background: #7131d8; display: grid; place-items: center; font-weight: 800; flex: none; }
+    header strong { font-size: 1rem; }
+    header small { display: block; color: #d1b9ed; font-size: .79rem; }
+    header .version { margin-left: auto; font-size: .72rem; color: #a98fd1; white-space: nowrap; }
+    main { padding: 1.28em; }
+    p.hint { margin: 0 0 1em; color: #756d80; font-size: .86rem; }
+    #page-title { margin: 0 0 .86em; font-size: .93rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #page-url { margin: -.57em 0 1em; font-size: .79rem; color: #756d80; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    button#send { width: 100%; padding: .86em; border: none; border-radius: .64em; background: #7131d8; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
     button#send:disabled { background: #c9b6ea; cursor: default; }
-    #preview { margin: 0 0 14px; }
-    #preview-image-box { width: 100%; height: 150px; border: 1px solid #ece8f2; border-radius: 10px; background: #f6f5f9; position: relative; overflow: hidden; margin-bottom: 10px; }
-    #preview-image-box span:not([hidden]) { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; color: #a39cae; }
+    #preview { margin: 0 0 1em; }
+    #preview-image-box { width: 100%; height: 10.7em; border: 1px solid #ece8f2; border-radius: .71em; background: #f6f5f9; position: relative; overflow: hidden; margin-bottom: .71em; }
+    #preview-image-box span:not([hidden]) { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: .86rem; color: #a39cae; }
     #preview-image-box img:not([hidden]) { display: block; width: 100%; height: 100%; object-fit: contain; object-position: center; }
-    #preview label { display: block; font-size: 12px; font-weight: 700; margin-bottom: 4px; }
-    #preview-title { width: 100%; padding: 9px 10px; border: 1px solid #dcd6e3; border-radius: 8px; font: inherit; margin-bottom: 12px; }
-    #preview-affiliate { margin: -4px 0 12px; padding: 8px 10px; border-radius: 8px; font-size: 11.5px; line-height: 1.4; word-break: break-all; }
+    #preview label { display: block; font-size: .86rem; font-weight: 700; margin-bottom: .28em; }
+    #preview-title { width: 100%; padding: .64em .71em; border: 1px solid #dcd6e3; border-radius: .57em; font: inherit; margin-bottom: .86em; }
+    #preview-affiliate { margin: -.28em 0 .86em; padding: .57em .71em; border-radius: .57em; font-size: .82rem; line-height: 1.4; word-break: break-all; }
     #preview-affiliate.ok { background: #e7f6ee; color: #187044; }
     #preview-affiliate.warn { background: #fff3df; color: #8b5905; }
-    .preview-actions { display: flex; gap: 8px; }
-    .preview-actions button { flex: 1; padding: 12px; border: none; border-radius: 9px; font: inherit; font-weight: 700; cursor: pointer; }
+    .preview-actions { display: flex; gap: .57em; }
+    .preview-actions button { flex: 1; padding: .86em; border: none; border-radius: .64em; font: inherit; font-weight: 700; cursor: pointer; }
     .preview-actions button:disabled { opacity: .6; cursor: default; }
     #preview-confirm { background: #7131d8; color: #fff; }
     #preview-cancel { background: #f0ecf7; color: #211a34; }
-    #status { margin-top: 12px; font-size: 12.5px; min-height: 16px; }
+    #status { margin-top: .86em; font-size: .89rem; min-height: 1.14em; }
     #status.ok { color: #187044; }
     #status.error { color: #a32134; }
-    #history { margin: 18px 0 0; border-top: 1px solid #ece8f2; padding-top: 14px; }
-    #history-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-    #history-head span { font-size: 11px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: #756d80; }
-    #history-refresh { border: none; background: none; color: #7131d8; font-size: 13px; cursor: pointer; padding: 2px 6px; }
-    #history-list { display: grid; gap: 6px; max-height: 220px; overflow-y: auto; }
-    .history-empty { color: #a39cae; font-size: 12px; padding: 6px 0; }
-    .history-item { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid #f3f1f7; }
+    #history { margin: 1.28em 0 0; border-top: 1px solid #ece8f2; padding-top: 1em; }
+    #history-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: .57em; }
+    #history-head span { font-size: .79rem; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: #756d80; }
+    #history-refresh { border: none; background: none; color: #7131d8; font-size: .93rem; cursor: pointer; padding: .14em .43em; }
+    #history-list { display: grid; gap: .43em; max-height: 15.7em; overflow-y: auto; }
+    .history-empty { color: #a39cae; font-size: .86rem; padding: .43em 0; }
+    .history-item { display: flex; align-items: center; gap: .57em; padding: .5em 0; border-bottom: 1px solid #f3f1f7; }
     .history-item:last-child { border-bottom: none; }
     .history-info { min-width: 0; flex: 1; display: grid; }
-    .history-info strong { font-size: 12.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .history-info span { font-size: 11px; color: #756d80; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .history-info a { font-size: 11px; font-weight: 700; color: #7131d8; text-decoration: none; }
-    .history-status { flex: none; font-size: 10px; font-weight: 800; padding: 3px 8px; border-radius: 99px; white-space: nowrap; }
+    .history-info strong { font-size: .89rem; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .history-info span { font-size: .79rem; color: #756d80; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .history-info a { font-size: .79rem; font-weight: 700; color: #7131d8; text-decoration: none; }
+    .history-status { flex: none; font-size: .72rem; font-weight: 800; padding: .21em .57em; border-radius: 99px; white-space: nowrap; }
     .history-status.pending { background: #fff3df; color: #8b5905; }
     .history-status.leased { background: #e9f1ff; color: #275da8; }
     .history-status.done { background: #e7f6ee; color: #187044; }
     .history-status.failed { background: #fff0f1; color: #a32134; }
-    footer { padding: 10px 18px 16px; }
-    footer a { font-size: 12px; color: #7131d8; text-decoration: none; font-weight: 650; }
+    footer { padding: .71em 1.28em 1.14em; }
+    footer a { font-size: .86rem; color: #7131d8; text-decoration: none; font-weight: 650; }
+    /* O popup do Firefox for Android (e navegadores móveis em geral) abre em tela cheia, não ancorado como um menu
+       pequeno — sem isso tudo fica minúsculo numa tela de celular/tablet. pointer: coarse identifica telas de toque
+       (sem mouse preciso) independente do tamanho físico da tela; tudo acima está em rem/em, então escala junto. */
+    @media (pointer: coarse) {
+      html { font-size: 20px; }
+      body { width: 100%; max-width: 32rem; margin: 0 auto; }
+    }
   </style>
 </head>
 <body>
