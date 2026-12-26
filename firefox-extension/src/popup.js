@@ -1,5 +1,7 @@
 import { getConfig } from './shared.js';
 
+const AFFILIATE_TIMEOUT_MS = 8000; // teto da espera pelo link de afiliado do Mercado Livre; passou disso, envia sem ele
+
 const statusEl = document.getElementById('status');
 const sendButton = document.getElementById('send');
 const titleEl = document.getElementById('page-title');
@@ -10,9 +12,7 @@ const historyList = document.getElementById('history-list');
 const previewSection = document.getElementById('preview');
 const previewImage = document.getElementById('preview-image');
 const previewImageEmpty = document.getElementById('preview-image-empty');
-const previewTitleInput = document.getElementById('preview-title');
-const previewConfirm = document.getElementById('preview-confirm');
-const previewCancel = document.getElementById('preview-cancel');
+const previewTitle = document.getElementById('preview-title');
 const previewAffiliate = document.getElementById('preview-affiliate');
 
 const STATUS_LABELS = { pending: 'Aguardando', leased: 'Processando', done: 'Publicado', failed: 'Falhou' };
@@ -96,34 +96,72 @@ function isMercadoLivreHost(hostname) {
   return h === 'mercadolivre.com.br' || h.endsWith('.mercadolivre.com.br') || h === 'mercadolivre.com' || h.endsWith('.mercadolivre.com') || h === 'mercadolibre.com' || h.endsWith('.mercadolibre.com') || h === 'meli.la' || h.endsWith('.meli.la');
 }
 
-/** Roda na página (mundo isolado): o Mercado Livre não deixa montar o link de afiliado por código/API — só gerando
- * pelo componente "Compartilhar" da barra de afiliados (fixa no topo, visível só pra quem está logado como afiliado
- * nesse navegador). Clica no botão, espera o campo "Link do produto" preencher e fecha o popover. Devolve null se a
- * barra não existir (não está logado como afiliado: a oferta segue pra Spider processar, como hoje) ou se o campo
- * não preencher a tempo. Seletores por data-testid (estáveis, feitos pra automação), não por classe (gerada/hash).
- */
-function extractMercadoLivreAffiliateLink() {
-  const TIMEOUT_MS = 8000;
-  const POLL_MS = 150;
-  return new Promise((resolve) => {
-    const button = document.querySelector('button[data-testid="generate_link_button"]');
-    if (!button) { resolve(null); return; }
-    button.click();
-    const start = Date.now();
-    const finish = (value) => {
-      const closeButton = document.querySelector('[data-testid="popper"] button[aria-label="close"]');
-      if (closeButton) closeButton.click();
-      resolve(value);
-    };
-    const poll = () => {
-      const field = document.querySelector('textarea[data-testid="text-field__label_link"]');
-      const value = field && field.value ? field.value.trim() : '';
-      if (value) { finish(value); return; }
-      if (Date.now() - start > TIMEOUT_MS) { finish(null); return; }
-      setTimeout(poll, POLL_MS);
-    };
-    poll();
-  });
+/** O Mercado Livre não deixa montar o link de afiliado por conta própria, mas a barra de afiliados monta: o botão
+ * "Compartilhar" chama a API dela, `POST /affiliate-program/api/v2/stripe/user/links` com {url, tag}, e recebe de
+ * volta o `short_url` (o meli.la). É essa chamada que é feita aqui.
+ *
+ * Por que não clicar no botão, como antes: com o popup da extensão em primeiro plano no Firefox for Android a aba
+ * fica oculta, o requestAnimationFrame é pausado e o popover nunca chega a ser montado — o diagnóstico voltava
+ * aria-expanded=false mesmo depois de 8s, e o popover só aparecia quando se voltava pra página. Nenhuma espera
+ * resolvia. A API não depende de renderização, então funciona com a aba em segundo plano.
+ *
+ * Roda no mundo da página (world: 'MAIN'), não no mundo isolado do content script: no isolado o fetch cruza a
+ * fronteira de compartimentos do Firefox e a rejeição volta como "non-unwrappable cross-compartment wrapper".
+ * No mundo da página o fetch é o mesmo que o site usa, com os cookies e o CSRF da sessão.
+ *
+ * O resultado sai por um atributo do <html>, não por Promise: função injetada que devolve Promise deixa o
+ * executeScript preso se o contexto da página morrer no meio (foi o travamento original), e o atributo é lido dos
+ * dois mundos. Nada aqui devolve objeto de erro — só string montada com String(), que atravessa qualquer
+ * fronteira. */
+function startMercadoLivreApiLink() {
+  const raiz = document.documentElement;
+  const anotar = (texto) => { try { raiz.setAttribute('data-descontobom-ml', texto); } catch (e) { /* nada a fazer */ } };
+  anotar('buscando');
+  try {
+    const meta = document.querySelector('meta[name="csrf-token"]');
+    const headers = { 'Content-Type': 'application/json' };
+    const token = meta && meta.getAttribute('content');
+    if (token) headers['X-CSRF-TOKEN'] = String(token).trim();
+    // A API só responde em www. Não serve usar location.origin: a página de produto costuma vir de um subdomínio
+    // (produto.mercadolivre.com.br), que não serve essa rota e devolvia 404 em /v2/stripe/user/tags. O widget
+    // monta "https://www" + sufixo do domínio, o que quebra quando não há subdomínio nenhum (viraria www.com.br);
+    // aqui o domínio é reconhecido pelo nome, então os dois casos funcionam.
+    const dominio = (location.host.match(/mercadoli(?:vre|bre)\.com(?:\.[a-z]{2})?$/i) || [location.host])[0];
+    const base = 'https://www.' + dominio + '/affiliate-program/api';
+    const pedir = (caminho, metodo, corpo) => fetch(base + caminho, {
+      method: metodo || 'GET', credentials: 'include', headers, body: corpo ? JSON.stringify(corpo) : undefined,
+    }).then((r) => {
+      if (!r.ok) throw new Error('HTTP ' + r.status + ' em ' + caminho);
+      return r.json();
+    });
+
+    pedir('/v2/stripe/user/tags')
+      .then((dados) => {
+        // A tag identifica a campanha do afiliado; o widget usa a primeira quando o usuário não escolheu nenhuma.
+        const tags = (dados && dados.tags) || [];
+        const primeira = tags.length ? tags[0] : null;
+        const tag = typeof primeira === 'string' ? primeira : (primeira && (primeira.tag || primeira.name)) || null;
+        const corpo = { url: location.href };
+        if (tag) corpo.tag = String(tag);
+        return pedir('/v2/stripe/user/links', 'POST', corpo);
+      })
+      .then((dados) => {
+        const link = dados && (dados.short_url || dados.list_url);
+        anotar(link ? 'ok:' + String(link) : 'erro:resposta sem short_url');
+      })
+      .catch((e) => anotar('erro:' + String((e && e.message) || e || 'falha na API')));
+  } catch (e) {
+    anotar('erro:' + String((e && e.message) || e || 'falha ao iniciar'));
+  }
+  return 'iniciado';
+}
+
+function readMercadoLivreApiLink() {
+  return document.documentElement.getAttribute('data-descontobom-ml') || '';
+}
+
+function clearMercadoLivreApiLink() {
+  document.documentElement.removeAttribute('data-descontobom-ml');
 }
 
 function setStatus(text, kind) {
@@ -223,22 +261,13 @@ document.getElementById('options-link').addEventListener('click', (event) => {
 
 document.getElementById('history-refresh').addEventListener('click', () => loadHistory());
 
-// Captura pendente de confirmação, guardada entre "Ler oferta" e "Confirmar e enviar".
-let pendingCapture = null;
 let lastApiBase = '';
-
-function resetPreview() {
-  pendingCapture = null;
-  previewSection.hidden = true;
-  sendButton.hidden = false;
-  sendButton.disabled = false;
-}
 
 sendButton.addEventListener('click', async () => {
   sendButton.disabled = true;
   try {
     const { apiBase, apiKey } = await getConfig();
-    if (!apiKey) { setStatus('Configure a chave da extensão em Opções antes de enviar.', 'error'); sendButton.disabled = false; return; }
+    if (!apiKey) { setStatus('Configure a chave da extensão em Opções antes de enviar.', 'error'); return; }
     lastApiBase = apiBase;
     setStatus('Capturando a página…');
     const tab = await activeTab();
@@ -268,68 +297,63 @@ sendButton.addEventListener('click', async () => {
         if (result?.dataUrl) productImage = result.dataUrl;
       } catch { /* segue sem a imagem embutida */ }
     }
-    // O Mercado Livre não permite montar o link de afiliado por código/API — só gerando pelo componente
-    // "Compartilhar" da barra de afiliados, visível na própria aba pra quem está logado como afiliado. Primeiro
-    // passo (ainda não muda o que é enviado): só pega o link e mostra na prévia, pra validar se a extração funciona
-    // antes de decidir se essa oferta passa a usar a fila própria em vez de ir pra Spider (extension-source.ts).
-    let affiliateLink = null, affiliateAttempted = false;
-    try {
-      if (isMercadoLivreHost(new URL(tab.url).hostname)) {
-        affiliateAttempted = true;
-        setStatus('Gerando o link de afiliado do Mercado Livre…');
-        const [linkInjection] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: extractMercadoLivreAffiliateLink });
-        affiliateLink = linkInjection?.result || null;
+    // O link de afiliado vem da API da própria barra de afiliados (ver startMercadoLivreApiLink). Sem ele a oferta
+    // não pode ser enviada: publicar com a URL crua perde a comissão, então aqui é passo obrigatório.
+    let affiliateLink = null;
+    const ehMercadoLivre = isMercadoLivreHost(new URL(tab.url).hostname);
+    if (ehMercadoLivre) {
+      setStatus('Gerando o link de afiliado do Mercado Livre…');
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: clearMercadoLivreApiLink }).catch(() => {});
+      // world 'MAIN' faz o fetch rodar como o do próprio site (ver startMercadoLivreApiLink); versões de Firefox
+      // que não suportam esse parâmetro rejeitam a chamada, e aí vale a injeção normal, no mundo isolado.
+      const iniciar = { target: { tabId: tab.id }, func: startMercadoLivreApiLink };
+      await chrome.scripting.executeScript({ ...iniciar, world: 'MAIN' })
+        .catch(() => chrome.scripting.executeScript(iniciar));
+      const deadline = Date.now() + AFFILIATE_TIMEOUT_MS;
+      let estado = '';
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 200));
+        const [lido] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readMercadoLivreApiLink });
+        estado = lido?.result || '';
+        if (estado.startsWith('ok:') || estado.startsWith('erro:')) break;
       }
-    } catch { /* segue sem o link de afiliado */ }
-    pendingCapture = { url: tab.url, captured, screenshot, productImage, affiliateLink };
-    previewTitleInput.value = captured.title || tab.title || '';
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: clearMercadoLivreApiLink }).catch(() => {});
+      if (estado.startsWith('ok:')) affiliateLink = estado.slice(3);
+      if (!affiliateLink) {
+        const motivo = estado.startsWith('erro:') ? estado.slice(5) : 'a API não respondeu a tempo';
+        throw new Error(`Não consegui gerar o link de afiliado do Mercado Livre (${motivo}). Oferta não enviada — confira se você está logado como afiliado nesta aba.`);
+      }
+    }
+    // Prévia do que está indo: aparece já com o que foi lido e fica na tela durante o envio, que começa na
+    // sequência (sem passo de confirmação — ler e enviar são a mesma ação).
+    const title = captured.title || tab.title || '';
+    previewTitle.textContent = title;
     const previewSrc = productImage || imageUrl;
     if (previewSrc) { previewImage.src = previewSrc; previewImage.hidden = false; previewImageEmpty.hidden = true; }
     else { previewImage.hidden = true; previewImageEmpty.hidden = false; }
-    if (affiliateAttempted) {
+    if (ehMercadoLivre) {
+      // Chegou aqui com link: sem ele o envio já teria parado acima.
       previewAffiliate.hidden = false;
-      previewAffiliate.textContent = affiliateLink ? `Link de afiliado (Mercado Livre): ${affiliateLink}` : 'Não consegui gerar o link de afiliado automaticamente; esta oferta ainda vai para a Spider processar.';
-      previewAffiliate.className = affiliateLink ? 'ok' : 'warn';
+      previewAffiliate.textContent = `Link de afiliado (Mercado Livre): ${affiliateLink}`;
+      previewAffiliate.className = 'ok';
     } else {
       previewAffiliate.hidden = true;
     }
     previewSection.hidden = false;
-    sendButton.hidden = true;
-    setStatus('Confira os dados antes de enviar.');
-  } catch (error) {
-    setStatus(error instanceof Error ? error.message : 'Não foi possível capturar a página.', 'error');
-    sendButton.disabled = false;
-  }
-});
 
-previewCancel.addEventListener('click', () => { resetPreview(); setStatus(''); });
-
-previewConfirm.addEventListener('click', async () => {
-  if (!pendingCapture) return;
-  const originalLabel = previewConfirm.textContent;
-  previewConfirm.disabled = true;
-  previewConfirm.textContent = 'Enviando…';
-  previewCancel.disabled = true;
-  try {
-    const { apiKey } = await getConfig();
-    if (!apiKey) { setStatus('Configure a chave da extensão em Opções antes de enviar.', 'error'); return; }
     setStatus('Enviando para o Manager…');
-    const { url, captured, screenshot, productImage, affiliateLink } = pendingCapture;
     const response = await fetch(new URL('/api/extension/capture', lastApiBase), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-      body: JSON.stringify({ url, title: previewTitleInput.value.trim() || captured.title, html: captured.html, screenshot, productImage, affiliateUrl: affiliateLink, opengraph: captured.opengraph }),
+      body: JSON.stringify({ url: tab.url, title, html: captured.html, screenshot, productImage, affiliateUrl: affiliateLink, opengraph: captured.opengraph }),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `Falha ao enviar (HTTP ${response.status}).`);
     setStatus(data.status === 'duplicate' ? 'Este produto já estava na fila de processamento.' : 'Oferta enviada! Acompanhe em Fontes → Extensão Navegador no Manager.', 'ok');
-    resetPreview();
     loadHistory();
   } catch (error) {
     setStatus(error instanceof Error ? error.message : 'Não foi possível enviar a oferta.', 'error');
   } finally {
-    previewConfirm.disabled = false;
-    previewConfirm.textContent = originalLabel;
-    previewCancel.disabled = false;
+    sendButton.disabled = false;
   }
 });

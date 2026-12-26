@@ -14,7 +14,9 @@ A extensão já só usa APIs padrão do WebExtensions (`tabs`, `scripting`, `sto
 
 ## O que ela faz
 
-Igual ao `../chrome-extension/README.md` descreve — print da página inteira, busca da imagem do produto numa aba própria em segundo plano (bypassa CDNs com antibot, ex.: Akamai), OpenGraph + JSON-LD schema.org/Product, prévia antes de enviar. Nenhuma lógica mudou no porte.
+Igual ao `../chrome-extension/README.md` descreve — print da página inteira, busca da imagem do produto numa aba própria em segundo plano (bypassa CDNs com antibot, ex.: Akamai), OpenGraph + JSON-LD schema.org/Product, prévia exibida durante o envio e link de afiliado obrigatório no Mercado Livre. Nenhuma lógica mudou no porte.
+
+Vários ajustes da captura vieram de problemas vistos só no Firefox for Android e valem pros dois navegadores: a altura coberta por cada print é medida do próprio PNG (o `captureVisibleTab` do GeckoView ignora o zoom da página e captura menos do que ela exibe), o conteúdo mais largo que o print é encolhido com `transform: scale`, e o link de afiliado do Mercado Livre é gerado pela API da loja em vez de clicando no botão — com o popup em primeiro plano a aba fica oculta, o `requestAnimationFrame` é pausado e o popover do botão nunca chega a ser montado.
 
 ## Instalar manualmente
 
