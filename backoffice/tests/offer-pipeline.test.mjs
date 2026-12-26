@@ -8,6 +8,7 @@ import {
   parseStructuredDetails, fetchStructuredDetails, shopeeItemId, shopeeAffiliateUrl,
   aliexpressProductId, aliexpressAffiliateUrl, extractAliExpressImage,
   amazonAffiliateUrl, awinAffiliateUrl, magaluAffiliateUrl, applyStaticAffiliate, jsonLdProductImage,
+  jsonLdProductPrice, extractJsonLdProductPrice, reconcilePrice,
 } from '../src/offer-pipeline.ts';
 
 // Polyfill mínimo do HTMLRewriter (só existe no runtime real dos Workers, não em Node) — usado pelos extratores de
@@ -92,6 +93,24 @@ test('interpreta o JSON do modelo de visão e recusa página sem produto ou sem 
   assert.equal(p.priceCurrent, 50); assert.equal(p.priceOriginal, 100);
   assert.equal(p.coupon, 'Cupom ABC10: 10% OFF');
   assert.deepEqual(p.tags, [{ name: 'Casa', slug: 'casa' }]);
+});
+
+test('parseVisionProduct: preço declarado no JSON-LD supre e corrige a leitura do print (regressão: KaBuM no Firefox Android captura tudo em volta mas deixa os valores em branco)', () => {
+  // print sem preço nenhum: antes o item falhava inteiro; agora publica com o preço que a loja declara
+  const semPreco = parseVisionProduct({ is_product_page: true, name: 'SSD Kingston NV3 1TB' }, 1149.99);
+  assert.equal(semPreco.priceCurrent, 1149.99);
+  assert.equal(semPreco.priceOriginal, 1149.99); // sem "de", nada de desconto inventado
+  assert.equal(parseVisionProduct({ is_product_page: true, name: 'X' }, null), null); // sem print e sem JSON-LD segue falhando
+
+  // print com o preço de outra seção (total de um combo): fica com o declarado e descarta o "de" que veio junto
+  const combo = parseVisionProduct({ is_product_page: true, name: 'SSD', price_current: 3479.96, price_original: 4494.78 }, 1149.99);
+  assert.equal(combo.priceCurrent, 1149.99);
+  assert.equal(combo.priceOriginal, 1149.99);
+
+  // leitura próxima do declarado (preço à vista/PIX em destaque): vale a do print, com o "de" dela
+  const pix = parseVisionProduct({ is_product_page: true, name: 'SSD', price_current: 1149.99, price_original: 1470.58 }, 1470.58);
+  assert.equal(pix.priceCurrent, 1149.99);
+  assert.equal(pix.priceOriginal, 1470.58);
 });
 
 test('descrição: usa o HTML do Editor de IA com o cupom em destaque, ou embrulha a original em parágrafos', () => {
@@ -283,6 +302,37 @@ test('extractAliExpressImage: acha a foto no carrossel principal (regressão: pu
     await extractAliExpressImage('<div class="swiper-slide"><img class="aec-image mainImage--c5g3ygxE" src="https://ae-pic-a1.aliexpress-media.com/kf/real.jpg"></div><img class="aec-image mainImage--c5g3ygxE" src="https://ae-pic-a1.aliexpress-media.com/kf/outra-foto.jpg">'),
     'https://ae-pic-a1.aliexpress-media.com/kf/real.jpg', // pega a primeira ocorrência (primeiro slide do carrossel)
   );
+});
+
+test('jsonLdProductPrice: lê offers.price do JSON-LD schema.org/Product (número, texto, lista de ofertas e @graph)', () => {
+  assert.equal(jsonLdProductPrice(null), null);
+  assert.equal(jsonLdProductPrice({ '@type': 'WebSite', offers: { price: 10 } }), null); // tipo errado
+  assert.equal(jsonLdProductPrice({ '@type': 'Product' }), null); // sem offers
+  assert.equal(jsonLdProductPrice({ '@type': 'Product', offers: { '@type': 'Offer', price: 1149.99 } }), 1149.99);
+  assert.equal(jsonLdProductPrice({ '@type': 'Product', offers: { price: '1149.99' } }), 1149.99); // preço como texto
+  assert.equal(jsonLdProductPrice({ '@type': 'Product', offers: { price: '1149,99' } }), 1149.99); // vírgula decimal
+  assert.equal(jsonLdProductPrice({ '@type': 'Product', offers: { price: 0 } }), null); // preço zerado não serve
+  assert.equal(jsonLdProductPrice({ '@type': ['Product', 'Thing'], offers: [{ price: 0 }, { price: 99.9 }] }), 99.9); // lista de ofertas
+  assert.equal(jsonLdProductPrice({ '@graph': [{ '@type': 'WebSite' }, { '@type': 'Product', offers: { price: 42 } }] }), 42);
+});
+
+test('extractJsonLdProductPrice: pega o preço declarado pela loja no HTML da página', async () => {
+  const html = '<script type="application/ld+json">{"@type":"Product","name":"SSD","offers":{"@type":"Offer","priceCurrency":"BRL","price":1149.99}}</script>';
+  assert.equal(await extractJsonLdProductPrice(html), 1149.99);
+  assert.equal(await extractJsonLdProductPrice('<script type="application/ld+json">{quebrado</script>'), null); // JSON inválido não derruba
+  assert.equal(await extractJsonLdProductPrice('<p>sem json-ld</p>'), null);
+});
+
+test('reconcilePrice: descarta leitura de preço que destoa do declarado pela loja (regressões em produção: fila 70, KaBuM publicou R$ 3.479,96 — total de um combo — no lugar de R$ 1.149,99; fila 88, LG publicou R$ 13.744,83 — total parcelado — no lugar de R$ 11.577,89)', () => {
+  assert.equal(reconcilePrice(3479.96, 1149.99), 1149.99); // 3x o declarado: total de um combo
+  assert.equal(reconcilePrice(13744.83, 11577.89), 11577.89); // 19% acima: total parcelado, não é desconto
+  assert.equal(reconcilePrice(1149.99, 1149.99), 1149.99);
+  assert.equal(reconcilePrice(10999, 11577.89), 10999); // à vista/PIX 5% abaixo do declarado: leitura vale
+  assert.equal(reconcilePrice(812, 1149.99), 812); // 30% abaixo (limite): ainda é desconto plausível
+  assert.equal(reconcilePrice(800, 1149.99), 1149.99); // além dos 30%: leitura de outro número da tela
+  assert.equal(reconcilePrice(1160, 1149.99), 1160); // até 2% acima cabe (arredondamento, taxa)
+  assert.equal(reconcilePrice(1200, 1149.99), 1149.99); // acima disso não existe desconto que justifique
+  assert.equal(reconcilePrice(3479.96, null), 3479.96); // sem JSON-LD na página, nada a conferir
 });
 
 test('fetchStructuredDetails: repete uma vez em caso de falha de rede/HTTP, e tolera o modelo escapar do wrapper "response" (regressões: 2000037399 Netshoes e 2000037454 Magalu/projetor)', async (t) => {

@@ -97,16 +97,22 @@ tags: de 0 a 5 tags em português para ajudar a busca do site: relevantes, gené
 
 export type VisionProduct = { isProductPage: boolean; pageIssues: string | null; name: string; priceCurrent: number; priceOriginal: number | null; rating: number; ratingCount: number; coupon: string; description: string; tags: Tag[] };
 
-/** Mesmo contrato de VisionCrawler.kt::toProduct, adaptado ao formato de um só print. */
-export function parseVisionProduct(raw: unknown): VisionProduct | null {
+/** Mesmo contrato de VisionCrawler.kt::toProduct, adaptado ao formato de um só print. `declaredPrice` é o preço que
+ * a loja publica no JSON-LD da página: vale quando o print não mostra preço nenhum — acontece quando o bloco de
+ * preço não entra na captura (KaBuM no Firefox for Android: tudo em volta aparece, só os valores saem em branco),
+ * e sem isso o item falhava inteiro com "Sem nome ou preço reconhecíveis no print". */
+export function parseVisionProduct(raw: unknown, declaredPrice: number | null = null): VisionProduct | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const isProductPage = ('is_product_page' in raw ? raw.is_product_page : true) !== false;
   const nameRaw = 'name' in raw ? raw.name : undefined;
   const name = typeof nameRaw === 'string' ? nameRaw.trim() : '';
   const priceRaw = 'price_current' in raw ? raw.price_current : undefined;
-  const price = typeof priceRaw === 'number' && Number.isFinite(priceRaw) ? priceRaw : null;
+  const priceRead = typeof priceRaw === 'number' && Number.isFinite(priceRaw) ? priceRaw : null;
+  const price = priceRead == null ? declaredPrice : reconcilePrice(priceRead, declaredPrice);
   if (!isProductPage || !name || price == null) return null;
-  const fullRaw = 'price_original' in raw ? raw.price_original : undefined;
+  // "De" lido no print só vale se o "por" também veio de lá: quando o preço foi substituído pelo declarado, o par
+  // da visão veio de outro trecho da tela (ex.: o total de um combo) e manter o "de" inventaria um desconto.
+  const fullRaw = priceRead === price ? ('price_original' in raw ? raw.price_original : undefined) : undefined;
   const full = typeof fullRaw === 'number' && Number.isFinite(fullRaw) ? fullRaw : null;
   const couponRaw = 'coupon' in raw ? raw.coupon : undefined;
   let coupon = '';
@@ -133,8 +139,9 @@ export function parseVisionProduct(raw: unknown): VisionProduct | null {
   };
 }
 
-/** Manda o print (data URL) pro modelo de visão do OpenRouter e devolve o produto já interpretado. */
-export async function visionExtract(screenshotDataUrl: string, apiKey: string, model: string): Promise<{ product: VisionProduct | null; error?: string }> {
+/** Manda o print (data URL) pro modelo de visão do OpenRouter e devolve o produto já interpretado. `declaredPrice`
+ * é o preço do JSON-LD da página, usado pra corrigir (ou suprir) o preço lido no print — ver parseVisionProduct. */
+export async function visionExtract(screenshotDataUrl: string, apiKey: string, model: string, declaredPrice: number | null = null): Promise<{ product: VisionProduct | null; error?: string }> {
   let result: any;
   try {
     result = await post('/api/v1/chat/completions', apiKey, {
@@ -147,7 +154,7 @@ export async function visionExtract(screenshotDataUrl: string, apiKey: string, m
   const start = content.indexOf('{'), end = content.lastIndexOf('}');
   if (start < 0 || end <= start) return { product: null, error: 'Resposta sem JSON.' };
   let data: unknown; try { data = JSON.parse(content.slice(start, end + 1)); } catch { return { product: null, error: 'JSON inválido na resposta do modelo.' }; }
-  const product = parseVisionProduct(data);
+  const product = parseVisionProduct(data, declaredPrice);
   if (!product) { const issue = data && typeof data === 'object' && 'page_issues' in data ? data.page_issues : null; return { product: null, error: typeof issue === 'string' && issue ? issue : 'Sem nome ou preço reconhecíveis no print.' }; }
   return { product };
 }
@@ -415,20 +422,65 @@ export function jsonLdProductImage(node: unknown): string | null {
   return null;
 }
 
-/** Igual ProductExtractor.kt::picture (ld?.get("image")), verificado antes do og:image: várias lojas (ex.: Natura)
- * têm um og:image genérico de toda a marca (o logo, não o produto), mas o JSON-LD schema.org/Product da própria
- * página de produto (pensado pra rich snippets de busca) tem a foto certa. */
-export async function extractJsonLdProductImage(html: string): Promise<string | null> {
+/** Nós de JSON-LD da página, já interpretados (um script pode trazer um objeto ou um array deles). */
+async function jsonLdNodes(html: string): Promise<unknown[]> {
   const scripts: string[] = [];
   await new HTMLRewriter().on('script[type="application/ld+json"]', {
     element() { scripts.push(''); },
     text(chunk) { scripts[scripts.length - 1] += chunk.text; },
   }).transform(new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })).text();
+  const nodes: unknown[] = [];
   for (const raw of scripts) {
     let parsed: unknown; try { parsed = JSON.parse(raw); } catch { continue; }
-    for (const node of Array.isArray(parsed) ? parsed : [parsed]) { const found = jsonLdProductImage(node); if (found) return found; }
+    for (const node of Array.isArray(parsed) ? parsed : [parsed]) nodes.push(node);
   }
+  return nodes;
+}
+
+/** Igual ProductExtractor.kt::picture (ld?.get("image")), verificado antes do og:image: várias lojas (ex.: Natura)
+ * têm um og:image genérico de toda a marca (o logo, não o produto), mas o JSON-LD schema.org/Product da própria
+ * página de produto (pensado pra rich snippets de busca) tem a foto certa. */
+export async function extractJsonLdProductImage(html: string): Promise<string | null> {
+  for (const node of await jsonLdNodes(html)) { const found = jsonLdProductImage(node); if (found) return found; }
   return null;
+}
+
+/** Preço de um nó JSON-LD schema.org/Product: offers.price (offers pode ser um objeto ou uma lista de ofertas),
+ * descendo por "@graph" igual jsonLdProductImage. O schema.org aceita o preço como número ou como string. */
+export function jsonLdProductPrice(node: unknown): number | null {
+  const type = propOf(node, '@type');
+  if (type === 'Product' || (Array.isArray(type) && type.includes('Product'))) {
+    const offers = propOf(node, 'offers');
+    for (const offer of Array.isArray(offers) ? offers : [offers]) {
+      const raw = propOf(offer, 'price');
+      const value = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw.replace(',', '.')) : NaN;
+      if (Number.isFinite(value) && value > 0) return value;
+    }
+  }
+  const graph = propOf(node, '@graph');
+  if (Array.isArray(graph)) for (const entry of graph) { const found = jsonLdProductPrice(entry); if (found) return found; }
+  return null;
+}
+
+/** Preço declarado pela própria loja no JSON-LD da página (o mesmo dado que ela manda pro Google Shopping). */
+export async function extractJsonLdProductPrice(html: string): Promise<number | null> {
+  for (const node of await jsonLdNodes(html)) { const found = jsonLdProductPrice(node); if (found) return found; }
+  return null;
+}
+
+/** O print pode esconder o preço certo: o bloco de preço não entra na captura em algumas lojas (KaBuM, LG no
+ * Firefox for Android), e aí o modelo de visão pega outro número da tela. Aconteceu duas vezes em produção: a fila
+ * 70 publicou R$ 3.479,96 (o "Total" de um combo) no lugar de R$ 1.149,99, e a fila 88 publicou R$ 13.744,83 (o
+ * total parcelado) no lugar dos R$ 11.577,89 que a LG declara. O preço do JSON-LD é a âncora: é o mesmo dado que a
+ * loja manda pro Google Shopping.
+ *
+ * A faixa aceita é assimétrica de propósito. Pra baixo cabem até 30%, porque o preço em destaque na página é o à
+ * vista/PIX e costuma ser menor que o declarado (LG: 10.999 à vista contra 11.577,89 declarado). Pra cima quase
+ * não cabe nada: preço acima do declarado não é desconto, é outro número da tela (parcelamento, combo, frete). */
+export function reconcilePrice(visionPrice: number, jsonLdPrice: number | null): number {
+  if (jsonLdPrice == null) return visionPrice;
+  const ratio = visionPrice / jsonLdPrice;
+  return ratio >= 0.7 && ratio <= 1.02 ? visionPrice : jsonLdPrice;
 }
 
 // ---- link de afiliado Shopee (ShopeeApi.kt): a página não tem offerLink no HTML, só a API GraphQL de afiliados --------
@@ -678,7 +730,20 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
   const screenshotBytes = new Uint8Array(await screenshotObj.arrayBuffer());
   const screenshotDataUrl = 'data:image/png;base64,' + bufferToBase64(screenshotBytes);
 
-  const { product, error } = await visionExtract(screenshotDataUrl, visionKey, visionModel);
+  // HTML da página, carregado só se alguém precisar (conferência do preço e, mais abaixo, busca da imagem).
+  let htmlText: string | null = null;
+  const html = async () => {
+    if (htmlText !== null) return htmlText || null;
+    const htmlObj = item.html_key ? await env.DISCOUNT_UPLOADS?.get(item.html_key) : null;
+    htmlText = htmlObj ? await htmlObj.text() : '';
+    return htmlText || null;
+  };
+
+  // Preço que a própria loja declara no JSON-LD da página: corrige leitura errada do print e supre a leitura
+  // quando o bloco de preço simplesmente não entra na captura (ver parseVisionProduct).
+  const pageHtml = await html();
+  const declaredPrice = pageHtml ? await extractJsonLdProductPrice(pageHtml) : null;
+  const { product, error } = await visionExtract(screenshotDataUrl, visionKey, visionModel, declaredPrice);
   if (!product) { await finish(env, item.id, 'failed', `Não foi possível ler o produto no print: ${error || 'formato inesperado'}`); return; }
   if (!priceLooksValid(product.priceOriginal ?? product.priceCurrent, product.priceCurrent)) { await finish(env, item.id, 'failed', `Preço suspeito (R$ ${product.priceCurrent} de R$ ${product.priceOriginal ?? product.priceCurrent}).`); return; }
 
@@ -783,13 +848,6 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
       // Magalu) > extração específica da Amazon (que não tem og:image nem JSON-LD confiável) > JSON-LD
       // schema.org/Product do HTML (várias lojas, ex.: Natura, têm um og:image genérico da marca — o logo, não o
       // produto — mas o JSON-LD da própria página tem a foto certa) > URL do og:image (último recurso).
-      let htmlText: string | null = null;
-      const html = async () => {
-        if (htmlText !== null) return htmlText || null;
-        const htmlObj = item.html_key ? await env.DISCOUNT_UPLOADS?.get(item.html_key) : null;
-        htmlText = htmlObj ? await htmlObj.text() : '';
-        return htmlText || null;
-      };
       if (store.domain === 'aliexpress.com') {
         const text = await html();
         if (text) { const aliImage = await extractAliExpressImage(text); if (aliImage) pictureUrl = await mirrorImage(aliImage, firebase); }
