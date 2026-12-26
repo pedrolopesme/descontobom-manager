@@ -207,7 +207,10 @@ document.getElementById('options-link').addEventListener('click', (event) => {
   event.preventDefault();
   // runtime.openOptionsPage() não abre nada no Firefox for Android (bug aberto desde 2017, nunca corrigido —
   // bugzilla.mozilla.org/show_bug.cgi?id=1364945); abrir como aba comum funciona em qualquer navegador/plataforma.
+  // No Android o popup é uma sobreposição em tela cheia (não um menu que fecha sozinho ao clicar fora como no
+  // desktop) — sem fechar explicitamente, a aba nova fica escondida atrás do próprio popup.
   chrome.tabs.create({ url: chrome.runtime.getURL('src/options.html') });
+  window.close();
 });
 
 document.getElementById('history-refresh').addEventListener('click', () => loadHistory());
