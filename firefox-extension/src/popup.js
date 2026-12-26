@@ -13,6 +13,7 @@ const previewImageEmpty = document.getElementById('preview-image-empty');
 const previewTitleInput = document.getElementById('preview-title');
 const previewConfirm = document.getElementById('preview-confirm');
 const previewCancel = document.getElementById('preview-cancel');
+const previewAffiliate = document.getElementById('preview-affiliate');
 
 const STATUS_LABELS = { pending: 'Aguardando', leased: 'Processando', done: 'Publicado', failed: 'Falhou' };
 
@@ -79,6 +80,42 @@ function captureFn() {
     if (src && /^https?:\/\//i.test(src)) { amazonImage = src; break; }
   }
   return { html, opengraph, jsonLdImage, amazonImage, title: document.title || '' };
+}
+
+/** Mesma checagem de domínio/apelidos do Mercado Livre em store-settings.ts/extension-source.ts (backend). */
+function isMercadoLivreHost(hostname) {
+  const h = hostname.toLowerCase().replace(/^www\./, '');
+  return h === 'mercadolivre.com.br' || h.endsWith('.mercadolivre.com.br') || h === 'mercadolivre.com' || h.endsWith('.mercadolivre.com') || h === 'mercadolibre.com' || h.endsWith('.mercadolibre.com') || h === 'meli.la' || h.endsWith('.meli.la');
+}
+
+/** Roda na página (mundo isolado): o Mercado Livre não deixa montar o link de afiliado por código/API — só gerando
+ * pelo componente "Compartilhar" da barra de afiliados (fixa no topo, visível só pra quem está logado como afiliado
+ * nesse navegador). Clica no botão, espera o campo "Link do produto" preencher e fecha o popover. Devolve null se a
+ * barra não existir (não está logado como afiliado: a oferta segue pra Spider processar, como hoje) ou se o campo
+ * não preencher a tempo. Seletores por data-testid (estáveis, feitos pra automação), não por classe (gerada/hash).
+ */
+function extractMercadoLivreAffiliateLink() {
+  const TIMEOUT_MS = 8000;
+  const POLL_MS = 150;
+  return new Promise((resolve) => {
+    const button = document.querySelector('button[data-testid="generate_link_button"]');
+    if (!button) { resolve(null); return; }
+    button.click();
+    const start = Date.now();
+    const finish = (value) => {
+      const closeButton = document.querySelector('[data-testid="popper"] button[aria-label="close"]');
+      if (closeButton) closeButton.click();
+      resolve(value);
+    };
+    const poll = () => {
+      const field = document.querySelector('textarea[data-testid="text-field__label_link"]');
+      const value = field && field.value ? field.value.trim() : '';
+      if (value) { finish(value); return; }
+      if (Date.now() - start > TIMEOUT_MS) { finish(null); return; }
+      setTimeout(poll, POLL_MS);
+    };
+    poll();
+  });
 }
 
 function setStatus(text, kind) {
@@ -217,11 +254,31 @@ sendButton.addEventListener('click', async () => {
         if (result?.dataUrl) productImage = result.dataUrl;
       } catch { /* segue sem a imagem embutida */ }
     }
+    // O Mercado Livre não permite montar o link de afiliado por código/API — só gerando pelo componente
+    // "Compartilhar" da barra de afiliados, visível na própria aba pra quem está logado como afiliado. Primeiro
+    // passo (ainda não muda o que é enviado): só pega o link e mostra na prévia, pra validar se a extração funciona
+    // antes de decidir se essa oferta passa a usar a fila própria em vez de ir pra Spider (extension-source.ts).
+    let affiliateLink = null, affiliateAttempted = false;
+    try {
+      if (isMercadoLivreHost(new URL(tab.url).hostname)) {
+        affiliateAttempted = true;
+        setStatus('Gerando o link de afiliado do Mercado Livre…');
+        const [linkInjection] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: extractMercadoLivreAffiliateLink });
+        affiliateLink = linkInjection?.result || null;
+      }
+    } catch { /* segue sem o link de afiliado */ }
     pendingCapture = { url: tab.url, captured, screenshot, productImage };
     previewTitleInput.value = captured.title || tab.title || '';
     const previewSrc = productImage || imageUrl;
     if (previewSrc) { previewImage.src = previewSrc; previewImage.hidden = false; previewImageEmpty.hidden = true; }
     else { previewImage.hidden = true; previewImageEmpty.hidden = false; }
+    if (affiliateAttempted) {
+      previewAffiliate.hidden = false;
+      previewAffiliate.textContent = affiliateLink ? `Link de afiliado (Mercado Livre): ${affiliateLink}` : 'Não consegui gerar o link de afiliado automaticamente; esta oferta ainda vai para a Spider processar.';
+      previewAffiliate.className = affiliateLink ? 'ok' : 'warn';
+    } else {
+      previewAffiliate.hidden = true;
+    }
     previewSection.hidden = false;
     sendButton.hidden = true;
     setStatus('Confira os dados antes de enviar.');
