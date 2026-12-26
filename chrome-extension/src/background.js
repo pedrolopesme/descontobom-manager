@@ -2,7 +2,7 @@
 // já que chrome.tabs.captureVisibleTab só enxerga o que está visível na janela. Fica aqui (e não no popup) porque
 // a captura rola por vários segundos em páginas longas e o popup é fechado se o usuário clicar fora dele.
 const MAX_SEGMENTS = 20; // teto de segurança para páginas com rolagem infinita
-const SETTLE_MS = 650; // espera o repintar/lazy-load e respeita o limite de ~2 capturas por segundo do captureVisibleTab
+const SETTLE_MS = 900; // espera o repintar/lazy-load e respeita o limite de ~2 capturas por segundo do captureVisibleTab
 const MAX_DATA_URL_LENGTH = 7_500_000; // margem abaixo do limite do Manager (8_000_000 base64)
 
 function measurePage() {
@@ -15,8 +15,14 @@ function measurePage() {
   };
 }
 
+/** window.scrollTo não "pega" em todo site (ex.: KaBuM, Centauro observados em produção, extensão no Firefox for
+ * Android — a rolagem de verdade é de um container interno, não do document) — rola os dois contextos possíveis e
+ * devolve a posição que de fato ficou, pra quem chamou saber se a rolagem funcionou. */
 function scrollToY(y) {
   window.scrollTo(0, y);
+  const el = document.scrollingElement || document.documentElement;
+  if (el) el.scrollTop = y;
+  return window.scrollY || (el ? el.scrollTop : 0);
 }
 
 function wait(ms) {
@@ -41,8 +47,9 @@ async function captureSegments(tabId, windowId, viewportHeight, scrollHeight) {
   const segments = [];
   let y = 0;
   let count = 0;
+  let lastDataUrl = null;
   while (y < scrollHeight && count < MAX_SEGMENTS) {
-    await chrome.scripting.executeScript({ target: { tabId }, func: scrollToY, args: [y] });
+    const [{ result: achievedY } = {}] = await chrome.scripting.executeScript({ target: { tabId }, func: scrollToY, args: [y] });
     await wait(SETTLE_MS);
     let dataUrl;
     try {
@@ -50,6 +57,10 @@ async function captureSegments(tabId, windowId, viewportHeight, scrollHeight) {
     } catch {
       break; // não deu para capturar este trecho mesmo com novas tentativas; usa o que já foi capturado até aqui
     }
+    // A rolagem não pegou (achievedY ficou longe do pedido) ou o print saiu idêntico ao anterior (mesma posição
+    // visual, mesmo com achievedY correto): continuar só geraria pedaços duplicados — para aqui e usa o que já tem.
+    if (y > 0 && (Math.abs((achievedY ?? 0) - y) > viewportHeight / 2 || dataUrl === lastDataUrl)) break;
+    lastDataUrl = dataUrl;
     segments.push({ y, dataUrl });
     if (y + viewportHeight >= scrollHeight) break;
     y += viewportHeight;
