@@ -28,7 +28,8 @@
     }
   ],
   "r2_buckets": [
-    { "binding": "CATEGORY_MEDIA", "bucket_name": "descontobom-category-media" }
+    { "binding": "CATEGORY_MEDIA", "bucket_name": "descontobom-category-media" },
+    { "binding": "DISCOUNT_UPLOADS", "bucket_name": "descontobom-discount-uploads" }
   ],
   "triggers": {
     "crons": [

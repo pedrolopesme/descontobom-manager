@@ -389,7 +389,7 @@ test('prepara e publica uma oferta da extensão de ponta a ponta (sem imagem, co
 
   const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
   const r2 = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
-  env.CATEGORY_MEDIA = r2;
+  env.DISCOUNT_UPLOADS = r2;
 
   const calls = [];
   const original = globalThis.fetch;
@@ -445,7 +445,7 @@ test('prepareExtensionOffers: Mercado Livre usa o affiliate_url já montado pela
   catalogSql.prepare("INSERT INTO stores(id,name,domain) VALUES(1,'Mercado Livre','mercadolivre.com.br')").run();
 
   const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-  env.CATEGORY_MEDIA = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
+  env.DISCOUNT_UPLOADS = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
 
   const calls = [];
   const original = globalThis.fetch;
@@ -487,7 +487,7 @@ test('categoryModel do tipo Jev (typesafe/jev-*) usa o endpoint de decisões, n�
   catalogSql.prepare("INSERT INTO categories(id,name,description) VALUES(1,'Eletroportáteis','')").run();
 
   const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-  env.CATEGORY_MEDIA = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
+  env.DISCOUNT_UPLOADS = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
 
   const calls = [];
   const original = globalThis.fetch;
@@ -536,7 +536,7 @@ test('imagem: prioriza a foto já buscada pela extensão (image_key) sobre o og:
 
   const screenshotPng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
   const productJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0, 0, 0]);
-  env.CATEGORY_MEDIA = {
+  env.DISCOUNT_UPLOADS = {
     get: async key => {
       if (key === 'extensoes/ext-1/print.png') return { arrayBuffer: async () => screenshotPng.buffer };
       if (key === 'extensoes/ext-1/foto.jpg') return { arrayBuffer: async () => productJpeg.buffer };
@@ -586,7 +586,7 @@ test('imagem: og:image sem protocolo ("//cdn.../foto.jpg", ex.: Lojas Renner) é
   catalogSql.prepare("INSERT INTO stores(id,name,domain) VALUES(1,'Loja Genérica','loja.example')").run();
 
   const productJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0, 0, 0]);
-  env.CATEGORY_MEDIA = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => productJpeg.buffer } : null };
+  env.DISCOUNT_UPLOADS = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => productJpeg.buffer } : null };
 
   const calls = [];
   const original = globalThis.fetch;
@@ -651,7 +651,7 @@ test('Shopee: bloqueia sem credenciais de afiliado, resolve o offerLink via API 
   catalogSql.prepare("INSERT INTO stores(id,name,domain) VALUES(1,'Shopee','shopee.com.br')").run();
 
   const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-  env.CATEGORY_MEDIA = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
+  env.DISCOUNT_UPLOADS = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
 
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
@@ -701,7 +701,7 @@ test('AliExpress: sem credencial publica com a URL original (sem bloqueio); com 
   catalogSql.prepare("INSERT INTO stores(id,name,domain) VALUES(1,'AliExpress','aliexpress.com')").run();
 
   const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-  env.CATEGORY_MEDIA = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
+  env.DISCOUNT_UPLOADS = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
 
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
@@ -755,7 +755,7 @@ test('KaBuM: publica com a URL embrulhada na rede Awin (regressão: oferta publi
   catalogSql.prepare("INSERT INTO stores(id,name,domain) VALUES(1,'Kabum','kabum.com.br')").run();
 
   const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-  env.CATEGORY_MEDIA = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
+  env.DISCOUNT_UPLOADS = { get: async key => key === 'extensoes/ext-1/print.png' ? { arrayBuffer: async () => png.buffer } : null };
 
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });

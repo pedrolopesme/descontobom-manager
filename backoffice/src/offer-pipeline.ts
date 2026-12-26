@@ -7,7 +7,7 @@ import { post, chat, decisions, buildBase, DESCRIPTION_PROMPT, type Category } f
 import { firebaseConfig, uploadBytesToFirebase, detectImageType } from './upload.ts';
 import { credentialKey } from './store-credentials.ts';
 
-interface Env { DB: D1Database; CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket; SETTINGS_ENCRYPTION_KEY?: string }
+interface Env { DB: D1Database; CATALOG_DB: D1Database; DISCOUNT_UPLOADS?: R2Bucket; SETTINGS_ENCRYPTION_KEY?: string }
 
 const BATCH_PER_TICK = 2; // itens processados por minuto (cada um chama várias LLMs; mantém o custo e a duração previsíveis)
 const LEASE_MS = 10 * 60_000; // teto de uma preparação; se o Worker cair no meio, outro tick reassume depois disso
@@ -332,7 +332,7 @@ export async function mirrorImage(imageUrl: string, config: { account: string; b
 /** Imagem já buscada pela própria extensão (no navegador do usuário, que algumas CDNs com antibot aceitam mas um
  * fetch de servidor não — ver background.js::fetchProductImage); só sobe pro Firebase, sem tentar baixar de novo. */
 async function uploadStoredImage(env: Env, key: string, config: { account: string; bucket: string }): Promise<string | null> {
-  const obj = await env.CATEGORY_MEDIA?.get(key);
+  const obj = await env.DISCOUNT_UPLOADS?.get(key);
   if (!obj) return null;
   const bytes = new Uint8Array(await obj.arrayBuffer());
   const detected = detectImageType(bytes); if (!detected) return null;
@@ -641,7 +641,7 @@ async function finish(env: Env, id: number, status: 'done' | 'failed', error: st
 }
 
 async function processOne(env: Env, item: QueueItem): Promise<void> {
-  if (!item.screenshot_key || !env.CATEGORY_MEDIA) { await finish(env, item.id, 'failed', 'Sem print capturado; não é possível ler o produto.'); return; }
+  if (!item.screenshot_key || !env.DISCOUNT_UPLOADS) { await finish(env, item.id, 'failed', 'Sem print capturado; não é possível ler o produto.'); return; }
   const settings = await settingsMap(env);
   if (!env.SETTINGS_ENCRYPTION_KEY) { await finish(env, item.id, 'failed', 'Criptografia das configurações indisponível.'); return; }
   const visionKeyEnc = settings.get('visionApiKey'), siteUrl = (settings.get('siteUrl') || '').replace(/\/+$/, ''), siteKeyEnc = settings.get('siteApiKey');
@@ -652,7 +652,7 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
   const visionModel = settings.get('visionModel') || 'google/gemini-2.5-flash-lite';
   const editorModel = settings.get('editorModel') || 'google/gemini-2.5-flash-lite';
 
-  const screenshotObj = await env.CATEGORY_MEDIA.get(item.screenshot_key);
+  const screenshotObj = await env.DISCOUNT_UPLOADS.get(item.screenshot_key);
   if (!screenshotObj) { await finish(env, item.id, 'failed', 'Print da captura não encontrado.'); return; }
   const screenshotBytes = new Uint8Array(await screenshotObj.arrayBuffer());
   const screenshotDataUrl = 'data:image/png;base64,' + bufferToBase64(screenshotBytes);
@@ -760,7 +760,7 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
       let htmlText: string | null = null;
       const html = async () => {
         if (htmlText !== null) return htmlText || null;
-        const htmlObj = item.html_key ? await env.CATEGORY_MEDIA?.get(item.html_key) : null;
+        const htmlObj = item.html_key ? await env.DISCOUNT_UPLOADS?.get(item.html_key) : null;
         htmlText = htmlObj ? await htmlObj.text() : '';
         return htmlText || null;
       };

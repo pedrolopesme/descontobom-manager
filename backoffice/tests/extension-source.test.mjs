@@ -88,7 +88,7 @@ test('aceita um envio autenticado, recusa chave errada e detecta duplicata', asy
 
 test('imagem do produto (buscada pela própria extensão) sobe pro R2 e fica como image_key na fila', async () => {
  const {sql,db}=database(); await setupExtension(sql);
- const put=[]; const env={DB:db,CATEGORY_MEDIA:{put:async(key,bytes,opts)=>{put.push({key,bytes,opts})}}};
+ const put=[]; const env={DB:db,DISCOUNT_UPLOADS:{put:async(key,bytes,opts)=>{put.push({key,bytes,opts})}}};
  const body={url:'https://loja.example/p/456',title:'Produto Y',html:'',screenshot:null,productImage:jpeg,opengraph:{}};
  const r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued'});
  const row=sql.prepare("SELECT image_key FROM discount_queue WHERE url='https://loja.example/p/456'").get();
@@ -99,7 +99,7 @@ test('imagem do produto (buscada pela própria extensão) sobe pro R2 e fica com
 
 test('imagem do produto malformada (sem assinatura de imagem reconhecida) não derruba a captura, só fica sem image_key', async () => {
  const {sql,db}=database(); await setupExtension(sql);
- const put=[]; const env={DB:db,CATEGORY_MEDIA:{put:async(key,bytes,opts)=>{put.push({key,bytes,opts})}}};
+ const put=[]; const env={DB:db,DISCOUNT_UPLOADS:{put:async(key,bytes,opts)=>{put.push({key,bytes,opts})}}};
  const lixo='data:image/jpeg;base64,'+Buffer.from([1,2,3,4]).toString('base64'); // base64 válido, mas sem assinatura de imagem nenhuma
  const body={url:'https://loja.example/p/789',title:'Produto Z',html:'',screenshot:null,productImage:lixo,opengraph:{}};
  const r=await extensionCapture(captureReq(body),env); assert.equal(r.status,200); assert.deepEqual(await r.json(),{ok:true,status:'queued'});

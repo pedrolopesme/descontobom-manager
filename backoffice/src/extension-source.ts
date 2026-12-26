@@ -15,7 +15,7 @@ import { detectImageType } from './upload';
 import { adminify } from './admin';
 import qrcode from 'qrcode-generator';
 
-interface Env { DB: D1Database; CATEGORY_MEDIA?: R2Bucket; SETTINGS_ENCRYPTION_KEY?: string }
+interface Env { DB: D1Database; DISCOUNT_UPLOADS?: R2Bucket; SETTINGS_ENCRYPTION_KEY?: string }
 
 const esc = (x: unknown) => String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 // Mesmo padrão de spiders.ts::keyQr — QR code da chave em texto puro, pra ler com a câmera do celular (app nativo,
@@ -157,19 +157,19 @@ export async function extensionCapture(req: Request, env: Env): Promise<Response
   if (body.screenshot) {
     const bytes = pngBytesFromDataUrl(body.screenshot);
     if (!bytes) return response({ error: 'Print inválido; envie um PNG em base64.' }, 400);
-    if (env.CATEGORY_MEDIA) { screenshotKey = `${R2_PREFIX}${ext.id}/${crypto.randomUUID()}.png`; await env.CATEGORY_MEDIA.put(screenshotKey, bytes, { httpMetadata: { contentType: 'image/png' } }); }
+    if (env.DISCOUNT_UPLOADS) { screenshotKey = `${R2_PREFIX}${ext.id}/${crypto.randomUUID()}.png`; await env.DISCOUNT_UPLOADS.put(screenshotKey, bytes, { httpMetadata: { contentType: 'image/png' } }); }
   }
   if (body.html) {
-    if (env.CATEGORY_MEDIA) { htmlKey = `${R2_PREFIX}${ext.id}/${crypto.randomUUID()}.html`; await env.CATEGORY_MEDIA.put(htmlKey, new TextEncoder().encode(body.html), { httpMetadata: { contentType: 'text/plain; charset=utf-8' } }); }
+    if (env.DISCOUNT_UPLOADS) { htmlKey = `${R2_PREFIX}${ext.id}/${crypto.randomUUID()}.html`; await env.DISCOUNT_UPLOADS.put(htmlKey, new TextEncoder().encode(body.html), { httpMetadata: { contentType: 'text/plain; charset=utf-8' } }); }
   }
   if (body.productImage) {
     // Buscada pela própria extensão no navegador do usuário (bypassa CDNs com antibot); se vier malformada ou num
     // formato não reconhecido, só segue sem ela (não é crítica: offer-pipeline.ts ainda tenta a URL do og:image).
     const bytes = imageBytesFromDataUrl(body.productImage, MAX_PRODUCT_IMAGE);
     const detected = bytes && detectImageType(bytes);
-    if (bytes && detected && env.CATEGORY_MEDIA) {
+    if (bytes && detected && env.DISCOUNT_UPLOADS) {
       imageKey = `${R2_PREFIX}${ext.id}/${crypto.randomUUID()}.${detected.ext}`;
-      await env.CATEGORY_MEDIA.put(imageKey, bytes, { httpMetadata: { contentType: detected.type } });
+      await env.DISCOUNT_UPLOADS.put(imageKey, bytes, { httpMetadata: { contentType: detected.type } });
     }
   }
   const insert = await env.DB.prepare("INSERT OR IGNORE INTO discount_queue(extension_id,url,opengraph,html_key,screenshot_key,image_key,page_title,affiliate_url,created_at,status) VALUES(?,?,?,?,?,?,?,?,?,'pending')")
@@ -201,8 +201,8 @@ export async function cleanExtensionCaptures(env: Env): Promise<void> {
   const rows = await env.DB.prepare("SELECT id,html_key,screenshot_key FROM discount_queue WHERE status IN ('done','failed') AND completed_at IS NOT NULL AND completed_at<? LIMIT 500")
     .bind(cutoff).all<{ id: number; html_key: string | null; screenshot_key: string | null }>();
   if (!rows.results.length) return;
-  if (env.CATEGORY_MEDIA) {
-    const bucket = env.CATEGORY_MEDIA;
+  if (env.DISCOUNT_UPLOADS) {
+    const bucket = env.DISCOUNT_UPLOADS;
     const keys = rows.results.flatMap(r => [r.html_key, r.screenshot_key]).filter((k): k is string => !!k);
     await Promise.all(keys.map(k => bucket.delete(k).catch(e => console.error('Falha ao apagar captura da extensão', k, e))));
   }
@@ -239,8 +239,8 @@ export async function extensionSourcePage(request: Request, env: Env, headers: R
     if (!Number.isSafeInteger(id) || !['html', 'print'].includes(tipo || '')) return new Response('Dados inválidos', { status: 400, headers });
     const row = await env.DB.prepare('SELECT html_key,screenshot_key FROM discount_queue WHERE id=?').bind(id).first<{ html_key: string | null; screenshot_key: string | null }>();
     const key = tipo === 'html' ? row?.html_key : row?.screenshot_key;
-    if (!row || !key || !env.CATEGORY_MEDIA) return new Response('Captura não encontrada', { status: 404, headers });
-    const object = await env.CATEGORY_MEDIA.get(key); if (!object) return new Response('Captura não encontrada', { status: 404, headers });
+    if (!row || !key || !env.DISCOUNT_UPLOADS) return new Response('Captura não encontrada', { status: 404, headers });
+    const object = await env.DISCOUNT_UPLOADS.get(key); if (!object) return new Response('Captura não encontrada', { status: 404, headers });
     const type = tipo === 'html' ? 'text/plain; charset=utf-8' : 'image/png';
     const disposition = tipo === 'html' ? `attachment; filename="pagina-${id}.html"` : 'inline';
     return new Response(object.body, { headers: { ...headers, 'Content-Type': type, 'Content-Disposition': disposition, 'Cache-Control': 'private, no-store' } });
