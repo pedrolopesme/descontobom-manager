@@ -23,6 +23,7 @@ enum class ItemStatus(val label: String, val progress: Float) {
     Read("Lido", 0.4f),
     Uploading("Copiando a imagem", 0.6f),
     Publishing("Publicando no site", 0.85f),
+    Queued("Enviada ao Manager", 1f),
     Done("Publicado", 1f),
     Failed("Falhou", 1f),
 }
@@ -39,6 +40,7 @@ data class ItemState(
     val detail: String = "",
     /** Página da oferta no site, depois de publicada. */
     val siteUrl: String? = null,
+    val extensionQueueId: Long? = null,
 )
 
 data class RunState(
@@ -297,14 +299,11 @@ class Pipeline(private val ctx: Context) {
                                     if (limit != null && extracted.incrementAndGet() > limit) { oneDone(); return }
                                     if (limit == null) extracted.incrementAndGet()
                                     val outcome = BrowserExtension.publish(ctx, promo.url)
-                                    val success = outcome.error == null && !outcome.siteUrl.isNullOrBlank()
-                                    PipelineState.item(promo.url) { it.copy(status = if (success) ItemStatus.Done else ItemStatus.Failed, detail = outcome.error.orEmpty(), siteUrl = outcome.siteUrl) }
-                                    PipelineState.state.update { if (success) it.copy(products = it.products + 1, published = it.published + 1) else it.copy(failed = it.failed + 1) }
-                                    if (success) {
-                                        DailyStats.increment(ctx)
-                                        if (singleUrl == null) synchronized(seen) { seen.mark(promo.url) }
-                                    }
-                                    PipelineState.log(if (success) "Extensão: oferta publicada ${outcome.siteUrl}" else "Extensão: ${outcome.error ?: "publicação sem URL"}")
+                                    val queued = outcome.error == null && outcome.queueId != null
+                                    PipelineState.item(promo.url) { it.copy(status = if (queued) ItemStatus.Queued else ItemStatus.Failed, detail = outcome.error.orEmpty(), extensionQueueId = outcome.queueId) }
+                                    PipelineState.state.update { if (queued) it.copy(products = it.products + 1) else it.copy(failed = it.failed + 1) }
+                                    if (queued && singleUrl == null) synchronized(seen) { seen.mark(promo.url) }
+                                    PipelineState.log(if (queued) "Extensão: envio #${outcome.queueId} na fila do Manager" else "Extensão: ${outcome.error ?: "envio não confirmado"}")
                                     oneDone()
                                     return
                                 }

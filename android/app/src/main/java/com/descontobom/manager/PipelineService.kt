@@ -193,8 +193,13 @@ $message"""
                         val success = result?.status == ItemStatus.Done
                         val item = TelegramQueue.Item(telegramId, intent.getStringExtra(EXTRA_URL).orEmpty(), telegramToken)
                         try {
-                            TelegramQueue.finish(applicationContext, item, success, result?.detail ?: "Produto não foi publicado", result?.siteUrl)
-                            PipelineState.log("Telegram: item ${if (success) "publicado" else "falhou"}")
+                            if (result?.status == ItemStatus.Queued && result.extensionQueueId != null) {
+                                TelegramQueue.handoff(applicationContext, item, result.extensionQueueId)
+                                PipelineState.log("Telegram: item enviado ao Manager (#${result.extensionQueueId})")
+                            } else {
+                                TelegramQueue.finish(applicationContext, item, success, result?.detail ?: "Produto não foi publicado", result?.siteUrl)
+                                PipelineState.log("Telegram: item ${if (success) "publicado" else "falhou"}")
+                            }
                         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                           catch (e: Exception) { PipelineState.log("Telegram: não foi possível confirmar o item: ${e.message}") }
                     }

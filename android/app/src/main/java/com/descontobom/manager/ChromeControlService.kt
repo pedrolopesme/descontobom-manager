@@ -34,6 +34,8 @@ class ChromeControlService : AccessibilityService() {
         /** Navegador que o Vision Crawler está controlando (definido por [ChromeCapture.capture] a partir das configurações). */
         private val sourceReader = Executors.newSingleThreadExecutor { task -> Thread(task, "vision-source-reader").apply { isDaemon = true } }
         private val sourceReaderBusy = AtomicBoolean(false)
+        private val extensionReader = Executors.newSingleThreadExecutor { task -> Thread(task, "extension-status-reader").apply { isDaemon = true } }
+        private val extensionReaderBusy = AtomicBoolean(false)
         @Volatile var browserPkg = CHROME
         @Volatile var instance: ChromeControlService? = null
         /** Último evento de janela do Chrome (SystemClock.elapsedRealtime), para saber quando a página parou de mudar. */
@@ -455,6 +457,20 @@ class ChromeControlService : AccessibilityService() {
                 }
             }
         }
+
+    /** Consulta pontual no popup sem bloquear a coroutine se o Firefox deixar de responder. */
+    suspend fun extensionSubmissionText(): String? = suspendCancellableCoroutine { cont ->
+        if (!extensionReaderBusy.compareAndSet(false, true)) { cont.resume(null); return@suspendCancellableCoroutine }
+        extensionReader.execute {
+            try {
+                val root = ChromeControlService.instance?.rootInActiveWindow
+                val text = root?.findAccessibilityNodeInfosByText("Envio #")?.firstOrNull()?.text?.toString()
+                if (cont.isActive) cont.resume(text)
+            } catch (_: Exception) {
+                if (cont.isActive) cont.resume(null)
+            } finally { extensionReaderBusy.set(false) }
+        }
+    }
 
     /** Texto de todas as folhas da janela do Chrome, na ordem do documento e sem separador (trechos de uma mesma linha se juntam). */
     fun collectText(maxChars: Int = 300_000): String {

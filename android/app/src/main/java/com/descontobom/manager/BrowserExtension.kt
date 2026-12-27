@@ -9,12 +9,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.Request
-import org.json.JSONObject
 
 /** A extensão faz a captura; o Manager prepara e publica a oferta de forma assíncrona. */
 internal object BrowserExtension {
-    data class Outcome(val siteUrl: String? = null, val error: String? = null)
+    data class Outcome(val queueId: Long? = null, val error: String? = null)
 
     suspend fun publish(ctx: Context, url: String): Outcome {
         val svc = ChromeControlService.instance ?: return Outcome(error = "Acessibilidade indisponível")
@@ -35,10 +33,10 @@ internal object BrowserExtension {
                 val result = withTimeoutOrNull(240_000L) {
                     while (true) {
                         delay(1000)
-                        val text = svc.collectText()
-                        val id = Regex("Envio #(\\d+)").find(text)?.groupValues?.get(1)
-                        if (id != null) return@withTimeoutOrNull Outcome(siteUrl = id)
-                        if (text.contains("Não foi possível enviar", true) || text.contains("Falha ao enviar", true)) return@withTimeoutOrNull Outcome(error = "Extensão não conseguiu enviar a oferta")
+                        val active = ChromeControlService.instance ?: continue
+                        val text = withTimeoutOrNull(2_000L) { active.extensionSubmissionText() }.orEmpty()
+                        val id = Regex("Envio #(\\d+)").find(text)?.groupValues?.get(1)?.toLongOrNull()
+                        if (id != null) return@withTimeoutOrNull Outcome(queueId = id)
                     }
                     @Suppress("UNREACHABLE_CODE") Outcome(error = "Extensão não respondeu")
                 }
@@ -47,36 +45,13 @@ internal object BrowserExtension {
               catch (e: Exception) { Outcome(error = "Extensão: ${e.message}") }
             finally {
                 withContext(NonCancellable) {
-                    runCatching { svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK); delay(400) }
-                    runCatching { withTimeoutOrNull(12_000) { svc.closeFirefoxTabs() } }
-                    runCatching { svc.startActivity(Intent(svc, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) }
+                    val active = ChromeControlService.instance ?: svc
+                    runCatching { active.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK); delay(400) }
+                    runCatching { withTimeoutOrNull(12_000) { active.closeFirefoxTabs() } }
+                    runCatching { ctx.startActivity(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) }
                 }
             }
         }
-        val id = submission.siteUrl ?: return submission
-        PipelineState.log("Extensão: envio #$id recebido; aguardando publicação no Manager")
-        return withTimeoutOrNull(15 * 60_000L) {
-            while (true) {
-                delay(5000)
-                val response = try { status(ctx, id) } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                    PipelineState.log("Extensão: consulta temporariamente indisponível: ${e.message}")
-                    continue
-                }
-                when (response.optString("status")) {
-                    "done" -> return@withTimeoutOrNull Outcome(siteUrl = response.optString("site_url").takeIf { it.isNotBlank() })
-                    "failed" -> return@withTimeoutOrNull Outcome(error = response.optString("error").ifBlank { "Falha ao publicar no Manager" })
-                }
-            }
-            @Suppress("UNREACHABLE_CODE") Outcome(error = "Sem resposta do Manager")
-        } ?: Outcome(error = "Publicação ainda pendente no Manager (envio #$id); confira antes de reenviar")
-    }
-
-    private suspend fun status(ctx: Context, id: String): JSONObject = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url("https://manager.descontobom.com/api/spider/extension-status?id=$id")
-            .header("x-api-key", SpiderClient.key(ctx)).build()
-        Http.client.newCall(req).execute().use { response ->
-            if (!response.isSuccessful) error("HTTP ${response.code}")
-            JSONObject(response.body?.string().orEmpty()).getJSONObject("item")
-        }
+        return submission
     }
 }

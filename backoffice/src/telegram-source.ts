@@ -94,6 +94,12 @@ export async function telegramQueue(req:Request,env:Env):Promise<Response> {
   try { const results=await env.DB.batch([...inserts,complete]); if(!results.at(-1)?.meta.changes)return response({error:'Reserva expirada'},409); } catch { return response({error:'Um produto já está na fila; confira antes de tentar novamente'},409); }
   return response({ok:true,queued:urls.length});
  }
+ if(data.action==='extension_handoff' && Number.isSafeInteger(data.id) && Number.isSafeInteger(data.extension_id) && data.extension_id>0 && idPattern.test(data.lease_token||'')) {
+  const capture=await env.DB.prepare('SELECT id FROM discount_queue WHERE id=?').bind(data.extension_id).first();
+  if(!capture)return response({error:'Envio da extensão não encontrado'},404);
+  const updated=await env.DB.prepare("UPDATE telegram_source_queue SET status='delegated',error=?,lease_token=NULL,lease_spider=NULL,lease_until=NULL WHERE id=? AND status='leased' AND lease_token=? AND lease_spider=?").bind('extension:'+data.extension_id,data.id,data.lease_token,spider.id).run();
+  return updated.meta.changes?response({ok:true}):response({error:'Reserva inválida'},409);
+ }
  if(data.action==='finish' && Number.isSafeInteger(data.id) && idPattern.test(data.lease_token||'') && ['done','failed'].includes(data.status)) {
   let siteUrl='';
   if(data.status==='done' && typeof data.site_url==='string') { try {const parsed=new URL(data.site_url);if(parsed.protocol==='https:' && parsed.hostname==='descontobom.com' && parsed.pathname.startsWith('/promocao/')) siteUrl=parsed.toString();}catch{} }
@@ -116,6 +122,33 @@ export async function telegramQueue(req:Request,env:Env):Promise<Response> {
   return response({ok:true,notified});
  }
  return response({error:'Dados inválidos'},400);
+}
+/** Finaliza em segundo plano os envios já entregues à extensão, sem prender o tablet. */
+export async function reconcileExtensionHandoffs(env:Env):Promise<void> {
+ const rows=await env.DB.prepare("SELECT q.id,q.chat_id,q.url,q.error AS marker,d.status,d.error,d.site_url FROM telegram_source_queue q JOIN discount_queue d ON q.error='extension:'||d.id WHERE q.status='delegated' AND d.status IN ('done','failed') LIMIT 50").all<{id:number;chat_id:string;url:string;marker:string;status:string;error:string|null;site_url:string|null}>();
+ for(const row of rows.results) {
+  try {
+   let status=row.status, error=row.error||'', siteUrl=row.site_url||'';
+   if(status==='done') {
+    try { const u=new URL(siteUrl); if(u.protocol!=='https:' || u.hostname!=='descontobom.com' || !u.pathname.startsWith('/promocao/')) throw new Error(); }
+    catch { status='failed'; error='Publicação sem URL válida'; siteUrl=''; }
+   }
+   const coupon=/^__coupon_product__:(\d+)$/.exec(row.chat_id);
+   if(coupon && status==='done') {
+    const slug=decodeURIComponent(new URL(siteUrl).pathname.slice('/promocao/'.length));
+    const product=await env.CATALOG_DB.prepare('SELECT product_id FROM publishings WHERE slug=? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1').bind(slug).first<{product_id:string}>();
+    if(!product) { status='failed'; error='Produto publicado não encontrado no catálogo'; siteUrl=''; }
+    else await env.CATALOG_DB.prepare('INSERT OR IGNORE INTO coupon_products(coupon_id,product_id,source_url,discovered_at) VALUES(?,?,?,?)').bind(Number(coupon[1]),product.product_id,row.url,new Date().toISOString()).run();
+   }
+   const internal=row.chat_id==='__manager__'||row.chat_id.startsWith('__coupon_')||row.chat_id.startsWith('__ext__:');
+   const [updated]=await env.DB.batch([
+    env.DB.prepare("UPDATE telegram_source_queue SET status=?,error=?,completed_at=? WHERE id=? AND status='delegated' AND error=?").bind(status,error.slice(0,500),new Date().toISOString(),row.id,row.marker),
+    env.DB.prepare("INSERT INTO telegram_source_notices(queue_id,status,site_url,error) SELECT id,?,?,NULL FROM telegram_source_queue WHERE id=? AND status='delegated' AND error=? ON CONFLICT(queue_id) DO UPDATE SET status=excluded.status,site_url=excluded.site_url,error=NULL").bind(internal?'internal':'pending',siteUrl,row.id,row.marker)
+   ].reverse());
+   // A primeira operação do batch cria o aviso enquanto a reserva ainda está delegada.
+   if(updated.meta.changes && !internal) await sendNotice(env,row.id);
+  } catch(e) { console.error('Falha ao concluir envio delegado',row.id,e); }
+ }
 }
 export async function telegramSourcePage(req:Request,env:Env,headers:Record<string,string>):Promise<Response> {
  const url=new URL(req.url), back='/fontes/telegram';
@@ -144,7 +177,7 @@ export async function telegramSourcePage(req:Request,env:Env,headers:Record<stri
  }
  if(req.method!=='GET')return new Response('Método não permitido',{status:405,headers});
  const [conf, rows]=await Promise.all([config(env.DB),env.DB.prepare("SELECT q.id,q.url,q.status,q.error,q.created_at,q.attempts,n.status AS notice_status,n.error AS notice_error FROM telegram_source_queue q LEFT JOIN telegram_source_notices n ON n.queue_id=q.id WHERE q.chat_id<>'__manager__' AND q.chat_id NOT LIKE '__ext__:%' ORDER BY q.id DESC LIMIT 100").all<{id:number;url:string;status:string;error:string;created_at:string;attempts:number;notice_status:string|null;notice_error:string|null}>()]);
- const statusLabels:Record<string,string>={pending:'Aguardando',leased:'Em processamento',done:'Publicado',failed:'Falhou'};
+ const statusLabels:Record<string,string>={pending:'Aguardando',leased:'Em processamento',delegated:'Enviado ao Manager',done:'Publicado',failed:'Falhou'};
  const queueItems=rows.results.map(x=>{
   let host='Link recebido',address=x.url,link='';
   try { const parsed=new URL(x.url); if(['http:','https:'].includes(parsed.protocol)) { host=parsed.hostname.replace(/^www\./,''); address=parsed.hostname+parsed.pathname; link=x.url; } } catch { /* mantém o texto sem link */ }

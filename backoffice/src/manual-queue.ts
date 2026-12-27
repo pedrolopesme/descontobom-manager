@@ -46,7 +46,7 @@ export async function manualQueuePage(req:Request,env:Env,headers:Record<string,
   return new Response(adminify(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Publicação manual | Cupons</title><style>${couponList([]).css}</style></head><body><header></header><main>${body}</main></body></html>`,'submit'),{headers});
  }
  const rows=await env.DB.prepare("SELECT q.id,q.url,q.status,q.error,q.created_at,q.lease_until,q.attempts,n.site_url FROM telegram_source_queue q LEFT JOIN telegram_source_notices n ON n.queue_id=q.id WHERE q.chat_id=? ORDER BY q.id DESC LIMIT 200").bind(MANAGER).all<{id:number;url:string;status:string;error:string|null;created_at:string;lease_until:string|null;attempts:number;site_url:string|null}>();
- const labels:Record<string,string>={pending:'Aguardando',leased:'Em processamento',done:'Publicado',failed:'Falhou'};
+ const labels:Record<string,string>={pending:'Aguardando',leased:'Em processamento',delegated:'Enviado ao Manager',done:'Publicado',failed:'Falhou'};
  const items=rows.results.map(r=>{
   let hostname='Link enviado';try{hostname=new URL(r.url).hostname.replace(/^www\./,'')}catch{}
   let link='';try{const u=new URL(r.site_url||'');if(u.protocol==='https:'&&u.hostname==='descontobom.com'&&u.pathname.startsWith('/promocao/')&&!u.username&&!u.password)link=u.href}catch{}

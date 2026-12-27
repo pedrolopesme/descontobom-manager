@@ -33,6 +33,9 @@ object TelegramQueue {
     suspend fun discovered(ctx: Context, item: Item, urls: List<String>) {
         post(ctx, JSONObject().put("action", "coupon_discovered").put("id",item.id).put("lease_token",item.token).put("urls",org.json.JSONArray(urls)))
     }
+    suspend fun handoff(ctx: Context, item: Item, extensionId: Long) {
+        post(ctx, JSONObject().put("action", "extension_handoff").put("id",item.id).put("lease_token",item.token).put("extension_id",extensionId))
+    }
     suspend fun finish(ctx: Context, item: Item, success: Boolean, error: String, siteUrl: String?) {
         post(ctx, JSONObject().put("action", "finish").put("id",item.id).put("lease_token",item.token)
             .put("status",if(success) "done" else "failed").put("error",error.take(500)).put("site_url",siteUrl.orEmpty()))

@@ -10,7 +10,7 @@ const admin=uri(await read('admin')),cryptoModule=uri(await read('crypto')),coup
 const manual=await import(uri((await read('manual-queue')).replace("'./admin'",JSON.stringify(admin)).replace("'./coupon-list'",JSON.stringify(couponList))));
 const telegram=await import(uri((await read('telegram-source')).replace("'./admin'",JSON.stringify(admin)).replace("'./crypto'",JSON.stringify(cryptoModule))));
 function database(){
- const sql=new DatabaseSync(':memory:');sql.exec(`CREATE TABLE spiders(id TEXT,key_hash TEXT,enabled INTEGER); CREATE TABLE telegram_source(id INTEGER,enabled INTEGER); CREATE TABLE extensions(id TEXT,enabled INTEGER); CREATE TABLE telegram_source_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id TEXT NOT NULL,message_id INTEGER NOT NULL,url TEXT NOT NULL,created_at TEXT NOT NULL,status TEXT NOT NULL,lease_token TEXT,lease_spider TEXT,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,completed_at TEXT,UNIQUE(chat_id,message_id,url)); CREATE UNIQUE INDEX active_url ON telegram_source_queue(url) WHERE status IN ('pending','leased'); CREATE TABLE telegram_source_notices(queue_id INTEGER PRIMARY KEY,status TEXT NOT NULL,site_url TEXT NOT NULL DEFAULT '',error TEXT);`);
+ const sql=new DatabaseSync(':memory:');sql.exec(`CREATE TABLE spiders(id TEXT,key_hash TEXT,enabled INTEGER); CREATE TABLE telegram_source(id INTEGER,enabled INTEGER); CREATE TABLE extensions(id TEXT,enabled INTEGER); CREATE TABLE telegram_source_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id TEXT NOT NULL,message_id INTEGER NOT NULL,url TEXT NOT NULL,created_at TEXT NOT NULL,status TEXT NOT NULL,lease_token TEXT,lease_spider TEXT,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,completed_at TEXT,UNIQUE(chat_id,message_id,url)); CREATE UNIQUE INDEX active_url ON telegram_source_queue(url) WHERE status IN ('pending','leased'); CREATE TABLE telegram_source_notices(queue_id INTEGER PRIMARY KEY,status TEXT NOT NULL,site_url TEXT NOT NULL DEFAULT '',error TEXT); CREATE TABLE discount_queue(id INTEGER PRIMARY KEY,status TEXT,error TEXT,site_url TEXT);`);
  const db={prepare(query){return {args:[],bind(...args){this.args=args;return this},async first(){return sql.prepare(query).get(...this.args)??null},async run(){const r=sql.prepare(query).run(...this.args);return {meta:{changes:Number(r.changes)}}},async all(){return {results:sql.prepare(query).all(...this.args)}}}},async batch(stmts){const out=[];for(const s of stmts)out.push(await s.run());return out}};return {sql,db};
 }
 const key='12345678-1234-4123-8123-123456789abc';
@@ -30,4 +30,19 @@ test('envios do Manager entram na mesma fila mesmo com Telegram desligado e most
 test('rejeita URL inválida e requisições de outra origem',async()=>{
  const {db}=database();const env={DB:db};assert.equal((await manual.manualQueuePage(submit('http://127.0.0.1/'),env,{})).status,400);
  const f=new FormData();f.set('url','https://loja.example/item');const r=await manual.manualQueuePage(new Request('https://manager.example/envios',{method:'POST',headers:{Origin:'https://outro.example'},body:f}),env,{});assert.equal(r.status,403);
+});
+
+test('envio da extensão libera a Spider e o Manager finaliza o status depois',async()=>{
+ const {sql,db}=database();sql.prepare('INSERT INTO spiders VALUES(?,?,1)').run('spider',await hash(key));sql.exec('INSERT INTO telegram_source VALUES(1,0)');const env={DB:db,CATALOG_DB:db};
+ await manual.manualQueuePage(submit('https://loja.example/item'),env,{});
+ const claim=await (await telegram.telegramQueue(queueReq({action:'claim'}),env)).json();
+ sql.prepare('INSERT INTO discount_queue VALUES(?,?,?,?)').run(97,'pending',null,null);
+ const handed=await telegram.telegramQueue(queueReq({action:'extension_handoff',id:claim.item.id,lease_token:claim.item.lease_token,extension_id:97}),env);
+ assert.equal(handed.status,200);assert.equal(sql.prepare('SELECT status FROM telegram_source_queue').get().status,'delegated');
+ await telegram.reconcileExtensionHandoffs(env);assert.equal(sql.prepare('SELECT status FROM telegram_source_queue').get().status,'delegated');
+ sql.prepare('UPDATE discount_queue SET status=?,site_url=? WHERE id=97').run('done','https://descontobom.com/promocao/produto');
+ await telegram.reconcileExtensionHandoffs(env);
+ assert.equal(sql.prepare('SELECT status FROM telegram_source_queue').get().status,'done');
+ assert.equal(sql.prepare('SELECT site_url FROM telegram_source_notices').get().site_url,'https://descontobom.com/promocao/produto');
+ await telegram.reconcileExtensionHandoffs(env);assert.equal(sql.prepare('SELECT count(*) AS n FROM telegram_source_notices').get().n,1);
 });
