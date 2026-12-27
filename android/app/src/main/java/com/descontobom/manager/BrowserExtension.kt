@@ -28,6 +28,7 @@ internal object BrowserExtension {
                 delay(700)
                 if (!svc.clickLastExactText("Enviar oferta para o DescontoBom")) return@withLock Outcome(error = "Extensão DescontoBom não encontrada no Firefox")
                 delay(1200)
+                ChromeControlService.resetExtensionConfirmation()
                 if (!svc.clickByText("Ler e enviar oferta")) return@withLock Outcome(error = "Botão da extensão não encontrado")
                 PipelineState.log("Extensão: capturando e enviando a oferta")
                 val result = withTimeoutOrNull(240_000L) {
@@ -35,7 +36,7 @@ internal object BrowserExtension {
                         delay(1000)
                         val active = ChromeControlService.instance ?: continue
                         val text = withTimeoutOrNull(2_000L) { active.extensionSubmissionText() }.orEmpty()
-                        val id = Regex("Envio #(\\d+)").find(text)?.groupValues?.get(1)?.toLongOrNull()
+                        val id = extensionSubmissionId(text)
                         if (id != null) return@withTimeoutOrNull Outcome(queueId = id)
                     }
                     @Suppress("UNREACHABLE_CODE") Outcome(error = "Extensão não respondeu")
@@ -44,6 +45,7 @@ internal object BrowserExtension {
             } catch (e: CancellationException) { throw e }
               catch (e: Exception) { Outcome(error = "Extensão: ${e.message}") }
             finally {
+                ChromeControlService.stopExtensionConfirmation()
                 withContext(NonCancellable) {
                     val active = ChromeControlService.instance ?: svc
                     runCatching { active.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK); delay(400) }

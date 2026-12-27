@@ -36,6 +36,10 @@ class ChromeControlService : AccessibilityService() {
         private val sourceReaderBusy = AtomicBoolean(false)
         private val extensionReader = Executors.newSingleThreadExecutor { task -> Thread(task, "extension-status-reader").apply { isDaemon = true } }
         private val extensionReaderBusy = AtomicBoolean(false)
+        @Volatile private var extensionConfirmation: String? = null
+        @Volatile private var trackingExtensionConfirmation = false
+        fun resetExtensionConfirmation() { extensionConfirmation = null; trackingExtensionConfirmation = true }
+        fun stopExtensionConfirmation() { trackingExtensionConfirmation = false; extensionConfirmation = null }
         @Volatile var browserPkg = CHROME
         @Volatile var instance: ChromeControlService? = null
         /** Último evento de janela do Chrome (SystemClock.elapsedRealtime), para saber quando a página parou de mudar. */
@@ -55,7 +59,13 @@ class ChromeControlService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.packageName == CHROME || event?.packageName == FIREFOX) lastChromeEvent = SystemClock.elapsedRealtime()
+        if (event?.packageName == CHROME || event?.packageName == FIREFOX) {
+            lastChromeEvent = SystemClock.elapsedRealtime()
+            if (trackingExtensionConfirmation) {
+                val labels = event.text.map { it.toString() } + listOfNotNull(event.contentDescription?.toString())
+                labels.firstOrNull { extensionSubmissionId(it) != null }?.let { extensionConfirmation = it }
+            }
+        }
     }
 
     override fun onInterrupt() {}
@@ -458,16 +468,30 @@ class ChromeControlService : AccessibilityService() {
             }
         }
 
-    /** Consulta pontual no popup sem bloquear a coroutine se o Firefox deixar de responder. */
+    /** A busca nativa por texto do Gecko pode não retornar nós de páginas de extensão. */
     suspend fun extensionSubmissionText(): String? = suspendCancellableCoroutine { cont ->
+        extensionConfirmation?.let { cont.resume(it); return@suspendCancellableCoroutine }
         if (!extensionReaderBusy.compareAndSet(false, true)) { cont.resume(null); return@suspendCancellableCoroutine }
         extensionReader.execute {
             try {
-                val root = ChromeControlService.instance?.rootInActiveWindow
-                val text = root?.findAccessibilityNodeInfosByText("Envio #")?.firstOrNull()?.text?.toString()
-                if (cont.isActive) cont.resume(text)
+                var found: String? = null
+                var visited = 0
+                val deadline = SystemClock.elapsedRealtime() + 1500
+                fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+                    if (node == null || found != null || !cont.isActive || depth > 60 || ++visited > 1000 || SystemClock.elapsedRealtime() >= deadline) return
+                    for (value in listOf(node.text, node.contentDescription)) {
+                        val text = value?.toString().orEmpty()
+                        if (extensionSubmissionId(text) != null) { found = text; return }
+                    }
+                    for (i in 0 until node.childCount) {
+                        if (found != null || !cont.isActive || visited >= 1000 || SystemClock.elapsedRealtime() >= deadline) break
+                        walk(node.getChild(i), depth + 1)
+                    }
+                }
+                walk(ChromeControlService.instance?.rootInActiveWindow, 0)
+                if (cont.isActive) cont.resume(found ?: extensionConfirmation)
             } catch (_: Exception) {
-                if (cont.isActive) cont.resume(null)
+                if (cont.isActive) cont.resume(extensionConfirmation)
             } finally { extensionReaderBusy.set(false) }
         }
     }
@@ -482,4 +506,10 @@ class ChromeControlService : AccessibilityService() {
         walk(rootInActiveWindow, 0)
         return sb.toString()
     }
+}
+
+/** Aceita apenas a confirmação da ação, não itens antigos do histórico do popup. */
+internal fun extensionSubmissionId(text: String): Long? {
+    if (!text.contains("Oferta enviada", ignoreCase = true) && !text.contains("já estava na fila", ignoreCase = true)) return null
+    return Regex("Envio #(\\d+)", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)?.toLongOrNull()
 }
