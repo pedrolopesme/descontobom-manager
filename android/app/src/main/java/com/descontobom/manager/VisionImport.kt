@@ -46,6 +46,7 @@ object VisionImport {
             withTimeoutOrNull(browserTimeoutMs) { ChromeCapture.capture(ctx, promo.url, scrolls + 1, wantSource = bot == null || bot.partner || UrlUtils.isMercadoLivrePartnerPage(promo.url), followText = if (isMercadoLivre(promo.url, bot?.finalUrl)) "Ir para produto" else null, followAlways = bot?.partner == true || UrlUtils.isMercadoLivrePartnerPage(promo.url) || (bot?.finalUrl?.let { UrlUtils.isMercadoLivrePartnerPage(it) } == true)) }
         }
         if (cap == null) { PipelineState.log("Vision: o navegador passou de ${browserTimeoutMs / 1000} s em ${promo.url.take(70)}; desistindo desta"); return null }
+        try {
         if (cap.error != null || cap.files.isEmpty()) { PipelineState.log("Vision: sem prints (${cap.error})"); return null }
 
         val v = VisionCrawler.extract(ctx, cap.files, storeUrl = cap.pageUrl ?: promo.url)
@@ -112,6 +113,7 @@ object VisionImport {
         if (amz?.price != null && kotlin.math.abs(price - amz.price) > 0.01) PipelineState.log("Vision: preço da visão R$ $price difere do HTML R$ ${amz.price}; preço cheio não confirmado")
         if (full != product.fullPrice && amz?.fullPrice != null) PipelineState.log("Vision: preço cheio ajustado após comparação com o HTML da Amazon")
         return product.copy(discountedPrice = price, fullPrice = full, picture = picture, imageOpenGraph = picture, imageScreenshot = screenshot, description = description, tags = tags, coupon = coupon, url = productUrl ?: promo.url, originalUrl = promo.url, storeDomain = host)
+        } finally { CaptureCleanup.removeRaw(cap.files, cap.pageShot) }
     }
 
     /**
@@ -125,12 +127,15 @@ object VisionImport {
         }
         if (browser.isLocked) PipelineState.log("Print da tela: aguardando o navegador: ${url.take(70)}")
         val cap = browser.withLock { withTimeoutOrNull(browserTimeout(ctx, url)) { ChromeCapture.capture(ctx, url, 1) } }
-        if (cap == null || cap.error != null) { PipelineState.log("Print da tela: sem print (${cap?.error ?: "tempo esgotado"})"); return null }
+        if (cap == null) { PipelineState.log("Print da tela: tempo esgotado"); return null }
+        try {
+        if (cap.error != null) { PipelineState.log("Print da tela: sem print (${cap.error})"); return null }
         val analysis = VisionCrawler.extract(ctx, cap.files, storeUrl = cap.pageUrl ?: url).data ?: run { PipelineState.log("Print da tela: não foi possível identificar produto e preço"); return null }
         if ((analysis["is_product_page"] as? JsonPrimitive)?.booleanOrNull == false) return null
         return VisionCrawler.cropOffer(cap.files, analysis)?.let { "file://${it.absolutePath}" }.also {
             if (it == null) PipelineState.log("Print da tela: foto e preço não foram identificados com segurança no mesmo quadro")
         }
+        } finally { CaptureCleanup.removeRaw(cap.files, cap.pageShot) }
     }
 
     private fun isAmazon(host: String, originalUrl: String): Boolean {

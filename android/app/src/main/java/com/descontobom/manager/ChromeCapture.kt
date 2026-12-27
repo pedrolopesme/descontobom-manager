@@ -65,7 +65,7 @@ object ChromeCapture {
             PipelineState.log("Chrome: página assentou em ${(SystemClock.elapsedRealtime() - t0) / 1000.0} s, tirando print")
 
             // 3) prints, rolando a página entre eles
-            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + "-" + java.util.UUID.randomUUID().toString()
             val files = mutableListOf<File>()
             var pageShot: File? = null
             for (i in 1..screens) {

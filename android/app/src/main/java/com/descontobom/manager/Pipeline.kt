@@ -3,6 +3,9 @@ package com.descontobom.manager
 import android.content.Context
 import com.descontobom.manager.crawlers.Crawlers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -139,6 +142,7 @@ class Pipeline(private val ctx: Context) {
      */
     suspend fun run(singleUrl: String? = null, limit: Int? = null, selectedSources: Set<String>? = null, couponProduct: Boolean = false) {
         PipelineState.state.value = RunState(running = true, stage = "Iniciando")
+        withContext(Dispatchers.IO) { CaptureCleanup.clean(File(ctx.filesDir, "captures")) }
         val app = AppSettings.load(ctx)
         PipelineState.log("Início: modo=${if (singleUrl != null) "link" else if (limit != null) "1 oferta" else "tudo"}, site=${app.siteUrl}, chave do site=${if (app.siteApiKey.isBlank()) "NÃO definida" else "definida"}, API de config=${if (app.configApiUrl.isBlank()) "não" else app.configApiUrl}")
         val seen = SeenStore(ctx)
@@ -430,6 +434,10 @@ class Pipeline(private val ctx: Context) {
             PipelineState.logError("pipeline", e)
         } finally {
             seen.save()
+            withContext(NonCancellable + Dispatchers.IO) {
+                val result = CaptureCleanup.clean(File(ctx.filesDir, "captures"), PipelineState.state.value.items.map { it.picture })
+                if (result.files > 0) PipelineState.log("Limpeza: ${result.files} capturas removidas (${result.bytes / 1024} KB)")
+            }
             PipelineState.state.update { it.copy(running = false, stage = if (it.stage.startsWith("Concl")) it.stage else "Parado") }
         }
     }

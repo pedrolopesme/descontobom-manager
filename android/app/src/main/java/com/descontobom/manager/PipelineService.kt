@@ -28,10 +28,19 @@ class PipelineService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile private var job: Job? = null
     private var monitor: Job? = null
+    private var startupCleanup: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     @Volatile private var connection = "Conectando ao Manager…"
 
-    override fun onCreate() { super.onCreate(); SpiderLogs.start(applicationContext) }
+    override fun onCreate() {
+        super.onCreate()
+        SpiderLogs.start(applicationContext)
+        // Sobras de uma execução encerrada pelo Android; nenhuma coleta iniciou neste processo ainda.
+        startupCleanup = scope.launch(Dispatchers.IO) {
+            val result = CaptureCleanup.clean(java.io.File(filesDir, "captures"))
+            if (result.files > 0) PipelineState.log("Limpeza inicial: ${result.files} capturas removidas (${result.bytes / 1024} KB)")
+        }
+    }
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -102,10 +111,11 @@ class PipelineService : Service() {
     @Synchronized private fun stopPipeline() { job?.cancel() }
 
     @Synchronized private fun startPipeline(intent: Intent) {
-        if (job?.isActive == true) return
+        if (job?.isCompleted == false) return
         // LAZY garante que o job esteja registrado antes de executar e receber outro comando.
         val next = scope.launch(start = CoroutineStart.LAZY) {
             try {
+                startupCleanup?.join()
                 wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
                     .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "descontobom:pipeline").apply { acquire(60 * 60 * 1000L) }
                 if (intent?.getBooleanExtra(EXTRA_WHATSAPP_TEST, false) == true) {
