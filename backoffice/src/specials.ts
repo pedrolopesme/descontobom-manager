@@ -336,48 +336,155 @@ const missingOffers = (items: SpecialItem[], offers: Map<string, OfferRow>, now:
 
 /* ------------------------------------------------------------------ telas */
 
+// Visual do módulo. O shell do admin já traz .card, .stat e os botões roxos; aqui vem a camada de CMS:
+// barra fixa de ações, colunas, painéis, cartões de página e as linhas de item.
 const CSS = `
-.sp-table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:14px;overflow:hidden}
-.sp-table th,.sp-table td{padding:13px 16px;text-align:left;border-bottom:1px solid var(--line);font-size:13px;vertical-align:middle}
-.sp-table th{background:#faf8fd;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:#7a7286}
-.sp-table tr:last-child td{border-bottom:0}.sp-table td strong{font-size:14px}
-.sp-badge{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:700;background:#f1edf8;color:#5b25af}
-.sp-badge.live{background:#e7f6ed;color:#13693a}.sp-badge.warn{background:#fdf3e2;color:#8a5a06}.sp-badge.danger{background:#fdecec;color:#b42318}.sp-badge.muted{background:#f2f0f5;color:#6f687a}
-.sp-form label,.sp-form fieldset{display:block;font-weight:650;margin:16px 0}
-.sp-form fieldset{border:0;padding:0}.sp-form legend{padding:0;font-weight:800;font-size:15px}
-.sp-form input[type=text],.sp-form input[type=url],.sp-form textarea,.sp-form select{width:100%;padding:10px 12px;border:1px solid #dcd6e3;border-radius:9px;font:inherit;font-weight:400;margin-top:6px;background:#fff}
-.sp-form textarea{min-height:92px;resize:vertical}
-.sp-form small{display:block;font-weight:400;color:#7d7589;margin-top:5px;font-size:12px}
-.sp-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px}
-.sp-card{padding:20px;margin-bottom:16px}
-.sp-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}
-.sp-head h2{margin:0;font-size:17px}
-.sp-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.sp-actions form{display:inline}
-.sp-mini{padding:7px 11px;border:1px solid var(--line);border-radius:8px;background:#fff;font:inherit;font-size:12px;font-weight:650;color:#4b4459;cursor:pointer}
-.sp-mini:hover{border-color:#c9bde0}
-.sp-mini.danger{color:#b42318;border-color:#f3c3c0}
-.sp-group{border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0;background:#fcfbfe}
-.sp-group-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.sp-group-bar input[name=name]{flex:1;min-width:200px;padding:9px 11px;border:1px solid #dcd6e3;border-radius:8px;font:inherit}
-.sp-item{display:flex;gap:14px;border:1px solid var(--line);border-radius:10px;background:#fff;padding:12px;margin-top:10px}
-.sp-item.alert{border-color:#f3c3c0;background:#fffafa}
-.sp-item img{width:62px;height:62px;object-fit:contain;border-radius:8px;border:1px solid var(--line);background:#fff;flex:none}
-.sp-item .sp-body{flex:1;min-width:0}
-.sp-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.sp-row input[type=text]{flex:1;min-width:170px;padding:9px 11px;border:1px solid #dcd6e3;border-radius:8px;font:inherit}
-.sp-offer{font-size:12px;color:#6f687a;margin:6px 0 0}
-.sp-new{border:1px dashed #cfc5e2;border-radius:10px;padding:12px;margin-top:12px;background:#fff}
-.sp-new .sp-row{margin-bottom:8px}
-.sp-media{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
-.sp-media img{max-width:260px;max-height:130px;border:1px solid var(--line);border-radius:10px;background:#fff}
-.sp-error,.sp-warn{border-left:4px solid #b42318;padding:16px 18px;margin-bottom:16px}
-.sp-warn{border-left-color:#c2831a}
-.sp-error ul,.sp-warn ul{margin:8px 0 0 18px;padding:0}
-.sp-results{display:grid;gap:6px;margin-top:8px}
-.sp-results button{display:flex;gap:10px;align-items:center;text-align:left;width:100%;padding:8px;border:1px solid var(--line);border-radius:9px;background:#fff;font:inherit;cursor:pointer}
-.sp-results img{width:38px;height:38px;object-fit:contain}
-.sp-empty{padding:28px;text-align:center;color:#7d7589}
+.sp-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.sp-i{width:15px;height:15px;flex:none;vertical-align:-2px}
+/* --- botões: o padrão do admin é roxo cheio; aqui o padrão é discreto e só a ação principal é roxa --- */
+/* classe dobrada: o seletor global do admin (button:not(.switch)) pinta todo botão de roxo e tem mais peso que uma classe só */
+.sp-btn.sp-btn{border:1px solid var(--line);border-radius:9px;background:#fff;color:#4b4459;padding:9px 13px;font:650 13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;display:inline-flex;align-items:center;gap:7px;cursor:pointer;text-decoration:none;white-space:nowrap;transition:border-color .15s,background .15s,color .15s}
+.sp-btn.sp-btn:hover{border-color:#c6b4e8;color:var(--ink);background:#fcfbfe}
+.sp-btn.sp-btn.primary{background:#7131d8;border-color:#7131d8;color:#fff}
+.sp-btn.sp-btn.primary:hover{background:#5f23c2;border-color:#5f23c2;color:#fff}
+.sp-btn.sp-btn.danger{color:#b42318;border-color:#f0cbc8;background:#fff}
+.sp-btn.sp-btn.danger:hover{background:#fef4f3;border-color:#e39e99;color:#8f1d13}
+.sp-btn.sp-btn[disabled]{opacity:.45;cursor:default;background:#fff;border-color:var(--line);color:#8b8398}
+.sp-btn.sp-btn.icon{padding:0;width:34px;height:34px;justify-content:center;color:#6f687a}
+.sp-btn.sp-btn.sm{padding:7px 11px;font-size:12px}
+.sp-btn.sp-btn.ghost{border-color:transparent;background:transparent;color:#6f31d7}
+.sp-btn.sp-btn.ghost:hover{background:#f4eefd;border-color:transparent}
+.sp-tools{display:flex;align-items:center;gap:6px}
+.sp-tools form{display:inline-flex}
+/* --- barra fixa de ações --- */
+.sp-bar{position:sticky;top:12px;z-index:30;display:flex;align-items:center;gap:14px;justify-content:space-between;flex-wrap:wrap;background:#ffffffee;backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:14px;padding:11px 14px;margin:0 0 20px;box-shadow:0 6px 20px #2411390d}
+.sp-bar .who{display:flex;align-items:center;gap:11px;min-width:0}
+.sp-bar .who strong{font-size:15px;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:46ch}
+.sp-bar .who small{display:block;color:#857e91;font-size:11.5px}
+.sp-dirty{display:none;align-items:center;gap:6px;font-size:12px;font-weight:650;color:#8a5a06}
+.sp-dirty:before{content:"";width:7px;height:7px;border-radius:50%;background:#e8a317}
+.sp-dirty.on{display:inline-flex}
+/* --- pílulas de estado --- */
+.sp-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:700;background:#f2f0f5;color:#6f687a;white-space:nowrap}
+.sp-pill:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.75}
+.sp-pill.live{background:#e7f6ed;color:#13693a}
+.sp-pill.draft{background:#f1edf8;color:#6b4ba0}
+.sp-pill.warn{background:#fdf3e2;color:#8a5a06}
+.sp-pill.danger{background:#fdecec;color:#b42318}
+.sp-pill.flat:before{display:none}
+/* --- listagem --- */
+.sp-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 16px}
+.sp-toolbar input[type=search]{width:280px;padding:9px 12px;border-radius:9px}
+.sp-chips{display:flex;gap:6px}
+.sp-chip.sp-chip{border:1px solid var(--line);background:#fff;border-radius:999px;padding:7px 13px;font:650 12px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#6f687a;cursor:pointer}
+.sp-chip.sp-chip[aria-pressed=true]{background:#f1eafc;border-color:#d9c7f5;color:#5b25af}
+.sp-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}
+.sp-page-card{display:flex;flex-direction:column;overflow:hidden;transition:border-color .15s,transform .15s,box-shadow .15s}
+.sp-page-card:hover{border-color:#d4c3f1;box-shadow:0 10px 24px #24113912}
+.sp-cover{display:block;height:112px;overflow:hidden;position:relative;background:linear-gradient(135deg,#f4eefd,#ece3fb)}
+.sp-cover img{width:100%;height:112px;object-fit:cover;display:block}
+.sp-cover span{position:absolute;inset:0;display:grid;place-items:center;font-size:30px;font-weight:800;color:#bda7ea}
+.sp-page-card .body{display:flex;flex-direction:column;gap:9px;padding:14px 16px 16px;flex:1}
+.sp-page-card h3{margin:0;font-size:15px;line-height:1.3}
+.sp-slug{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:#6f687a;background:#f7f5fb;border:1px solid var(--line);border-radius:7px;padding:3px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sp-meta{display:flex;gap:9px;flex-wrap:wrap;font-size:12px;color:#857e91;align-items:center}
+.sp-card-actions{display:flex;gap:8px;margin-top:auto;padding-top:4px}
+/* --- editor --- */
+.sp-layout{display:grid;grid-template-columns:minmax(0,1fr) 332px;gap:18px;align-items:start}
+@media(max-width:1120px){.sp-layout{grid-template-columns:1fr}}
+.sp-side{display:flex;flex-direction:column;gap:14px;position:sticky;top:76px}
+@media(max-width:1120px){.sp-side{position:static}}
+.sp-panel{padding:16px 18px}
+.sp-panel>h2,.sp-panel>h3{margin:0 0 4px;font-size:15px}
+.sp-panel .hint{margin:0 0 14px;color:#857e91;font-size:12px;line-height:1.5}
+details.sp-panel>summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:10px;font-weight:700;font-size:15px}
+details.sp-panel>summary::-webkit-details-marker{display:none}
+details.sp-panel>summary:after{content:"⌄";color:#8b8398;transition:transform .2s}
+details.sp-panel[open]>summary:after{transform:rotate(180deg)}
+details.sp-panel[open]>summary{margin-bottom:14px}
+.sp-field{display:block;margin:0 0 15px}
+.sp-field>span{display:block;font-size:12px;font-weight:700;color:#5f576d;margin-bottom:6px}
+.sp-field small,.sp-help{display:block;color:#857e91;font-size:11.5px;margin-top:6px;line-height:1.5}
+.sp-field textarea{min-height:88px;resize:vertical}
+.sp-two{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
+@media(max-width:720px){.sp-two{grid-template-columns:1fr}}
+.sp-kv{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid var(--line);font-size:12.5px}
+.sp-kv:last-of-type{border-bottom:0}
+.sp-kv span{color:#857e91}
+.sp-kv strong{font-weight:700;text-align:right}
+.sp-url{display:flex;gap:6px;align-items:center;margin:4px 0 2px}
+.sp-url code{flex:1;font-size:11.5px;background:#f7f5fb;border:1px solid var(--line);border-radius:8px;padding:7px 9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#5f576d}
+/* --- imagens --- */
+.sp-media{display:flex;gap:14px;align-items:flex-start}
+.sp-media .preview{width:112px;height:72px;border-radius:10px;border:1px solid var(--line);background:#faf9fd;object-fit:cover;flex:none}
+.sp-media .drop{flex:1;min-width:0}
+.sp-media input[type=file]{font-size:12px;padding:8px;background:#fcfbfe;border-style:dashed}
+.sp-remove{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:#857e91;margin-top:8px}
+.sp-remove input{width:auto}
+/* --- componentes --- */
+.sp-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:26px 0 12px}
+.sp-section-head h2{margin:0;font-size:16px}
+.sp-component{padding:0;overflow:hidden;margin-bottom:14px}
+.sp-component>header{display:flex;align-items:center;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line);background:#fcfbfe}
+.sp-component>header .mark{width:34px;height:34px;border-radius:10px;background:#f1eafc;color:#6f31d7;display:grid;place-items:center;flex:none}
+.sp-component>header h3{margin:0;font-size:14px}
+.sp-component>header small{display:block;color:#857e91;font-size:11.5px}
+.sp-component>.inner{padding:16px}
+.sp-note{display:flex;gap:8px;align-items:flex-start;background:#faf9fd;border:1px solid var(--line);border-radius:11px;padding:12px}
+.sp-note textarea{min-height:56px;font-size:13px}
+/* --- grupos e itens --- */
+.sp-group{border:1px solid var(--line);border-radius:12px;background:#fff;margin:12px 0;overflow:hidden}
+.sp-group>summary{list-style:none;display:flex;align-items:center;gap:8px;padding:9px 11px;background:#faf9fd;cursor:pointer;flex-wrap:wrap}
+.sp-group>summary::-webkit-details-marker{display:none}
+.sp-group>summary .caret{color:#9a93a8;transition:transform .2s;flex:none}
+.sp-group[open]>summary .caret{transform:rotate(90deg)}
+.sp-ghost-input{border:1px solid transparent;background:transparent;font:700 14px inherit;padding:7px 9px;border-radius:8px}
+.sp-ghost-input:hover{background:#fff;border-color:var(--line)}
+.sp-ghost-input:focus{background:#fff;border-color:#b79ae6;outline:none}
+/* só o formulário de renomear ocupa o espaço livre; os botões de mover/excluir ficam do tamanho deles */
+.sp-group>summary>form{display:flex;align-items:center;gap:6px;flex:1;min-width:180px}
+.sp-group>summary>.sp-tools{flex:none}
+.sp-group>summary>.sp-tools form{flex:none}
+.sp-items{list-style:none;margin:0;padding:0}
+.sp-item{display:grid;grid-template-columns:56px minmax(0,1fr) auto;gap:12px;align-items:start;padding:12px;border-top:1px solid var(--line)}
+.sp-item:hover{background:#fdfcff}
+.sp-item.alert{background:#fffafa}
+.sp-item.alert:hover{background:#fff5f5}
+.sp-thumb{width:56px;height:56px;border-radius:10px;border:1px solid var(--line);background:#faf9fd;display:grid;place-items:center;color:#c3b4e4;overflow:hidden}
+.sp-thumb img{width:100%;height:100%;object-fit:contain}
+.sp-item-main{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.sp-item-main input[name=name]{flex:1 1 190px;min-width:0}
+.sp-item-main input[name=description]{flex:1 1 150px;min-width:0;font-weight:400;font-size:13px}
+.sp-offer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:#6f687a;margin:8px 0 0}
+.sp-offer a{font-weight:600}
+.sp-linkbox{margin-top:9px}
+.sp-linkbox>summary{list-style:none;display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:650;color:#6f31d7;cursor:pointer;padding:3px 0}
+.sp-linkbox>summary::-webkit-details-marker{display:none}
+.sp-linkbox>div{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.sp-search{position:relative;flex:1;min-width:220px;display:flex;gap:8px}
+.sp-search input{flex:1}
+.sp-results{position:absolute;top:calc(100% + 6px);left:0;right:auto;width:min(420px,72vw);z-index:40;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 14px 34px #2411391f;padding:6px;max-height:330px;overflow:auto}
+.sp-results button.sp-pick{display:flex;gap:10px;align-items:center;text-align:left;width:100%;padding:8px;border:0;background:transparent;color:var(--ink);font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;border-radius:9px;cursor:pointer;white-space:normal}
+.sp-results button.sp-pick:hover{background:#f6f3fd;color:var(--ink)}
+.sp-results img{width:38px;height:38px;object-fit:contain;border-radius:7px;border:1px solid var(--line);flex:none}
+.sp-results small{color:#857e91}
+.sp-results p{margin:0;padding:9px;font-size:12px;color:#857e91}
+.sp-add{border-top:1px dashed #e0d9ec;background:#fcfbfe}
+.sp-add>summary{list-style:none;display:flex;align-items:center;gap:7px;padding:11px 13px;font-size:12.5px;font-weight:650;color:#6f31d7;cursor:pointer}
+.sp-add>summary::-webkit-details-marker{display:none}
+.sp-add .fields{display:flex;gap:8px;flex-wrap:wrap;padding:0 13px 13px}
+.sp-add .fields input{flex:1 1 180px}
+/* --- avisos e vazios --- */
+.sp-alert{border-radius:12px;padding:14px 16px;margin-bottom:16px;font-size:13px;border:1px solid}
+.sp-alert.error{background:#fef4f3;border-color:#f0cbc8;color:#8f1d13}
+.sp-alert.warn{background:#fdf8ec;border-color:#f0ddb4;color:#7a5405}
+.sp-alert.ok{background:#eefaf2;border-color:#c3e9d2;color:#13693a}
+.sp-alert strong{display:block;margin-bottom:4px}
+.sp-alert ul{margin:6px 0 0 18px;padding:0}
+.sp-alert .sp-tools{margin-top:12px}
+.sp-empty{border:1px dashed #d9d2e6;border-radius:14px;padding:40px 28px;text-align:center;color:#7d7589;background:#fcfbfe}
+.sp-empty strong{display:block;font-size:15px;color:var(--ink);margin-bottom:6px}
+.sp-empty p{margin:0 auto 16px;max-width:46ch;font-size:13px}
 `;
 
 const wrap = (content: string, title: string) => adminify(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | DescontoBom Manager</title><style>${CSS}</style></head><body><header></header><main>${content}<script src="/especiais.js" defer></script></main></body></html>`, 'specials');
@@ -385,64 +492,143 @@ const redirect = (location: string) => new Response(null, { status: 303, headers
 const money = (value: number | null) => (value == null || Number.isNaN(Number(value)) ? '' : Number(value).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
 const when = (iso: string | null) => { const date = iso ? new Date(String(iso).replace(' ', 'T')) : null; return date && !Number.isNaN(date.getTime()) ? date.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' }) : '—'; };
 const mediaSrc = (url: string | null) => (url ? (url.startsWith('/') ? SITE + url : url) : '');
-const previewUrl = (page: PageRow) => `${SITE}/especiais/${encodeURIComponent(page.slug)}?previa=${encodeURIComponent(page.preview_token)}`;
-const MISSING_MIGRATION_HTML = '<div class="page-heading"><div><div class="page-kicker">Site</div><h1>Especiais</h1></div></div><div class="card sp-error"><strong>Falta aplicar a migração das páginas especiais.</strong><p>A migração <code>0008_special_pages.sql</code> roda no próximo deploy do Manager. Para aplicar agora: <code>npx wrangler d1 migrations apply descontobom-catalogo-mongo-2025 --remote</code> na pasta do backoffice.</p></div>';
+const previewLink = (slug: string, token: string) => `${SITE}/especiais/${encodeURIComponent(slug)}?previa=${encodeURIComponent(token)}`;
+const previewUrl = (page: PageRow) => previewLink(page.slug, page.preview_token);
+const MISSING_MIGRATION_HTML = '<div class="page-heading"><div><div class="page-kicker">Site</div><h1>Especiais</h1></div></div><div class="sp-alert error"><strong>Falta aplicar a migração das páginas especiais.</strong>A migração <code>0008_special_pages.sql</code> roda no próximo deploy do Manager. Para aplicar agora: <code>npx wrangler d1 migrations apply descontobom-catalogo-mongo-2025 --remote</code> na pasta do backoffice.</div>';
 
-function offerSummary(item: SpecialItem, offers: Map<string, OfferRow>, now: Date): { badge: string; detail: string; alert: boolean; picture: string | null } {
-  if (!item.product_id) return { badge: '<span class="sp-badge muted">Sem publicação</span>', detail: 'Item livre: aparece no site sem link para uma oferta.', alert: false, picture: null };
+/** Ícones de 16px (stroke currentColor), para os botões não dependerem de glifos de texto. */
+const svg = (path: string) => `<svg class="sp-i" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+const ICON = {
+  up: svg('<path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/>'),
+  down: svg('<path d="M8 3v10M3.5 8.5 8 13l4.5-4.5"/>'),
+  trash: svg('<path d="M2.8 4.2h10.4M6.4 4.2V2.9h3.2v1.3M4.3 4.2l.6 8.2a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.6-8.2"/>'),
+  plus: svg('<path d="M8 3.2v9.6M3.2 8h9.6"/>'),
+  check: svg('<path d="M3 8.5 6.4 12 13 4.6"/>'),
+  link: svg('<path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 1 0-3.7-3.7l-.8.8"/><path d="M9.2 6.8a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 1 0 3.7 3.7l.8-.8"/>'),
+  external: svg('<path d="M9 2.8h4.2V7M13.2 2.8 7.4 8.6M12 9.6v2.8a1 1 0 0 1-1 1H3.6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h2.8"/>'),
+  copy: svg('<rect x="5.6" y="5.6" width="7.6" height="7.6" rx="1.6"/><path d="M10.4 5.6V4.4a1.6 1.6 0 0 0-1.6-1.6H4.4a1.6 1.6 0 0 0-1.6 1.6v4.4a1.6 1.6 0 0 0 1.6 1.6h1.2"/>'),
+  list: svg('<path d="M6 4.4h7.2M6 8h7.2M6 11.6h7.2M2.9 4.4h.01M2.9 8h.01M2.9 11.6h.01"/>'),
+  image: svg('<rect x="2.6" y="3.4" width="10.8" height="9.2" rx="1.6"/><path d="m3.4 11 2.8-2.8 2 2 2.2-2.4 2.2 2.4"/><circle cx="6" cy="6.2" r=".9"/>'),
+  eye: svg('<path d="M1.6 8s2.4-4.2 6.4-4.2S14.4 8 14.4 8s-2.4 4.2-6.4 4.2S1.6 8 1.6 8Z"/><circle cx="8" cy="8" r="1.8"/>'),
+  search: svg('<circle cx="7.2" cy="7.2" r="4.1"/><path d="m10.3 10.3 2.6 2.6"/>'),
+};
+const iconButton = (icon: string, label: string, extra = '') =>
+  `<button class="sp-btn icon" title="${esc(label)}" aria-label="${esc(label)}"${extra}>${icon}</button>`;
+
+/** "há 3 min", "há 2 h", "ontem" — a data exata fica no title. */
+function since(iso: string | null): string {
+  const date = iso ? new Date(String(iso).replace(' ', 'T')) : null;
+  if (!date || Number.isNaN(date.getTime())) return '—';
+  const minutes = Math.round((Date.now() - date.getTime()) / 60000);
+  if (minutes < 1) return 'agora';
+  if (minutes < 60) return `há ${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `há ${hours} h`;
+  const days = Math.round(hours / 24);
+  if (days === 1) return 'ontem';
+  if (days < 30) return `há ${days} dias`;
+  return when(iso).split(',')[0];
+}
+
+type OfferSummary = { pill: string; detail: string; alert: boolean; picture: string | null; linked: boolean };
+function offerSummary(item: SpecialItem, offers: Map<string, OfferRow>, now: Date): OfferSummary {
+  if (!item.product_id) {
+    return { pill: '<span class="sp-pill">Sem publicação</span>', detail: 'O item aparece no site sem preço e sem botão de oferta.', alert: false, picture: null, linked: false };
+  }
   const offer = offers.get(item.product_id);
-  if (!offer) return { badge: '<span class="sp-badge danger">Publicação removida do catálogo</span>', detail: `Nenhuma publicação atual para o produto <code>${esc(item.product_id)}</code>. Vincule outra publicação.`, alert: true, picture: null };
+  if (!offer) {
+    return {
+      pill: '<span class="sp-pill danger">Publicação removida</span>',
+      detail: `Nada no catálogo para <code>${esc(item.product_id)}</code>. Vincule outra publicação.`,
+      alert: true, picture: null, linked: true,
+    };
+  }
   const state = offerState(offer, now);
-  const badgeClass = state === 'active' ? 'live' : state === 'stale' ? 'warn' : 'danger';
   const detail = `<a href="${SITE}/promocao/${encodeURIComponent(offer.slug)}" target="_blank" rel="noopener">${esc(offer.name)}</a>${offer.store_name ? ` · ${esc(offer.store_name)}` : ''}${offer.price != null ? ` · <strong>${esc(money(offer.price))}</strong>` : ''}`;
-  return { badge: `<span class="sp-badge ${badgeClass}">${OFFER_STATE_LABEL[state]}</span>`, detail, alert: state === 'expired', picture: offer.picture };
+  return {
+    pill: `<span class="sp-pill ${state === 'active' ? 'live' : state === 'stale' ? 'warn' : 'danger'}">${OFFER_STATE_LABEL[state]}</span>`,
+    detail, alert: state === 'expired', picture: offer.picture, linked: true,
+  };
 }
 
 function renderShoppingList(config: ShoppingListConfig, ctx: RenderContext): string {
   const hidden = `<input type="hidden" name="component_id" value="${ctx.componentId}">`;
+  // Campo de busca de publicação (o JS transforma em lista de resultados; sem JS, aceita /promocao/<slug>).
+  const searchField = (label: string, placeholder: string) =>
+    `<span class="sp-search"><input type="text" name="promocao" placeholder="${esc(placeholder)}" aria-label="${esc(label)}" data-search-input autocomplete="off">
+<button type="button" class="sp-btn icon" data-search-go title="Buscar publicação" aria-label="Buscar publicação" hidden>${ICON.search}</button>
+<div class="sp-results" data-search-results hidden></div></span>`;
+
   const groups = config.groups.map((group, index) => {
-    const items = group.items.map(item => {
+    const items = group.items.map((item, itemIndex) => {
       const summary = offerSummary(item, ctx.offers, ctx.now);
-      return `<div class="sp-item${summary.alert ? ' alert' : ''}">${summary.picture ? `<img src="${esc(summary.picture)}" alt="" loading="lazy">` : ''}<div class="sp-body">
-<form method="post" class="sp-row">${hidden}<input type="hidden" name="acao" value="item-salvar"><input type="hidden" name="item_id" value="${esc(item.id)}">
-<input type="text" name="name" value="${esc(item.name)}" maxlength="${ITEM_NAME_MAX}" required aria-label="Nome curto do item">
+      const itemFields = `${hidden}<input type="hidden" name="item_id" value="${esc(item.id)}">`;
+      return `<li class="sp-item${summary.alert ? ' alert' : ''}">
+<span class="sp-thumb">${summary.picture ? `<img src="${esc(summary.picture)}" alt="" loading="lazy">` : ICON.image}</span>
+<div>
+<form method="post" class="sp-item-main" data-dirty-form>${itemFields}<input type="hidden" name="acao" value="item-salvar">
+<input type="text" name="name" value="${esc(item.name)}" maxlength="${ITEM_NAME_MAX}" required aria-label="Nome curto do item" placeholder="Nome curto do item">
 <input type="text" name="description" value="${esc(item.description)}" maxlength="${ITEM_DESCRIPTION_MAX}" placeholder="Descrição (opcional)" aria-label="Descrição do item">
-<button class="sp-mini">Salvar item</button></form>
-<p class="sp-offer">${summary.badge} ${summary.detail}</p>
-<div class="sp-row" style="margin-top:8px">
-<form method="post" class="sp-row sp-search" data-search="${ctx.pageId}" style="flex:1">${hidden}<input type="hidden" name="acao" value="item-vincular"><input type="hidden" name="item_id" value="${esc(item.id)}"><input type="hidden" name="product_id" value="" data-search-id>
-<input type="text" name="promocao" placeholder="Buscar por nome ou colar /promocao/&lt;slug&gt;" aria-label="Trocar a publicação do item" data-search-input>
-<button type="button" class="sp-mini" data-search-go hidden>Buscar</button><button class="sp-mini">${item.product_id ? 'Trocar publicação' : 'Vincular publicação'}</button>
-<div class="sp-results" data-search-results hidden></div></form>
-${item.product_id ? `<form method="post">${hidden}<input type="hidden" name="acao" value="item-desvincular"><input type="hidden" name="item_id" value="${esc(item.id)}"><button class="sp-mini">Desvincular</button></form>` : ''}
-<form method="post">${hidden}<input type="hidden" name="acao" value="item-mover"><input type="hidden" name="item_id" value="${esc(item.id)}"><input type="hidden" name="direcao" value="-1"><button class="sp-mini" title="Subir item" aria-label="Subir item">↑</button></form>
-<form method="post">${hidden}<input type="hidden" name="acao" value="item-mover"><input type="hidden" name="item_id" value="${esc(item.id)}"><input type="hidden" name="direcao" value="1"><button class="sp-mini" title="Descer item" aria-label="Descer item">↓</button></form>
-<form method="post" data-confirm="Remover o item “${esc(item.name)}”?">${hidden}<input type="hidden" name="acao" value="item-remover"><input type="hidden" name="item_id" value="${esc(item.id)}"><button class="sp-mini danger">Excluir</button></form>
-</div></div></div>`;
+<button class="sp-btn sm" data-dirty-save>${ICON.check} Salvar</button></form>
+<p class="sp-offer">${summary.pill} ${summary.detail}</p>
+<details class="sp-linkbox" data-search="${ctx.pageId}"><summary>${ICON.link} ${summary.linked ? 'Trocar publicação' : 'Vincular publicação'}</summary><div>
+<form method="post" class="sp-linkform">${itemFields}<input type="hidden" name="acao" value="item-vincular"><input type="hidden" name="product_id" value="" data-search-id>
+${searchField('Publicação do item', 'Buscar por nome ou colar /promocao/<slug>')}
+<button class="sp-btn sm primary">${summary.linked ? 'Trocar' : 'Vincular'}</button></form>
+${item.product_id ? `<form method="post">${itemFields}<input type="hidden" name="acao" value="item-desvincular"><button class="sp-btn sm">Desvincular</button></form>` : ''}
+</div></details>
+</div>
+<div class="sp-tools">
+<form method="post">${itemFields}<input type="hidden" name="acao" value="item-mover"><input type="hidden" name="direcao" value="-1">${iconButton(ICON.up, 'Subir item', itemIndex === 0 ? ' disabled' : '')}</form>
+<form method="post">${itemFields}<input type="hidden" name="acao" value="item-mover"><input type="hidden" name="direcao" value="1">${iconButton(ICON.down, 'Descer item', itemIndex === group.items.length - 1 ? ' disabled' : '')}</form>
+<form method="post" data-confirm="Remover o item “${esc(item.name)}”?">${itemFields}<input type="hidden" name="acao" value="item-remover"><button class="sp-btn icon danger" title="Excluir item" aria-label="Excluir item">${ICON.trash}</button></form>
+</div></li>`;
     }).join('');
-    return `<section class="sp-group"><div class="sp-group-bar">
-<form method="post" class="sp-group-bar" style="flex:1">${hidden}<input type="hidden" name="acao" value="grupo-renomear"><input type="hidden" name="group_id" value="${esc(group.id)}">
-<input type="text" name="name" value="${esc(group.name)}" maxlength="${GROUP_NAME_MAX}" required aria-label="Nome do grupo"><button class="sp-mini">Renomear</button></form>
-<form method="post">${hidden}<input type="hidden" name="acao" value="grupo-mover"><input type="hidden" name="group_id" value="${esc(group.id)}"><input type="hidden" name="direcao" value="-1"><button class="sp-mini"${index === 0 ? ' disabled' : ''} title="Subir grupo" aria-label="Subir grupo">↑</button></form>
-<form method="post">${hidden}<input type="hidden" name="acao" value="grupo-mover"><input type="hidden" name="group_id" value="${esc(group.id)}"><input type="hidden" name="direcao" value="1"><button class="sp-mini"${index === config.groups.length - 1 ? ' disabled' : ''} title="Descer grupo" aria-label="Descer grupo">↓</button></form>
-<form method="post" data-confirm="Excluir o grupo “${esc(group.name)}” e seus ${group.items.length} item(ns)?">${hidden}<input type="hidden" name="acao" value="grupo-remover"><input type="hidden" name="group_id" value="${esc(group.id)}"><button class="sp-mini danger">Excluir grupo</button></form>
-</div>${items}
-<form method="post" class="sp-new sp-search" data-search="${ctx.pageId}">${hidden}<input type="hidden" name="acao" value="item-adicionar"><input type="hidden" name="group_id" value="${esc(group.id)}"><input type="hidden" name="product_id" value="" data-search-id>
-<div class="sp-row"><input type="text" name="name" maxlength="${ITEM_NAME_MAX}" placeholder="Nome curto do item" aria-label="Nome curto do novo item" data-search-name><input type="text" name="description" maxlength="${ITEM_DESCRIPTION_MAX}" placeholder="Descrição (opcional)" aria-label="Descrição do novo item"></div>
-<div class="sp-row"><input type="text" name="promocao" placeholder="Publicação: buscar por nome ou colar /promocao/&lt;slug&gt; (opcional)" aria-label="Publicação do novo item" data-search-input><button type="button" class="sp-mini" data-search-go hidden>Buscar</button><button class="sp-mini">Adicionar item</button></div>
-<div class="sp-results" data-search-results hidden></div></form></section>`;
+
+    const missing = group.items.filter(item => offerSummary(item, ctx.offers, ctx.now).alert || !item.product_id).length;
+    return `<details class="sp-group" open>
+<summary><span class="caret">›</span>
+<form method="post" data-dirty-form>${hidden}<input type="hidden" name="acao" value="grupo-renomear"><input type="hidden" name="group_id" value="${esc(group.id)}">
+<input type="text" name="name" value="${esc(group.name)}" maxlength="${GROUP_NAME_MAX}" required aria-label="Nome do grupo" class="sp-ghost-input">
+<button class="sp-btn sm" data-dirty-save>${ICON.check} Renomear</button></form>
+<span class="sp-pill flat">${group.items.length} ${group.items.length === 1 ? 'item' : 'itens'}</span>
+${missing ? `<span class="sp-pill warn">${missing} sem oferta</span>` : ''}
+<span class="sp-tools">
+<form method="post">${hidden}<input type="hidden" name="acao" value="grupo-mover"><input type="hidden" name="group_id" value="${esc(group.id)}"><input type="hidden" name="direcao" value="-1">${iconButton(ICON.up, 'Subir grupo', index === 0 ? ' disabled' : '')}</form>
+<form method="post">${hidden}<input type="hidden" name="acao" value="grupo-mover"><input type="hidden" name="group_id" value="${esc(group.id)}"><input type="hidden" name="direcao" value="1">${iconButton(ICON.down, 'Descer grupo', index === config.groups.length - 1 ? ' disabled' : '')}</form>
+<form method="post" data-confirm="Excluir o grupo “${esc(group.name)}” e seus ${group.items.length} item(ns)?">${hidden}<input type="hidden" name="acao" value="grupo-remover"><input type="hidden" name="group_id" value="${esc(group.id)}"><button class="sp-btn icon danger" title="Excluir grupo" aria-label="Excluir grupo">${ICON.trash}</button></form>
+</span></summary>
+<ul class="sp-items">${items || '<li class="sp-item" style="grid-template-columns:1fr;color:#857e91;font-size:13px">Nenhum item neste grupo ainda.</li>'}</ul>
+<details class="sp-add" data-search="${ctx.pageId}"><summary>${ICON.plus} Adicionar item em “${esc(group.name)}”</summary>
+<form method="post" class="fields">${hidden}<input type="hidden" name="acao" value="item-adicionar"><input type="hidden" name="group_id" value="${esc(group.id)}"><input type="hidden" name="product_id" value="" data-search-id>
+<input type="text" name="name" maxlength="${ITEM_NAME_MAX}" placeholder="Nome curto do item" aria-label="Nome curto do novo item" data-search-name>
+<input type="text" name="description" maxlength="${ITEM_DESCRIPTION_MAX}" placeholder="Descrição (opcional)" aria-label="Descrição do novo item">
+${searchField('Publicação do novo item', 'Publicação (opcional): nome ou /promocao/<slug>')}
+<button class="sp-btn primary">${ICON.plus} Adicionar</button></form></details>
+</details>`;
   }).join('');
-  return `<form method="post" class="sp-row">${hidden}<input type="hidden" name="acao" value="nota"><input type="text" name="note" value="${esc(config.note)}" maxlength="${NOTE_MAX}" placeholder="De onde vem esta lista (vazio = a seção some no site)" aria-label="Nota da lista"><button class="sp-mini">Salvar nota</button></form>
-${groups || '<p class="sp-empty">Nenhum grupo ainda. Crie o primeiro abaixo.</p>'}
-<form method="post" class="sp-row" style="margin-top:14px">${hidden}<input type="hidden" name="acao" value="grupo-adicionar"><input type="text" name="name" maxlength="${GROUP_NAME_MAX}" placeholder="Nome do novo grupo" required aria-label="Nome do novo grupo"><button class="sp-mini">Criar grupo</button></form>`;
+
+  return `<form method="post" class="sp-note" data-dirty-form>${hidden}<input type="hidden" name="acao" value="nota">
+<label class="sp-field" style="flex:1;margin:0"><span>De onde vem esta lista</span>
+<textarea name="note" maxlength="${NOTE_MAX}" placeholder="Ex.: Lista de 2027 do 4º ano, conferida em 20/12. Vazio = a seção some no site.">${esc(config.note)}</textarea></label>
+<button class="sp-btn sm" data-dirty-save style="margin-top:26px">${ICON.check} Salvar</button></form>
+${groups || '<div class="sp-empty" style="margin-top:14px"><strong>Nenhum grupo ainda</strong><p>Os itens da lista ficam dentro de grupos, como “Cadernos e papéis” ou “Escrita”.</p></div>'}
+<form method="post" class="sp-tools" style="margin-top:14px">${hidden}<input type="hidden" name="acao" value="grupo-adicionar">
+<input type="text" name="name" maxlength="${GROUP_NAME_MAX}" placeholder="Nome do novo grupo" required aria-label="Nome do novo grupo" style="max-width:280px">
+<button class="sp-btn primary">${ICON.plus} Criar grupo</button></form>`;
 }
 
 function imageField(kind: SpecialImage, current: string | null, enabled: boolean): string {
   const rule = SPECIAL_LIMITS[kind];
-  const hint = kind === 'hero'
+  const hero = kind === 'hero';
+  const hint = hero
     ? `JPG, PNG ou WebP, pelo menos ${HERO_MIN_WIDTH} px de largura, até ${rule.maxBytes / 1024} KB.`
-    : `JPG, PNG ou WebP com exatamente ${OG_WIDTH}×${OG_HEIGHT} px, até ${rule.maxBytes / 1024} KB. É a imagem que aparece ao compartilhar o link.`;
-  return `<fieldset><legend>${kind === 'hero' ? 'Imagem do topo' : 'Imagem de compartilhamento (og:image)'}</legend><div class="sp-media">${current ? `<img src="${esc(mediaSrc(current))}" alt="Imagem atual">` : ''}<input type="file" name="${kind}" accept="${rule.types.join(',')}"${enabled ? '' : ' disabled'}></div>${current ? `<small><label style="display:inline;font-weight:400;margin:0"><input type="checkbox" name="remover_${kind}" value="1"> Remover esta imagem</label></small>` : ''}<small>${hint}${enabled ? '' : ' Uploads indisponíveis: o bucket de mídia ainda não está ligado a este Manager.'}</small></fieldset>`;
+    : `JPG, PNG ou WebP com exatamente ${OG_WIDTH}×${OG_HEIGHT} px, até ${rule.maxBytes / 1024} KB. É o que aparece ao compartilhar o link.`;
+  return `<div class="sp-field"><span>${hero ? 'Imagem do topo' : 'Imagem de compartilhamento (og:image)'}</span>
+<div class="sp-media">${current ? `<img class="preview" src="${esc(mediaSrc(current))}" alt="Imagem atual">` : `<span class="preview" style="display:grid;place-items:center;color:#c3b4e4">${ICON.image}</span>`}
+<div class="drop"><input form="pagina" type="file" name="${kind}" accept="${rule.types.join(',')}"${enabled ? '' : ' disabled'} aria-label="${hero ? 'Imagem do topo' : 'Imagem de compartilhamento'}">
+${current ? `<label class="sp-remove"><input form="pagina" type="checkbox" name="remover_${kind}" value="1"> Remover a imagem atual</label>` : ''}
+<small class="sp-help">${hint}${enabled ? '' : ' Uploads indisponíveis: o bucket de mídia ainda não está ligado a este Manager.'}</small></div></div></div>`;
 }
 
 type EditorNotices = { error?: string; problems?: string[]; warning?: string; success?: string };
@@ -450,87 +636,158 @@ function editorPage(page: PageRow, components: ComponentRow[], offers: Map<strin
   const published = page.status === 'published';
   const items = components.flatMap(componentItems);
   const broken = missingOffers(items, offers, now);
+  const publicUrl = `${SITE}/especiais/${esc(page.slug)}`;
   const notice = [
-    notices.success ? `<div class="card success">${esc(notices.success)}</div>` : '',
+    notices.success ? `<div class="sp-alert ok" data-autohide><strong>${esc(notices.success)}</strong>O site atualiza em poucos minutos.</div>` : '',
     notices.warning || '',
-    notices.error ? `<div class="card sp-error"><strong>${esc(notices.error)}</strong></div>` : '',
-    notices.problems?.length ? `<div class="card sp-error"><strong>Faltam dados para publicar.</strong><ul>${notices.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul><p>A verificação usa o que já está salvo: clique em “Salvar alterações” antes de publicar.</p></div>` : '',
+    notices.error ? `<div class="sp-alert error"><strong>${esc(notices.error)}</strong></div>` : '',
+    notices.problems?.length
+      ? `<div class="sp-alert warn"><strong>Faltam dados para publicar</strong><ul>${notices.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul><p style="margin:8px 0 0">A verificação usa o que já está salvo — clique em “Salvar alterações” antes de publicar.</p></div>`
+      : '',
   ].join('');
+
   const blocks = components.map((row, index) => {
     const kind = componentKind(row.type);
     const body = kind
       ? kind.render(kind.parse(row.config), { pageId: page.id, componentId: row.id, offers, now })
-      : `<p class="sp-empty">Tipo de componente desconhecido (<code>${esc(row.type)}</code>). Esta versão do Manager não sabe editá-lo; o conteúdo foi preservado.</p>`;
-    return `<section class="card sp-card" id="c${row.id}"><div class="sp-head"><div><h2>${esc(kind?.label || row.type)}</h2><small class="muted">${esc(kind?.hint || '')}</small></div><div class="sp-actions">
-<form method="post"><input type="hidden" name="acao" value="componente-mover"><input type="hidden" name="component_id" value="${row.id}"><input type="hidden" name="direcao" value="-1"><button class="sp-mini"${index === 0 ? ' disabled' : ''} title="Subir componente" aria-label="Subir componente">↑</button></form>
-<form method="post"><input type="hidden" name="acao" value="componente-mover"><input type="hidden" name="component_id" value="${row.id}"><input type="hidden" name="direcao" value="1"><button class="sp-mini"${index === components.length - 1 ? ' disabled' : ''} title="Descer componente" aria-label="Descer componente">↓</button></form>
-<form method="post" data-confirm="Remover este componente e todo o seu conteúdo?"><input type="hidden" name="acao" value="componente-remover"><input type="hidden" name="component_id" value="${row.id}"><button class="sp-mini danger">Remover</button></form>
-</div></div>${body}</section>`;
+      : `<div class="sp-alert warn"><strong>Componente desconhecido (<code>${esc(row.type)}</code>)</strong>Esta versão do Manager não sabe editá-lo; o conteúdo foi preservado.</div>`;
+    return `<section class="card sp-component" id="c${row.id}">
+<header><span class="mark">${ICON.list}</span><div style="flex:1;min-width:0"><h3>${esc(kind?.label || row.type)}</h3><small>${esc(kind?.hint || '')}</small></div>
+<div class="sp-tools">
+<form method="post"><input type="hidden" name="acao" value="componente-mover"><input type="hidden" name="component_id" value="${row.id}"><input type="hidden" name="direcao" value="-1">${iconButton(ICON.up, 'Subir componente', index === 0 ? ' disabled' : '')}</form>
+<form method="post"><input type="hidden" name="acao" value="componente-mover"><input type="hidden" name="component_id" value="${row.id}"><input type="hidden" name="direcao" value="1">${iconButton(ICON.down, 'Descer componente', index === components.length - 1 ? ' disabled' : '')}</form>
+<form method="post" data-confirm="Remover este componente e todo o seu conteúdo?"><input type="hidden" name="acao" value="componente-remover"><input type="hidden" name="component_id" value="${row.id}"><button class="sp-btn icon danger" title="Remover componente" aria-label="Remover componente">${ICON.trash}</button></form>
+</div></header><div class="inner">${body}</div></section>`;
   }).join('');
-  const addComponent = Object.entries(COMPONENT_KINDS).map(([type, kind]) => `<form method="post"><input type="hidden" name="acao" value="componente-adicionar"><input type="hidden" name="tipo" value="${esc(type)}"><button class="sp-mini">+ ${esc(kind.label)}</button></form>`).join('');
-  return `<a class="back-link" href="/especiais">← Voltar para os especiais</a>
-<div class="page-heading"><div><div class="page-kicker">Página especial</div><h1>${esc(page.title || 'Novo especial')}</h1>
-<p>${published ? `Publicada em <a href="${SITE}/especiais/${esc(page.slug)}" target="_blank" rel="noopener">${SITE}/especiais/${esc(page.slug)}</a>` : 'Rascunho: só aparece no site pelo link de prévia.'} · ${items.length} item(ns)${broken ? ` · <strong>${broken} sem oferta ativa</strong>` : ''} · atualizada em ${esc(when(page.updated_at))}</p></div>
-<div class="sp-actions">
-<a class="button" href="${esc(previewUrl(page))}" target="_blank" rel="noopener">Abrir prévia ↗</a>
+
+  const addComponent = Object.entries(COMPONENT_KINDS)
+    .map(([type, kind]) => `<form method="post"><input type="hidden" name="acao" value="componente-adicionar"><input type="hidden" name="tipo" value="${esc(type)}"><button class="sp-btn">${ICON.plus} ${esc(kind.label)}</button></form>`)
+    .join('');
+
+  // Um formulário só para a página inteira: os campos ficam em duas colunas e o botão "Salvar" mora na
+  // barra fixa, ligado pelo atributo form=. Os formulários dos componentes continuam separados.
+  return `<a class="back-link" href="/especiais">← Especiais</a>
+<form id="pagina" method="post" enctype="multipart/form-data" data-page-form><input type="hidden" name="acao" value="salvar"></form>
+<div class="sp-bar">
+<div class="who"><span class="sp-pill ${published ? 'live' : 'draft'}">${published ? 'Publicada' : 'Rascunho'}</span>
+<div style="min-width:0"><strong data-page-title>${esc(page.title || 'Novo especial')}</strong>
+<small>${items.length} ${items.length === 1 ? 'item' : 'itens'}${broken ? ` · ${broken} sem oferta ativa` : ''} · salva ${esc(since(page.updated_at))}</small></div>
+<span class="sp-dirty" data-dirty-flag>Alterações não salvas</span></div>
+<div class="sp-tools">
+<a class="sp-btn" href="${esc(previewUrl(page))}" target="_blank" rel="noopener">${ICON.eye} Prévia</a>
 ${published
-      ? '<form method="post"><input type="hidden" name="acao" value="rascunho"><button class="sp-mini">Voltar para rascunho</button></form>'
-      : '<form method="post"><input type="hidden" name="acao" value="publicar"><button class="primary-link" style="border:0;font:inherit;cursor:pointer">Publicar</button></form>'}
+      ? `<a class="sp-btn" href="${publicUrl}" target="_blank" rel="noopener">${ICON.external} Ver no site</a><form method="post" data-confirm="Tirar a página do ar e voltar para rascunho?"><input type="hidden" name="acao" value="rascunho"><button class="sp-btn">Voltar para rascunho</button></form>`
+      : '<form method="post"><input type="hidden" name="acao" value="publicar"><button class="sp-btn">Publicar</button></form>'}
+<button class="sp-btn primary" form="pagina">${ICON.check} Salvar alterações</button>
 </div></div>
 ${notice}
-<form class="card sp-card sp-form" method="post" enctype="multipart/form-data">
-<input type="hidden" name="acao" value="salvar">
-<fieldset><legend>Dados da página</legend><div class="sp-grid">
-<label>Título (H1)<input type="text" name="title" maxlength="120" value="${esc(page.title)}" placeholder="Volta às aulas sem susto"></label>
-<label>Endereço (slug)<input type="text" name="slug" maxlength="${SLUG_MAX}" value="${esc(page.slug)}"><small>/especiais/&lt;slug&gt;. ${published ? 'Trocar o endereço de uma página publicada quebra o link antigo; o Manager pede confirmação.' : 'Letras minúsculas, números e hífens.'}</small></label>
+<div class="sp-layout">
+<div>
+<section class="card sp-panel">
+<h2>Conteúdo</h2><p class="hint">É o que o visitante lê no topo da página.</p>
+<label class="sp-field"><span>Título (H1)</span><input form="pagina" type="text" name="title" maxlength="120" value="${esc(page.title)}" placeholder="Lista de material do Colégio Santo Agostinho 2027" data-title-field></label>
+<div class="sp-two">
+<label class="sp-field"><span>Etiqueta</span><input form="pagina" type="text" name="label" maxlength="40" value="${esc(page.label)}" placeholder="Volta às aulas"><small>Texto pequeno acima do título.</small></label>
+<label class="sp-field"><span>Endereço (slug)</span><input form="pagina" type="text" name="slug" maxlength="${SLUG_MAX}" value="${esc(page.slug)}" data-slug-field><small>${SITE}/especiais/&lt;slug&gt;.${published ? ' Trocar o endereço de uma página publicada quebra o link antigo.' : ' Minúsculas, números e hífens.'}</small></label>
 </div>
-<label>Etiqueta<input type="text" name="label" maxlength="40" value="${esc(page.label)}" placeholder="Especial"><small>Texto pequeno acima do título.</small></label>
-<label>Descrição<textarea name="description" maxlength="600" placeholder="Explique para que serve a página.">${esc(page.description)}</textarea></label>
-<label>Aviso<textarea name="notice" maxlength="300" placeholder="Página independente, sem vínculo com a escola.">${esc(page.notice)}</textarea></label>
-</fieldset>
-<fieldset><legend>Imagens</legend>
+<label class="sp-field"><span>Descrição</span><textarea form="pagina" name="description" maxlength="600" placeholder="Explique em uma ou duas frases para que serve a página.">${esc(page.description)}</textarea></label>
+<label class="sp-field" style="margin-bottom:0"><span>Aviso</span><textarea form="pagina" name="notice" maxlength="300" placeholder="Página independente, sem vínculo com a escola.">${esc(page.notice)}</textarea><small>Linha miúda abaixo dos botões do topo.</small></label>
+</section>
+
+<div class="sp-section-head"><h2>Componentes</h2><div class="sp-tools">${addComponent}</div></div>
+${blocks || `<div class="sp-empty"><strong>Nenhum componente ainda</strong><p>Uma página especial é montada com componentes. Comece pela lista de compras: grupos de itens com preço, loja e “já tenho”.</p><div class="sp-tools" style="justify-content:center">${addComponent}</div></div>`}
+</div>
+
+<aside class="sp-side">
+<section class="card sp-panel">
+<h2>Publicação</h2>
+<div class="sp-kv"><span>Status</span><strong>${published ? 'Publicada' : 'Rascunho'}</strong></div>
+<div class="sp-kv"><span>Itens</span><strong>${items.length}${broken ? ` · ${broken} sem oferta` : ''}</strong></div>
+<div class="sp-kv"><span>Atualizada</span><strong title="${esc(when(page.updated_at))}">${esc(since(page.updated_at))}</strong></div>
+<div class="sp-kv"><span>Publicada em</span><strong title="${esc(when(page.published_at))}">${page.published_at ? esc(since(page.published_at)) : 'nunca'}</strong></div>
+<p class="sp-help" style="margin:12px 0 4px">${published ? 'Endereço público' : 'Link de prévia (só quem tem o link vê o rascunho)'}</p>
+<div class="sp-url"><code data-copy-value="${published ? publicUrl : esc(previewUrl(page))}">${published ? publicUrl : esc(previewUrl(page))}</code>
+<button type="button" class="sp-btn icon" data-copy title="Copiar link" aria-label="Copiar link">${ICON.copy}</button></div>
+</section>
+
+<details class="card sp-panel" open><summary>Imagens</summary>
 ${imageField('hero', page.hero_image_url, uploads)}
-<label>Texto alternativo da imagem do topo<input type="text" name="hero_image_alt" maxlength="160" value="${esc(page.hero_image_alt)}"></label>
-<label>Cor de fundo<input type="text" name="background_color" maxlength="7" pattern="#[0-9a-fA-F]{6}" value="${esc(page.background_color)}" placeholder="#F4F0FE"><small>Formato #RRGGBB. Fundo da área da imagem do topo.</small></label>
-</fieldset>
-<fieldset><legend>Open Graph e SEO</legend><div class="sp-grid">
-<label>Título SEO<input type="text" name="seo_title" maxlength="70" value="${esc(page.seo_title)}" placeholder="Vazio usa o título da página"></label>
-<label>Título Open Graph<input type="text" name="og_title" maxlength="90" value="${esc(page.og_title)}"></label>
-</div>
-<label>Descrição SEO<textarea name="seo_description" maxlength="200">${esc(page.seo_description)}</textarea></label>
-<label>Descrição Open Graph<textarea name="og_description" maxlength="200">${esc(page.og_description)}</textarea></label>
+<label class="sp-field"><span>Texto alternativo da imagem do topo</span><input form="pagina" type="text" name="hero_image_alt" maxlength="160" value="${esc(page.hero_image_alt)}" placeholder="Ilustração de mochila e material escolar"></label>
+<label class="sp-field" style="margin-bottom:0"><span>Cor de fundo</span><input form="pagina" type="text" name="background_color" maxlength="7" pattern="#[0-9a-fA-F]{6}" value="${esc(page.background_color)}" placeholder="#FFD166"><small>#RRGGBB. Fundo da área da imagem do topo.</small></label>
+</details>
+
+<details class="card sp-panel"><summary>SEO e Open Graph</summary>
+<p class="hint" style="margin-top:-6px">Campos vazios usam o título, a descrição e a imagem do topo.</p>
+<label class="sp-field"><span>Título SEO</span><input form="pagina" type="text" name="seo_title" maxlength="70" value="${esc(page.seo_title)}" placeholder="Vazio usa o título da página"></label>
+<label class="sp-field"><span>Descrição SEO</span><textarea form="pagina" name="seo_description" maxlength="200">${esc(page.seo_description)}</textarea></label>
+<label class="sp-field"><span>Título Open Graph</span><input form="pagina" type="text" name="og_title" maxlength="90" value="${esc(page.og_title)}"></label>
+<label class="sp-field"><span>Descrição Open Graph</span><textarea form="pagina" name="og_description" maxlength="200">${esc(page.og_description)}</textarea></label>
 ${imageField('og', page.og_image, uploads)}
-</fieldset>
-<button class="primary-link" style="border:0;font:inherit;cursor:pointer">Salvar alterações</button>
-</form>
-<div class="sp-head"><h2>Componentes</h2><div class="sp-actions">${addComponent}</div></div>
-${blocks || '<div class="card sp-empty">Nenhum componente ainda. Adicione uma lista de compras para começar.</div>'}`;
+</details>
+</aside>
+</div>`;
 }
 
 async function listPage(env: Env, url: URL, headers: Record<string, string>): Promise<Response> {
   const [pages, components] = await Promise.all([
-    env.CATALOG_DB.prepare('SELECT id,slug,status,title,updated_at FROM special_pages ORDER BY updated_at DESC').all<{ id: number; slug: string; status: string; title: string; updated_at: string }>(),
+    env.CATALOG_DB.prepare('SELECT id,slug,status,title,updated_at,preview_token,hero_image_url,background_color FROM special_pages ORDER BY updated_at DESC')
+      .all<{ id: number; slug: string; status: string; title: string; updated_at: string; preview_token: string; hero_image_url: string | null; background_color: string | null }>(),
     env.CATALOG_DB.prepare('SELECT id,page_id,type,position,config FROM special_components ORDER BY page_id,position').all<ComponentRow>(),
   ]);
   const byPage = new Map<number, SpecialItem[]>();
   for (const row of components.results) byPage.set(row.page_id, [...(byPage.get(row.page_id) || []), ...componentItems(row)]);
   const offers = await loadOffers(env, Array.from(byPage.values()).flat().map(item => item.product_id || '').filter(Boolean));
   const now = new Date();
-  const notice = url.searchParams.has('salvo') ? '<div class="card success">Página salva.</div>' : url.searchParams.has('publicado') ? '<div class="card success">Página publicada. O site atualiza em instantes.</div>' : '';
-  const rows = pages.results.map(page => {
+  const notice = url.searchParams.has('salvo')
+    ? '<div class="sp-alert ok" data-autohide><strong>Página salva.</strong></div>'
+    : url.searchParams.has('publicado') ? '<div class="sp-alert ok" data-autohide><strong>Página publicada.</strong>O site atualiza em instantes.</div>' : '';
+
+  const total = pages.results.length;
+  const live = pages.results.filter(page => page.status === 'published').length;
+  let itemsTotal = 0, brokenTotal = 0;
+
+  const cards = pages.results.map(page => {
     const items = byPage.get(page.id) || [], broken = missingOffers(items, offers, now);
-    return `<tr><td><strong>${esc(page.title || 'Sem título')}</strong></td><td><code>/especiais/${esc(page.slug)}</code></td>
-<td>${page.status === 'published' ? '<span class="sp-badge live">Publicada</span>' : '<span class="sp-badge muted">Rascunho</span>'}</td>
-<td>${esc(when(page.updated_at))}</td>
-<td>${broken ? `<span class="sp-badge danger">${broken} de ${items.length}</span>` : `<span class="sp-badge">0 de ${items.length}</span>`}</td>
-<td style="text-align:right"><a class="sp-mini" href="/especiais/${page.id}" style="text-decoration:none">Editar</a></td></tr>`;
+    itemsTotal += items.length;
+    brokenTotal += broken;
+    const published = page.status === 'published';
+    // Capa: a imagem do topo da própria página. Foto de produto não serve de capa (recorta mal e muda sozinha).
+    const tint = /^#[0-9a-fA-F]{6}$/.test(page.background_color || '') ? ` style="background:${esc(page.background_color)}"` : '';
+    return `<article class="card sp-page-card" data-page-card data-status="${published ? 'published' : 'draft'}" data-text="${esc(`${page.title} ${page.slug}`.toLowerCase())}">
+<a class="sp-cover" href="/especiais/${page.id}" aria-label="Editar ${esc(page.title || 'sem título')}"${tint}>${page.hero_image_url ? `<img src="${esc(mediaSrc(page.hero_image_url))}" alt="" loading="lazy">` : `<span>${esc((page.title || '?').trim().charAt(0).toUpperCase() || '?')}</span>`}</a>
+<div class="body">
+<div class="sp-meta" style="justify-content:space-between"><span class="sp-pill ${published ? 'live' : 'draft'}">${published ? 'Publicada' : 'Rascunho'}</span><span title="${esc(when(page.updated_at))}">${esc(since(page.updated_at))}</span></div>
+<h3><a href="/especiais/${page.id}" style="text-decoration:none;color:inherit">${esc(page.title || 'Sem título')}</a></h3>
+<div class="sp-slug">/especiais/${esc(page.slug)}</div>
+<div class="sp-meta">${items.length} ${items.length === 1 ? 'item' : 'itens'}${broken ? ` <span class="sp-pill danger">${broken} sem oferta</span>` : items.length ? ' <span class="sp-pill live">ofertas em dia</span>' : ''}</div>
+<div class="sp-card-actions"><a class="sp-btn primary sm" href="/especiais/${page.id}">Editar</a>
+<a class="sp-btn sm" href="${published ? `${SITE}/especiais/${esc(page.slug)}` : esc(previewLink(page.slug, page.preview_token))}" target="_blank" rel="noopener">${published ? ICON.external : ICON.eye} ${published ? 'Ver no site' : 'Prévia'}</a></div>
+</div></article>`;
   }).join('');
-  return new Response(wrap(`<div class="page-heading"><div><div class="page-kicker">Site</div><h1>Especiais</h1><p>Páginas temáticas em <code>${SITE}/especiais/&lt;slug&gt;</code>, montadas com componentes. Rascunhos só aparecem pelo link de prévia.</p></div>
-<form method="post" action="/especiais"><input type="hidden" name="acao" value="novo"><button class="primary-link" style="border:0;font:inherit;cursor:pointer">Novo especial</button></form></div>
+
+  const stats = `<section class="stats" style="grid-template-columns:repeat(4,1fr)">
+<div class="card stat"><small>Páginas</small><strong>${total}</strong></div>
+<div class="card stat"><small>Publicadas</small><strong>${live}</strong></div>
+<div class="card stat"><small>Rascunhos</small><strong>${total - live}</strong></div>
+<div class="card stat"><small>Itens sem oferta</small><strong>${brokenTotal}<span style="font-size:13px;font-weight:600;color:#857e91"> / ${itemsTotal}</span></strong></div>
+</section>`;
+
+  return new Response(wrap(`<div class="page-heading"><div><div class="page-kicker">Site</div><h1>Especiais</h1>
+<p>Páginas temáticas em <code>${SITE}/especiais/&lt;slug&gt;</code>, montadas com componentes. Rascunho só aparece pelo link de prévia.</p></div>
+<form method="post" action="/especiais"><input type="hidden" name="acao" value="novo"><button class="sp-btn primary">${ICON.plus} Novo especial</button></form></div>
 ${notice}
-${pages.results.length
-      ? `<table class="sp-table"><thead><tr><th>Título</th><th>Endereço</th><th>Status</th><th>Atualizada</th><th>Itens sem oferta ativa</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
-      : '<div class="card sp-empty">Nenhuma página especial ainda. Clique em “Novo especial”.</div>'}`, 'Especiais'), { headers });
+${total ? stats : ''}
+${total > 2 ? `<div class="sp-toolbar" data-filters hidden>
+<input type="search" placeholder="Buscar por título ou endereço…" aria-label="Buscar página especial" data-filter-text>
+<div class="sp-chips" role="group" aria-label="Filtrar por status">
+<button type="button" class="sp-chip" data-filter-status="all" aria-pressed="true">Todas</button>
+<button type="button" class="sp-chip" data-filter-status="published" aria-pressed="false">Publicadas</button>
+<button type="button" class="sp-chip" data-filter-status="draft" aria-pressed="false">Rascunhos</button>
+</div><span class="sp-meta" data-filter-count></span></div>` : ''}
+${total
+      ? `<div class="sp-cards">${cards}</div><div class="sp-empty" data-no-results hidden><strong>Nada com esse filtro</strong><p>Tente outro termo ou volte para “Todas”.</p></div>`
+      : `<div class="sp-empty"><strong>Nenhuma página especial ainda</strong><p>Páginas especiais reúnem ofertas em uma lista pronta — como a lista de material da escola. Crie a primeira e monte a lista de compras.</p>
+<form method="post" action="/especiais"><input type="hidden" name="acao" value="novo"><button class="sp-btn primary">${ICON.plus} Criar o primeiro especial</button></form></div>`}`, 'Especiais'), { headers });
 }
 
 async function createPage(env: Env): Promise<Response> {
@@ -603,10 +860,10 @@ async function savePage(env: Env, page: PageRow, components: ComponentRow[], for
 
   if (!needsSlugConfirmation) return redirect(`/especiais/${page.id}?salvo=1`);
   const fresh = (await env.CATALOG_DB.prepare(`SELECT ${PAGE_COLUMNS} FROM special_pages WHERE id=?`).bind(page.id).first<PageRow>())!;
-  const warning = `<div class="card sp-warn"><strong>Confirme a troca do endereço.</strong>
+  const warning = `<div class="sp-alert warn"><strong>Confirme a troca do endereço</strong>
 <p>O restante das alterações já foi salvo. Esta página está publicada em <code>/especiais/${esc(page.slug)}</code>; ao mudar para <code>/especiais/${esc(slug)}</code>, <strong>o link antigo deixa de funcionar</strong>: quem salvou ou compartilhou o endereço anterior vai ver a página de erro, e os buscadores levam dias para reindexar.</p>
-<div class="sp-actions"><form method="post"><input type="hidden" name="acao" value="trocar-endereco"><input type="hidden" name="slug" value="${esc(slug)}"><input type="hidden" name="confirmar_slug" value="1"><button class="sp-mini danger">Trocar para /especiais/${esc(slug)}</button></form>
-<a class="sp-mini" href="/especiais/${page.id}" style="text-decoration:none">Manter /especiais/${esc(page.slug)}</a></div></div>`;
+<div class="sp-tools"><form method="post"><input type="hidden" name="acao" value="trocar-endereco"><input type="hidden" name="slug" value="${esc(slug)}"><input type="hidden" name="confirmar_slug" value="1"><button class="sp-btn danger">Trocar para /especiais/${esc(slug)}</button></form>
+<a class="sp-btn" href="/especiais/${page.id}">Manter /especiais/${esc(page.slug)}</a></div></div>`;
   return renderEditor(env, fresh, components, { warning }, headers);
 }
 
