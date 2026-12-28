@@ -163,6 +163,89 @@ export const specialsEditorScript = String.raw`(() => {
   $('[data-picker-form]', picker).addEventListener('submit', event => { if (!selected.size) event.preventDefault(); });
  }
 
+ // --- Arrastar itens entre grupos (sem JS, as setas continuam movendo dentro do grupo) ---
+ const dropForm = $('[data-drop-form]');
+ if (dropForm && 'draggable' in document.createElement('li')) {
+  document.body.classList.add('sp-dragging'); // só então as alças aparecem
+  const lists = () => all('[data-drop-group]');
+  const marker = document.createElement('li');
+  marker.className = 'sp-drop-line';
+  let dragged = null;
+
+  const clearMarker = () => { marker.remove(); for (const list of lists()) list.classList.remove('over'); };
+
+  // Posição onde o item cairia: antes do primeiro item cuja metade de cima já passou do ponteiro.
+  const itemsOf = list => all('[data-item]', list).filter(li => li !== dragged);
+  const positionIn = (list, y) => {
+   const items = itemsOf(list);
+   for (let index = 0; index < items.length; index++) {
+    const box = items[index].getBoundingClientRect();
+    if (y < box.top + box.height / 2) return { index: index, before: items[index] };
+   }
+   return { index: items.length, before: null };
+  };
+
+  for (const handle of all('[data-drag-handle]')) {
+   const item = handle.closest('[data-item]');
+   if (!item) continue;
+   // O item só fica arrastável enquanto o ponteiro está na alça: assim os campos de texto da linha
+   // continuam selecionáveis normalmente.
+   handle.addEventListener('pointerdown', () => { item.draggable = true; });
+   handle.addEventListener('pointerup', () => { item.draggable = false; });
+   item.addEventListener('dragstart', event => {
+    dragged = item;
+    item.classList.add('dragging');
+    if (event.dataTransfer) { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', item.dataset.item); }
+   });
+   item.addEventListener('dragend', () => {
+    item.draggable = false;
+    item.classList.remove('dragging');
+    dragged = null;
+    clearMarker();
+   });
+  }
+
+  for (const list of lists()) {
+   list.addEventListener('dragover', event => {
+    if (!dragged) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    list.classList.add('over');
+    const spot = positionIn(list, event.clientY);
+    if (spot.before) list.insertBefore(marker, spot.before); else list.appendChild(marker);
+   });
+   list.addEventListener('dragleave', event => {
+    if (event.relatedTarget && list.contains(event.relatedTarget)) return;
+    list.classList.remove('over');
+   });
+   list.addEventListener('drop', event => {
+    if (!dragged) return;
+    event.preventDefault();
+    const item = dragged, from = item.dataset.group, to = list.dataset.dropGroup;
+    const spot = positionIn(list, event.clientY);
+    clearMarker();
+    item.classList.remove('dragging');
+    dragged = null;
+    // Soltar no mesmo lugar não vale uma gravação: a posição é contada sem o próprio item, que é
+    // exatamente como o servidor insere (tira de onde estava e põe na posição pedida).
+    const current = all('[data-item]', list).indexOf(item);
+    if (from === to && current === spot.index) return;
+    // A página recarrega depois de gravar: volta para onde a pessoa estava.
+    try { sessionStorage.setItem('especiais:scroll', String(window.scrollY)); } catch (error) { /* sem sessionStorage */ }
+    dropForm.elements.item_id.value = item.dataset.item;
+    dropForm.elements.group_id.value = to;
+    dropForm.elements.posicao.value = String(spot.index);
+    dropForm.submit();
+   });
+  }
+
+  // Recarregou depois de um arrasto: devolve a rolagem.
+  try {
+   const saved = sessionStorage.getItem('especiais:scroll');
+   if (saved !== null) { sessionStorage.removeItem('especiais:scroll'); window.scrollTo(0, Number(saved) || 0); }
+  } catch (error) { /* sem sessionStorage */ }
+ }
+
  // --- Busca de publicação: nome ou endereço /promocao/<slug> ---
  for (const box of all('[data-search]')) {
   const input = $('[data-search-input]', box);

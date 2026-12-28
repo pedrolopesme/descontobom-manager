@@ -143,6 +143,38 @@ test('ações da lista: criar grupo e item, com nome vindo da publicação', () 
   assert.equal(apply(two, 'item-remover', { item_id: two.groups[0].items[0].id }).groups[0].items.length, 0);
 });
 
+test('arrastar e soltar: item muda de grupo e de posição sem perder o id', () => {
+  const config = list([
+    { id: 'g1', name: 'Cadernos', items: [{ id: 'i_a', name: 'A', description: 'desc A', product_id: 'p1' }, { id: 'i_b', name: 'B', description: '', product_id: null }] },
+    { id: 'g2', name: 'Escrita', items: [{ id: 'i_c', name: 'C', description: '', product_id: 'p3' }] },
+  ]);
+  const ids = cfg => cfg.groups.map(group => [group.id, group.items.map(item => item.id)]);
+
+  // Para outro grupo, no começo: o item vai inteiro (id, descrição e publicação).
+  const movido = apply(config, 'item-realocar', { item_id: 'i_a', group_id: 'g2', posicao: '0' });
+  assert.deepEqual(ids(movido), [['g1', ['i_b']], ['g2', ['i_a', 'i_c']]]);
+  assert.deepEqual(movido.groups[1].items[0], { id: 'i_a', name: 'A', description: 'desc A', product_id: 'p1' });
+
+  // Para o fim do outro grupo.
+  assert.deepEqual(ids(apply(config, 'item-realocar', { item_id: 'i_a', group_id: 'g2', posicao: '1' })), [['g1', ['i_b']], ['g2', ['i_c', 'i_a']]]);
+  // Posição maior que o grupo (ou ausente) cai no fim, sem erro.
+  assert.deepEqual(ids(apply(config, 'item-realocar', { item_id: 'i_a', group_id: 'g2', posicao: '99' })), [['g1', ['i_b']], ['g2', ['i_c', 'i_a']]]);
+  assert.deepEqual(ids(apply(config, 'item-realocar', { item_id: 'i_a', group_id: 'g2' })), [['g1', ['i_b']], ['g2', ['i_c', 'i_a']]]);
+  assert.deepEqual(ids(apply(config, 'item-realocar', { item_id: 'i_a', group_id: 'g2', posicao: '-5' })), [['g1', ['i_b']], ['g2', ['i_a', 'i_c']]]);
+
+  // Dentro do mesmo grupo é reordenação: a posição é contada já sem o próprio item.
+  assert.deepEqual(ids(apply(config, 'item-realocar', { item_id: 'i_a', group_id: 'g1', posicao: '1' })), [['g1', ['i_b', 'i_a']], ['g2', ['i_c']]]);
+  assert.deepEqual(ids(apply(config, 'item-realocar', { item_id: 'i_a', group_id: 'g1', posicao: '0' })), [['g1', ['i_a', 'i_b']], ['g2', ['i_c']]]);
+
+  // Grupo vazio recebe o item.
+  const comVazio = list([...config.groups, { id: 'g3', name: 'Vazio', items: [] }]);
+  assert.deepEqual(ids(apply(comVazio, 'item-realocar', { item_id: 'i_c', group_id: 'g3', posicao: '0' })), [['g1', ['i_a', 'i_b']], ['g2', []], ['g3', ['i_c']]]);
+
+  assert.deepEqual(applyShoppingList(config, 'item-realocar', { item_id: 'i_x', group_id: 'g2', posicao: '0' }), { error: 'Item não encontrado.' });
+  assert.deepEqual(applyShoppingList(config, 'item-realocar', { item_id: 'i_a', group_id: 'g9', posicao: '0' }), { error: 'Grupo de destino não encontrado.' });
+});
+
+
 test('imagens: topo largo o bastante e og exatamente 1200×630', async () => {
   assert.equal(checkSpecialMedia('hero', jpeg(1600, 600)).ok, true);
   assert.equal(checkSpecialMedia('hero', png(1200, 400)).ok, true);

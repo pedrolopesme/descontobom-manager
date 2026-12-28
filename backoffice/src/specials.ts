@@ -261,6 +261,23 @@ export function applyShoppingList(config: ShoppingListConfig, action: string, va
       groups[ownerIndex] = { ...groups[ownerIndex], items: moveById(groups[ownerIndex].items, itemId, direction) };
       return { config: { ...config, groups } };
     }
+    // Arrastar e soltar: leva o item para `group_id`, na posição `posicao`. Serve para trocar de
+    // grupo e para reordenar dentro do mesmo grupo. O item vai inteiro, com o id de sempre — é ele
+    // que guarda o "já tenho" de quem já usou a lista.
+    case 'item-realocar': {
+      if (ownerIndex < 0) return { error: 'Item não encontrado.' };
+      if (groupIndex < 0) return { error: 'Grupo de destino não encontrado.' };
+      const moved = config.groups[ownerIndex].items.find(item => item.id === itemId);
+      if (!moved) return { error: 'Item não encontrado.' };
+      const groups = config.groups.map(group => (group.items.some(item => item.id === itemId) ? { ...group, items: group.items.filter(item => item.id !== itemId) } : group));
+      const target = groups[groupIndex];
+      const asked = Number.parseInt(String(values.posicao ?? ''), 10);
+      const at = Number.isInteger(asked) ? Math.min(Math.max(asked, 0), target.items.length) : target.items.length;
+      const items = target.items.slice();
+      items.splice(at, 0, moved);
+      groups[groupIndex] = { ...target, items };
+      return { config: { ...config, groups } };
+    }
     case 'item-remover': {
       if (ownerIndex < 0) return { error: 'Item não encontrado.' };
       const groups = config.groups.slice();
@@ -465,6 +482,13 @@ details.sp-panel[open]>summary{margin-bottom:14px}
 .sp-group>summary>.sp-tools form{flex:none}
 .sp-items{list-style:none;margin:0;padding:0}
 .sp-item{display:grid;grid-template-columns:56px minmax(0,1fr) auto;gap:12px;align-items:start;padding:12px;border-top:1px solid var(--line)}
+/* Arrastar e soltar (só com JS; sem ele as setas continuam fazendo o trabalho). */
+.sp-btn.sp-grip{display:none;cursor:grab;touch-action:none}
+.sp-btn.sp-grip:active{cursor:grabbing}
+.sp-dragging .sp-btn.sp-grip{display:inline-flex}
+.sp-item.dragging{opacity:.45}
+.sp-items.over{background:#faf7ff}
+.sp-items .sp-drop-line{height:0;border-top:2px solid var(--brand,#7732E3);margin:0;list-style:none}
 .sp-item:hover{background:#fdfcff}
 .sp-item.alert{background:#fffafa}
 .sp-item.alert:hover{background:#fff5f5}
@@ -546,6 +570,7 @@ const ICON = {
   image: svg('<rect x="2.6" y="3.4" width="10.8" height="9.2" rx="1.6"/><path d="m3.4 11 2.8-2.8 2 2 2.2-2.4 2.2 2.4"/><circle cx="6" cy="6.2" r=".9"/>'),
   eye: svg('<path d="M1.6 8s2.4-4.2 6.4-4.2S14.4 8 14.4 8s-2.4 4.2-6.4 4.2S1.6 8 1.6 8Z"/><circle cx="8" cy="8" r="1.8"/>'),
   search: svg('<circle cx="7.2" cy="7.2" r="4.1"/><path d="m10.3 10.3 2.6 2.6"/>'),
+  grip: svg('<path d="M6.2 3.4h.01M6.2 8h.01M6.2 12.6h.01M9.8 3.4h.01M9.8 8h.01M9.8 12.6h.01" stroke-width="2.2"/>'),
 };
 const iconButton = (icon: string, label: string, extra = '') =>
   `<button class="sp-btn icon" title="${esc(label)}" aria-label="${esc(label)}"${extra}>${icon}</button>`;
@@ -598,7 +623,7 @@ function renderShoppingList(config: ShoppingListConfig, ctx: RenderContext): str
     const items = group.items.map((item, itemIndex) => {
       const summary = offerSummary(item, ctx.offers, ctx.now);
       const itemFields = `${hidden}<input type="hidden" name="item_id" value="${esc(item.id)}">`;
-      return `<li class="sp-item${summary.alert ? ' alert' : ''}">
+      return `<li class="sp-item${summary.alert ? ' alert' : ''}" data-item="${esc(item.id)}" data-group="${esc(group.id)}">
 <span class="sp-thumb">${summary.picture ? `<img src="${esc(summary.picture)}" alt="" loading="lazy">` : ICON.image}</span>
 <div>
 <form method="post" class="sp-item-main" data-dirty-form>${itemFields}<input type="hidden" name="acao" value="item-salvar">
@@ -614,6 +639,7 @@ ${item.product_id ? `<form method="post">${itemFields}<input type="hidden" name=
 </div></details>
 </div>
 <div class="sp-tools">
+<button type="button" class="sp-btn icon sp-grip" data-drag-handle title="Arrastar para outro grupo" aria-label="Arrastar “${esc(item.name)}” para outro grupo">${ICON.grip}</button>
 <form method="post">${itemFields}<input type="hidden" name="acao" value="item-mover"><input type="hidden" name="direcao" value="-1">${iconButton(ICON.up, 'Subir item', itemIndex === 0 ? ' disabled' : '')}</form>
 <form method="post">${itemFields}<input type="hidden" name="acao" value="item-mover"><input type="hidden" name="direcao" value="1">${iconButton(ICON.down, 'Descer item', itemIndex === group.items.length - 1 ? ' disabled' : '')}</form>
 <form method="post" data-confirm="Remover o item “${esc(item.name)}”?">${itemFields}<input type="hidden" name="acao" value="item-remover"><button class="sp-btn icon danger" title="Excluir item" aria-label="Excluir item">${ICON.trash}</button></form>
@@ -633,7 +659,7 @@ ${missing ? `<span class="sp-pill warn">${missing} sem oferta</span>` : ''}
 <form method="post">${hidden}<input type="hidden" name="acao" value="grupo-mover"><input type="hidden" name="group_id" value="${esc(group.id)}"><input type="hidden" name="direcao" value="1">${iconButton(ICON.down, 'Descer grupo', index === config.groups.length - 1 ? ' disabled' : '')}</form>
 <form method="post" data-confirm="Excluir o grupo “${esc(group.name)}” e seus ${group.items.length} item(ns)?">${hidden}<input type="hidden" name="acao" value="grupo-remover"><input type="hidden" name="group_id" value="${esc(group.id)}"><button class="sp-btn icon danger" title="Excluir grupo" aria-label="Excluir grupo">${ICON.trash}</button></form>
 </span></summary>
-<ul class="sp-items">${items || '<li class="sp-item" style="grid-template-columns:1fr;color:#857e91;font-size:13px">Nenhum item neste grupo ainda.</li>'}</ul>
+<ul class="sp-items" data-drop-group="${esc(group.id)}">${items || '<li class="sp-item" data-empty style="grid-template-columns:1fr;color:#857e91;font-size:13px">Nenhum item neste grupo ainda. Arraste um item de outro grupo para cá.</li>'}</ul>
 <div class="sp-add-actions" data-picker-actions hidden><button type="button" class="sp-btn primary" data-open-picker data-page="${ctx.pageId}" data-component="${ctx.componentId}" data-group="${esc(group.id)}" data-group-name="${esc(group.name)}" data-existing="${esc(JSON.stringify(group.items.map(item => item.product_id).filter(Boolean)))}">${ICON.search} Buscar e adicionar publicações</button><small>Selecione uma ou várias ofertas.</small></div>
 <details class="sp-add" data-search="${ctx.pageId}"><summary>${ICON.plus} Adicionar item manualmente</summary>
 <form method="post" class="fields">${hidden}<input type="hidden" name="acao" value="item-adicionar"><input type="hidden" name="group_id" value="${esc(group.id)}"><input type="hidden" name="product_id" value="" data-search-id>
@@ -644,7 +670,11 @@ ${searchField('Publicação do novo item', 'Publicação (opcional): nome ou /pr
 </details>`;
   }).join('');
 
-  return `<form method="post" class="sp-note" data-dirty-form>${hidden}<input type="hidden" name="acao" value="nota">
+  // Formulário único do arrastar e soltar: o JS preenche o destino e envia. Sem JS ele nunca é usado.
+  const dropForm = `<form method="post" hidden data-drop-form>${hidden}<input type="hidden" name="acao" value="item-realocar">
+<input type="hidden" name="item_id" value=""><input type="hidden" name="group_id" value=""><input type="hidden" name="posicao" value=""></form>`;
+
+  return `${dropForm}<form method="post" class="sp-note" data-dirty-form>${hidden}<input type="hidden" name="acao" value="nota">
 <label class="sp-field" style="flex:1;margin:0"><span>De onde vem esta lista</span>
 <textarea name="note" maxlength="${NOTE_MAX}" placeholder="Ex.: Lista de 2027 do 4º ano, conferida em 20/12. Vazio = a seção some no site.">${esc(config.note)}</textarea></label>
 <button class="sp-btn sm" data-dirty-save style="margin-top:26px">${ICON.check} Salvar</button></form>
@@ -938,7 +968,7 @@ async function resolveProduct(env: Env, values: Record<string, string>): Promise
 }
 
 /** Ações tratadas pelo tipo do componente (kind.apply) e as que antes precisam resolver uma publicação no catálogo. */
-const COMPONENT_ACTIONS: Record<string, true> = { 'itens-adicionar-publicacoes': true, nota: true, 'grupo-adicionar': true, 'grupo-renomear': true, 'grupo-mover': true, 'grupo-remover': true, 'item-adicionar': true, 'item-salvar': true, 'item-vincular': true, 'item-desvincular': true, 'item-mover': true, 'item-remover': true };
+const COMPONENT_ACTIONS: Record<string, true> = { 'itens-adicionar-publicacoes': true, nota: true, 'grupo-adicionar': true, 'grupo-renomear': true, 'grupo-mover': true, 'grupo-remover': true, 'item-adicionar': true, 'item-salvar': true, 'item-vincular': true, 'item-desvincular': true, 'item-mover': true, 'item-realocar': true, 'item-remover': true };
 const PRODUCT_ACTIONS: Record<string, true> = { 'item-adicionar': true, 'item-vincular': true };
 
 async function componentAction(env: Env, page: PageRow, components: ComponentRow[], action: string, form: FormData, headers: Record<string, string>): Promise<Response> {
