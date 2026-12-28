@@ -1,5 +1,6 @@
 import { adminify, publicationTabs } from './admin';
 import { reclassify, optimizeDescription } from './classify';
+import { buildPublicationQuery } from './publication-search';
 
 interface Env { CATALOG_DB: D1Database; DB: D1Database; SETTINGS_ENCRYPTION_KEY?: string }
 type Row = { product_id: string; id: number; slug: string; name: string; discounted_price: number; full_price: number; picture: string; url: string; store_name: string; publish_on: string; html_description: string; seo_title: string; seo_description: string; technical_specs: string; selling_points: string; usage_steps: string };
@@ -8,11 +9,11 @@ type Filters = { q: string; store: string; category: string; sort: string; offse
 
 const PER_PAGE = 30;
 const SITE = 'https://descontobom.com/promocao/';
-const SORTS: Record<string, { label: string; sql: string; index: string }> = {
-  recent: { label: 'Mais recentes', sql: 'cl.publish_on DESC, cl.publishing_id DESC', index: 'idx_catalog_latest_date' },
-  discount: { label: 'Maior desconto', sql: 'cl.discount DESC, cl.publishing_id DESC', index: 'idx_catalog_latest_discount' },
-  price_asc: { label: 'Menor preço', sql: 'cl.price ASC, cl.publishing_id DESC', index: 'idx_catalog_latest_price' },
-  price_desc: { label: 'Maior preço', sql: 'cl.price DESC, cl.publishing_id DESC', index: 'idx_catalog_latest_price' },
+const SORTS: Record<string, { label: string }> = {
+  recent: { label: 'Mais recentes' },
+  discount: { label: 'Maior desconto' },
+  price_asc: { label: 'Menor preço' },
+  price_desc: { label: 'Maior preço' },
 };
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -115,23 +116,32 @@ function listHref(f: Filters, change: Partial<Filters> = {}) {
   return '/publicacoes' + (s ? '?' + s : '');
 }
 
+type PublicationStats = { total: number; recent: number; last: string | null };
+
+// A contagem completa do catálogo lê uma linha por oferta no D1. Compartilha o resultado
+// brevemente entre navegações e filtros; não guarda dados privados do usuário.
+async function publicationStats(db: D1Database, since: string): Promise<PublicationStats | null> {
+  const cache = typeof caches === 'undefined' ? undefined : caches.default;
+  const key = new Request('https://manager.descontobom.com/__cache/publication-stats-v1');
+  if (cache) {
+    try { const hit = await cache.match(key); if (hit) return await hit.json<PublicationStats>(); }
+    catch (error) { console.warn('Cache de publicações indisponível', error); }
+  }
+  const stats = await db.prepare('SELECT (SELECT COUNT(*) FROM catalog_latest) AS total,(SELECT COUNT(*) FROM catalog_latest WHERE publish_on>=?) AS recent,(SELECT publish_on FROM catalog_latest ORDER BY publish_on DESC LIMIT 1) AS last').bind(since).first<PublicationStats>();
+  if (cache && stats) {
+    try { await cache.put(key, new Response(JSON.stringify(stats), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60' } })); }
+    catch (error) { console.warn('Não foi possível salvar cache de publicações', error); }
+  }
+  return stats;
+}
+
 async function listPage(url: URL, db: D1Database, headers: Record<string, string>) {
-  const f = readFilters(url), where = ['pb.deleted_at IS NULL', 'p.deleted_at IS NULL'], binds: unknown[] = [];
-  if (f.q) { where.push("p.name LIKE ? ESCAPE '\\'"); binds.push('%' + f.q.replace(/[%_\\]/g, '\\$&') + '%'); }
-  if (f.store) { where.push('cl.store_id=?'); binds.push(Number(f.store)); }
-  if (f.category === 'none') where.push('NOT EXISTS (SELECT 1 FROM product_categories pc JOIN categories c ON c.id=pc.category_id WHERE pc.product_id=cl.product_id AND c.deleted_at IS NULL)');
-  else if (f.category) { where.push('EXISTS (SELECT 1 FROM product_categories pc WHERE pc.product_id=cl.product_id AND pc.category_id=?)'); binds.push(Number(f.category)); }
+  const f = readFilters(url);
   const since = new Date(Date.now() - 86400000).toISOString();
-  // Sem a dica INDEXED BY, o planejador do SQLite/D1 começa a busca por products.deleted_at (quase todo mundo não
-  // está deletado, então o índice ali não corta quase nada) e ordena o catálogo inteiro num B-tree temporário antes
-  // de aplicar o LIMIT — o /publicacoes ficava lento (e derrubava o D1 sob carga) porque toda consulta da listagem
-  // reordenava o catálogo inteiro, mesmo mostrando só 30 itens. Forçando o catalog_latest a entrar pelo índice que já
-  // bate com o ORDER BY pedido (ou, com filtro de loja, pelo índice de loja+data, que estreita pra uma loja só antes
-  // de ordenar), o SQLite varre só o quanto precisa pra chegar no LIMIT, sem tocar no resto do catálogo.
-  const clIndex = f.store ? 'idx_catalog_latest_store_date' : SORTS[f.sort].index;
+  const query = buildPublicationQuery(f, PER_PAGE);
   const [rows, stats, stores, categories] = await Promise.all([
-    db.prepare(`SELECT pb.id,cl.product_id,cl.slug,p.name,p.discounted_price,p.full_price,p.picture,p.url,s.name AS store_name,pb.publish_on FROM catalog_latest cl INDEXED BY ${clIndex} JOIN publishings pb ON pb.id=cl.publishing_id JOIN products p ON p.id=cl.product_id LEFT JOIN stores s ON s.id=cl.store_id WHERE ${where.join(' AND ')} ORDER BY ${SORTS[f.sort].sql} LIMIT ${PER_PAGE + 1} OFFSET ?`).bind(...binds, f.offset).all<Row>(),
-    db.prepare('SELECT (SELECT COUNT(*) FROM catalog_latest) AS total,(SELECT COUNT(*) FROM catalog_latest WHERE publish_on>=?) AS recent,(SELECT publish_on FROM catalog_latest ORDER BY publish_on DESC LIMIT 1) AS last').bind(since).first<{ total: number; recent: number; last: string | null }>(),
+    db.prepare(query.sql).bind(...query.binds).all<Row>(),
+    publicationStats(db, since),
     db.prepare('SELECT s.id,s.name FROM stores s WHERE EXISTS (SELECT 1 FROM catalog_latest cl WHERE cl.store_id=s.id) ORDER BY s.name').all<{ id: number; name: string }>(),
     db.prepare('SELECT id,name FROM categories WHERE deleted_at IS NULL ORDER BY name').all<{ id: number; name: string }>(),
   ]);
