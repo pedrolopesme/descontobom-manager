@@ -114,7 +114,16 @@ export const specialKeyFromUrl = (url: string | null | undefined) =>
 /* ------------------------------------------------------- config e ids */
 
 export const NOTE_MAX = 500, GROUP_NAME_MAX = 80, ITEM_NAME_MAX = 120, ITEM_DESCRIPTION_MAX = 300;
-export type SpecialItem = { id: string; name: string; description: string; product_id: string | null };
+/** Quantas vezes comprar a oferta (não quantas unidades a escola pede). Sem valor vale 1. */
+export const QUANTITY_MIN = 1, QUANTITY_MAX = 99;
+export type SpecialItem = { id: string; name: string; description: string; product_id: string | null; quantity: number };
+
+/** Inteiro de 1 a 99. Ausente, fracionário, fora da faixa ou texto vira 1 — nunca derruba a leitura. */
+export function parseQuantity(value: unknown): number {
+  const number = typeof value === 'number' ? value : typeof value === 'string' ? Number(value.trim()) : NaN;
+  if (!Number.isInteger(number) || number < QUANTITY_MIN || number > QUANTITY_MAX) return 1;
+  return number;
+}
 export type SpecialGroup = { id: string; name: string; items: SpecialItem[] };
 export type ShoppingListConfig = { note: string; groups: SpecialGroup[] };
 
@@ -151,7 +160,7 @@ export function parseShoppingList(raw: unknown): ShoppingListConfig {
       const name = text(item.name, ITEM_NAME_MAX);
       if (!name) continue; // item sem nome não tem como aparecer no site
       const productId = typeof item.product_id === 'string' ? item.product_id.trim().slice(0, 120) : '';
-      items.push({ id: keepId(item.id, 'i', taken), name, description: text(item.description, ITEM_DESCRIPTION_MAX), product_id: productId || null });
+      items.push({ id: keepId(item.id, 'i', taken), name, description: text(item.description, ITEM_DESCRIPTION_MAX), product_id: productId || null, quantity: parseQuantity(item.quantity) });
     }
     groups.push({ id, name: text(group.name, GROUP_NAME_MAX), items });
   }
@@ -163,7 +172,8 @@ export function serializeShoppingList(config: ShoppingListConfig): string {
     note: config.note,
     groups: config.groups.map(g => ({
       id: g.id, name: g.name,
-      items: g.items.map(i => ({ id: i.id, name: i.name, ...(i.description ? { description: i.description } : {}), ...(i.product_id ? { product_id: i.product_id } : {}) })),
+      // `quantity` só vai para o JSON quando vale a pena: 1 é o padrão de quem lê.
+      items: g.items.map(i => ({ id: i.id, name: i.name, ...(i.description ? { description: i.description } : {}), ...(i.product_id ? { product_id: i.product_id } : {}), ...(i.quantity > 1 ? { quantity: i.quantity } : {}) })),
     })),
   });
 }
@@ -236,7 +246,7 @@ export function applyShoppingList(config: ShoppingListConfig, action: string, va
       const itemName = (name || text(values.product_name, ITEM_NAME_MAX)).slice(0, ITEM_NAME_MAX);
       if (!itemName) return { error: 'Informe o nome curto do item.' };
       const groups = config.groups.slice();
-      const item: SpecialItem = { id: newId('i', taken), name: itemName, description: text(values.description, ITEM_DESCRIPTION_MAX), product_id: productId || null };
+      const item: SpecialItem = { id: newId('i', taken), name: itemName, description: text(values.description, ITEM_DESCRIPTION_MAX), product_id: productId || null, quantity: parseQuantity(values.quantity) };
       groups[groupIndex] = { ...groups[groupIndex], items: [...groups[groupIndex].items, item] };
       return { config: { ...config, groups } };
     }
@@ -244,7 +254,9 @@ export function applyShoppingList(config: ShoppingListConfig, action: string, va
       if (ownerIndex < 0) return { error: 'Item não encontrado.' };
       const itemName = name.slice(0, ITEM_NAME_MAX);
       if (!itemName) return { error: 'O nome curto do item é obrigatório.' };
-      return { config: { ...config, groups: replaceItem(config.groups, ownerIndex, itemId, item => ({ ...item, name: itemName, description: text(values.description, ITEM_DESCRIPTION_MAX) })) } };
+      // Sem o campo (ex.: formulário antigo), a quantidade de hoje é mantida.
+      const quantity = values.quantity === undefined ? null : parseQuantity(values.quantity);
+      return { config: { ...config, groups: replaceItem(config.groups, ownerIndex, itemId, item => ({ ...item, name: itemName, description: text(values.description, ITEM_DESCRIPTION_MAX), quantity: quantity ?? item.quantity })) } };
     }
     case 'item-vincular': {
       if (ownerIndex < 0) return { error: 'Item não encontrado.' };
@@ -299,7 +311,7 @@ export function addOffersToGroup(config: ShoppingListConfig, groupId: string, of
     const productId = String(offer.product_id || ''), name = text(offer.name, ITEM_NAME_MAX);
     if (!productId || !name) return { error: 'Uma publicação não tem dados suficientes para ser adicionada.' };
     if (existing.has(productId)) { skipped++; continue; }
-    existing.add(productId); items.push({ id: newId('i', taken), name, description: '', product_id: productId }); added++;
+    existing.add(productId); items.push({ id: newId('i', taken), name, description: '', product_id: productId, quantity: 1 }); added++;
   }
   const groups = config.groups.slice(); groups[index] = { ...group, items };
   return { config: { ...config, groups }, added, skipped };
@@ -497,6 +509,8 @@ details.sp-panel[open]>summary{margin-bottom:14px}
 .sp-item-main{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .sp-item-main input[name=name]{flex:1 1 190px;min-width:0}
 .sp-item-main input[name=description]{flex:1 1 150px;min-width:0;font-weight:400;font-size:13px}
+.sp-item-main input[name=quantity]{flex:0 0 68px;width:68px;text-align:center}
+.sp-qty-total{display:inline-block;margin-left:8px;color:#4b4459;font-size:13px}
 .sp-offer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:#6f687a;margin:8px 0 0}
 .sp-offer a{font-weight:600}
 .sp-linkbox{margin-top:9px}
@@ -590,6 +604,15 @@ function since(iso: string | null): string {
   return when(iso).split(',')[0];
 }
 
+/** "2 × R$ 6,50 = R$ 13,00" quando o item pede mais de uma compra da mesma oferta. Em centavos, para a conta fechar. */
+function quantityTotal(item: SpecialItem, offers: Map<string, OfferRow>): string {
+  if (item.quantity < 2) return '';
+  const price = item.product_id ? offers.get(item.product_id)?.price ?? null : null;
+  if (price == null) return ` <span class="sp-qty-total">Comprar ${item.quantity}×</span>`;
+  const cents = Math.round(price * 100) * item.quantity;
+  return ` <span class="sp-qty-total">${item.quantity} × ${esc(money(price))} = <strong>${esc(money(cents / 100))}</strong></span>`;
+}
+
 type OfferSummary = { pill: string; detail: string; alert: boolean; picture: string | null; linked: boolean };
 function offerSummary(item: SpecialItem, offers: Map<string, OfferRow>, now: Date): OfferSummary {
   if (!item.product_id) {
@@ -629,8 +652,9 @@ function renderShoppingList(config: ShoppingListConfig, ctx: RenderContext): str
 <form method="post" class="sp-item-main" data-dirty-form>${itemFields}<input type="hidden" name="acao" value="item-salvar">
 <input type="text" name="name" value="${esc(item.name)}" maxlength="${ITEM_NAME_MAX}" required aria-label="Nome curto do item" placeholder="Nome curto do item">
 <input type="text" name="description" value="${esc(item.description)}" maxlength="${ITEM_DESCRIPTION_MAX}" placeholder="Descrição (opcional)" aria-label="Descrição do item">
+<input type="number" name="quantity" value="${item.quantity}" min="${QUANTITY_MIN}" max="${QUANTITY_MAX}" step="1" inputmode="numeric" title="Quantas vezes comprar esta oferta" aria-label="Quantidade do item">
 <button class="sp-btn sm" data-dirty-save>${ICON.check} Salvar</button></form>
-<p class="sp-offer">${summary.pill} ${summary.detail}</p>
+<p class="sp-offer">${summary.pill} ${summary.detail}${quantityTotal(item, ctx.offers)}</p>
 <details class="sp-linkbox" data-search="${ctx.pageId}"><summary>${ICON.link} ${summary.linked ? 'Trocar publicação' : 'Vincular publicação'}</summary><div>
 <form method="post" class="sp-linkform">${itemFields}<input type="hidden" name="acao" value="item-vincular"><input type="hidden" name="product_id" value="" data-search-id>
 ${searchField('Publicação do item', 'Buscar por nome ou colar /promocao/<slug>')}
@@ -665,6 +689,7 @@ ${missing ? `<span class="sp-pill warn">${missing} sem oferta</span>` : ''}
 <form method="post" class="fields">${hidden}<input type="hidden" name="acao" value="item-adicionar"><input type="hidden" name="group_id" value="${esc(group.id)}"><input type="hidden" name="product_id" value="" data-search-id>
 <input type="text" name="name" maxlength="${ITEM_NAME_MAX}" placeholder="Nome curto do item" aria-label="Nome curto do novo item" data-search-name>
 <input type="text" name="description" maxlength="${ITEM_DESCRIPTION_MAX}" placeholder="Descrição (opcional)" aria-label="Descrição do novo item">
+<label class="sp-field" style="flex:0 0 110px;margin:0"><span>Quantidade</span><input type="number" name="quantity" value="1" min="${QUANTITY_MIN}" max="${QUANTITY_MAX}" step="1" inputmode="numeric" aria-label="Quantidade do novo item"></label>
 ${searchField('Publicação do novo item', 'Publicação (opcional): nome ou /promocao/<slug>')}
 <button class="sp-btn primary">${ICON.plus} Adicionar</button></form></details>
 </details>`;

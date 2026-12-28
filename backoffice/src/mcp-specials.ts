@@ -1,4 +1,4 @@
-import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, publishProblems, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, type SpecialGroup } from './specials.ts';
+import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, publishProblems, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, QUANTITY_MAX, QUANTITY_MIN, type SpecialGroup } from './specials.ts';
 
 interface Env { CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket }
 export class SpecialValidationError extends Error {}
@@ -27,6 +27,16 @@ function offerSlug(input: unknown): string {
   if (!slug) throw new SpecialValidationError('Informe um slug ou uma URL /promocao/ válida.');
   return slug;
 }
+/** `quantity` do pedido: inteiro de 1 a 99. Ausente vale 1; qualquer outra coisa é recusada em vez de virar 1 em silêncio. */
+function quantity(input: Obj): number {
+  if (!Object.hasOwn(input, 'quantity') || input.quantity == null) return 1;
+  const value = input.quantity;
+  if (!Number.isInteger(value) || (value as number) < QUANTITY_MIN || (value as number) > QUANTITY_MAX) {
+    throw new SpecialValidationError(`quantity deve ser um inteiro de ${QUANTITY_MIN} a ${QUANTITY_MAX}.`);
+  }
+  return value as number;
+}
+
 async function findOffer(db: D1Database, input: unknown): Promise<{ product_id: string; name: string; slug: string }> {
   const slug = offerSlug(input);
   const offer = await db.prepare('SELECT cl.product_id,p.name,cl.slug FROM catalog_latest cl JOIN products p ON p.id=cl.product_id JOIN publishings pb ON pb.id=cl.publishing_id WHERE cl.slug=? AND p.deleted_at IS NULL AND pb.deleted_at IS NULL').bind(slug).first<{product_id:string;name:string;slug:string}>();
@@ -53,7 +63,7 @@ export async function createSpecial(env: Env, input: unknown): Promise<Obj> {
       if (++total > 100) throw new SpecialValidationError('A página aceita até 100 itens por chamada.');
       const item=object(raw), itemName=field(item,'name',120,true), itemDescription=field(item,'description',300);
       const offer=item.publication ? await findOffer(env.CATALOG_DB,item.publication) : null;
-      items.push({id:newId('i',used),name:itemName,description:itemDescription,product_id:offer?.product_id ?? null});
+      items.push({id:newId('i',used),name:itemName,description:itemDescription,product_id:offer?.product_id ?? null,quantity:quantity(item)});
     }
     groups.push({id:newId('g',used),name,items});
   }
@@ -76,6 +86,7 @@ export async function addSpecialOffer(env: Env, input: unknown): Promise<Obj> {
   if (!Number.isSafeInteger(pageId) || pageId<1) throw new SpecialValidationError('page_id deve ser um identificador válido.');
   const groupName=field(a,'group_name',80,true), customName=field(a,'name',120), description=field(a,'description',300);
   const offer=await findOffer(env.CATALOG_DB,a.publication);
+  const times=quantity(a);
   const page=await env.CATALOG_DB.prepare('SELECT id,slug,status FROM special_pages WHERE id=?').bind(pageId).first<{id:number;slug:string;status:string}>();
   if (!page) throw new SpecialValidationError('Página especial não encontrada.');
   const component=await env.CATALOG_DB.prepare("SELECT id,config FROM special_components WHERE page_id=? AND type='shopping_list' ORDER BY position,id LIMIT 1").bind(pageId).first<{id:number;config:string}>();
@@ -85,7 +96,7 @@ export async function addSpecialOffer(env: Env, input: unknown): Promise<Obj> {
   if (!group) { group={id:newId('g',taken),name:groupName,items:[]}; config.groups.push(group); }
   const existing=group.items.find(i=>i.product_id===offer.product_id);
   if (existing) return {page_id:page.id,group_id:group.id,item_id:existing.id,product_id:offer.product_id,already_present:true};
-  const item={id:newId('i',taken),name:customName || offer.name.slice(0,120),description,product_id:offer.product_id};
+  const item={id:newId('i',taken),name:customName || offer.name.slice(0,120),description,product_id:offer.product_id,quantity:times};
   group.items.push(item);
   const now=new Date().toISOString();
   const results=await env.CATALOG_DB.batch([
@@ -211,8 +222,10 @@ export async function saveSpecialItem(env:Env,input:unknown):Promise<Obj> {
   if(!target) {target={id:newId('g',taken),name:groupName,items:[]};config.groups.push(target);}
   let productId=item?.product_id||null;
   if(Object.hasOwn(a,'publication')) { const pub=field(a,'publication',250);productId=pub?(await findOffer(env.CATALOG_DB,pub)).product_id:null; }
-  if(item) {item.name=name;item.description=description;item.product_id=productId;if(oldGroup && oldGroup!==target){oldGroup.items=oldGroup.items.filter(i=>i.id!==itemId);target.items.push(item);}}
-  else {item={id:newId('i',taken),name,description,product_id:productId};target.items.push(item);}
+  // Editar sem informar `quantity` mantém a de hoje; criar sem informar vale 1.
+  const times=Object.hasOwn(a,'quantity')&&a.quantity!=null?quantity(a):null;
+  if(item) {item.name=name;item.description=description;item.product_id=productId;if(times!==null)item.quantity=times;if(oldGroup && oldGroup!==target){oldGroup.items=oldGroup.items.filter(i=>i.id!==itemId);target.items.push(item);}}
+  else {item={id:newId('i',taken),name,description,product_id:productId,quantity:times??1};target.items.push(item);}
   const now=nextUpdatedAt(page.updated_at),newConfig=serializeShoppingList(config);
   if(!chosen) {
     const results=await env.CATALOG_DB.batch([

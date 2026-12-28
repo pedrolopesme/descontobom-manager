@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyShoppingList, checkSpecialMedia, isValidSlug, moveById, normalizeSlug, offerState, parsePromotionSlug,
-  parseShoppingList, publishProblems, serializeShoppingList, specialKeyFromUrl, specialMediaKey, specialMediaUrl,
+  parseQuantity, parseShoppingList, publishProblems, serializeShoppingList, specialKeyFromUrl, specialMediaKey, specialMediaUrl,
   COMPONENT_KINDS, EXPIRE_AFTER_MS, OG_HEIGHT, OG_WIDTH, STALE_AFTER_MS,
 } from '../src/specials.ts';
 
@@ -76,7 +76,7 @@ test('config inválida vira config vazia, sem exceção, e descarta lixo', () =>
   }));
   assert.equal(parsed.note, 'De onde vem');
   assert.equal(parsed.groups.length, 2);
-  assert.deepEqual(parsed.groups[0].items[0], { id: 'i_ok', name: 'Sulfite', description: 'A4', product_id: 'abc123' });
+  assert.deepEqual(parsed.groups[0].items[0], { id: 'i_ok', name: 'Sulfite', description: 'A4', product_id: 'abc123', quantity: 1 });
   assert.equal(parsed.groups[0].items.length, 2, 'item sem nome é descartado');
   assert.match(parsed.groups[0].items[1].id, /^i_/, 'item sem id ganha um id novo');
   assert.match(parsed.groups[1].id, /^g_/, 'id fora do formato é substituído');
@@ -141,6 +141,42 @@ test('ações da lista: criar grupo e item, com nome vindo da publicação', () 
   const two = apply(apply(withGroup, 'grupo-adicionar', { name: 'Outro' }), 'item-adicionar', { group_id: groupId, name: 'Lápis' });
   assert.equal(apply(two, 'grupo-remover', { group_id: groupId }).groups.length, 1);
   assert.equal(apply(two, 'item-remover', { item_id: two.groups[0].items[0].id }).groups[0].items.length, 0);
+});
+
+test('quantidade: só vai para o JSON acima de 1 e sobrevive a mover, renomear e trocar a oferta', () => {
+  assert.equal(parseQuantity(undefined), 1, 'item gravado antes do campo existir');
+  assert.equal(parseQuantity(2), 2);
+  assert.equal(parseQuantity(99), 99);
+  for (const bad of [0, -1, 1.5, 100, 'texto', null, NaN, {}]) assert.equal(parseQuantity(bad), 1, `valor inválido: ${String(bad)}`);
+  assert.equal(parseQuantity('3'), 3, 'veio como texto do formulário');
+
+  // Ler um JSON antigo (sem o campo) e um com valor estranho não quebra nem perde item.
+  const lido = parseShoppingList('{"groups":[{"id":"g1","name":"G","items":[{"id":"i_a","name":"A"},{"id":"i_b","name":"B","quantity":4},{"id":"i_c","name":"C","quantity":0}]}]}');
+  assert.deepEqual(lido.groups[0].items.map(i => i.quantity), [1, 4, 1]);
+
+  // Gravar só escreve quantity quando é maior que 1.
+  const gravado = JSON.parse(serializeShoppingList(lido));
+  assert.deepEqual(gravado.groups[0].items.map(i => i.quantity), [undefined, 4, undefined]);
+  // Ida e volta pelo JSON preserva tudo.
+  assert.deepEqual(parseShoppingList(serializeShoppingList(lido)), lido);
+
+  // Mover de grupo, reordenar, renomear e trocar a publicação mantêm a quantidade.
+  const config = parseShoppingList('{"groups":[{"id":"g1","name":"G1","items":[{"id":"i_a","name":"A","quantity":3}]},{"id":"g2","name":"G2","items":[]}]}');
+  const quantidadeDe = (cfg, id) => cfg.groups.flatMap(g => g.items).find(i => i.id === id).quantity;
+  assert.equal(quantidadeDe(apply(config, 'item-realocar', { item_id: 'i_a', group_id: 'g2', posicao: '0' }), 'i_a'), 3);
+  assert.equal(quantidadeDe(apply(config, 'item-mover', { item_id: 'i_a', direcao: '1' }), 'i_a'), 3);
+  assert.equal(quantidadeDe(apply(config, 'item-vincular', { item_id: 'i_a', product_id: 'p9' }), 'i_a'), 3);
+  assert.equal(quantidadeDe(apply(config, 'item-desvincular', { item_id: 'i_a' }), 'i_a'), 3);
+  assert.equal(quantidadeDe(apply(config, 'nota', { note: 'outra nota' }), 'i_a'), 3);
+  // Salvar sem o campo mantém a quantidade; com o campo, troca.
+  assert.equal(quantidadeDe(apply(config, 'item-salvar', { item_id: 'i_a', name: 'A2' }), 'i_a'), 3);
+  assert.equal(quantidadeDe(apply(config, 'item-salvar', { item_id: 'i_a', name: 'A2', quantity: '5' }), 'i_a'), 5);
+  assert.equal(quantidadeDe(apply(config, 'item-salvar', { item_id: 'i_a', name: 'A2', quantity: '0' }), 'i_a'), 1, 'valor inválido vira 1');
+
+  // Item novo nasce com a quantidade pedida, ou 1.
+  const comItem = apply(config, 'item-adicionar', { group_id: 'g2', name: 'Novo', quantity: '2' });
+  assert.equal(comItem.groups[1].items[0].quantity, 2);
+  assert.equal(apply(config, 'item-adicionar', { group_id: 'g2', name: 'Novo' }).groups[1].items[0].quantity, 1);
 });
 
 test('arrastar e soltar: item muda de grupo e de posição sem perder o id', () => {
