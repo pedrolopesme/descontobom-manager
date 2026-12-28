@@ -422,6 +422,19 @@ test('visionExtract tenta novamente JSON inválido e informa truncamento persist
   assert.equal(calls, 2);
 });
 
+test('visionExtract recupera campos completos de resposta truncada sem aceitar nome ou preço parcial', async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async () => Response.json({ choices: [{ finish_reason: 'length', message: { content: '{"is_product_page":true,"name":"Cola Pritt","price_current":19.9,"coupon":{"required":false},"description":"texto interrompido' } }] });
+  const recovered = await visionExtract('data:image/png;base64,AAA', 'key', 'model');
+  assert.equal(recovered.product.name, 'Cola Pritt');
+  assert.equal(recovered.product.priceCurrent, 19.9);
+  assert.equal(recovered.product.description, '');
+  globalThis.fetch = async () => Response.json({ choices: [{ finish_reason: 'length', message: { content: '{"is_product_page":true,"name":"Cola Pritt","price_current":1' } }] });
+  const failed = await visionExtract('data:image/png;base64,AAA', 'key', 'model');
+  assert.equal(failed.product, null);
+});
+
 // ---- mirrorImage (JWT real do Firebase + upload) ---------------------------------------------------------------
 
 test('mirrorImage baixa a imagem, assina o JWT e sobe pro Firebase', async (t) => {

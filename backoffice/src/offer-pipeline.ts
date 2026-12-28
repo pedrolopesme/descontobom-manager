@@ -141,8 +141,35 @@ export function parseVisionProduct(raw: unknown, declaredPrice: number | null = 
 
 /** Manda o print (data URL) pro modelo de visão do OpenRouter e devolve o produto já interpretado. `declaredPrice`
  * é o preço do JSON-LD da página, usado pra corrigir (ou suprir) o preço lido no print — ver parseVisionProduct. */
+// Recupera apenas propriedades completas de um objeto cortado; nunca completa valores ou strings parciais.
+export function parsePartialVisionJson(content: string): unknown {
+  const start = content.indexOf('{');
+  if (start < 0) return null;
+  let depth = 0, quoted = false, escaped = false;
+  const boundaries: number[] = [];
+  for (let i = start; i < content.length; i++) {
+    const c = content[i];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (c === '\\') escaped = true;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === '{' || c === '[') depth++;
+    else if (c === '}' || c === ']') { if (--depth === 0) break; }
+    else if (c === ',' && depth === 1) boundaries.push(i);
+  }
+  for (const end of boundaries.reverse()) {
+    try {
+      const candidate = JSON.parse(content.slice(start, end) + '}');
+      if (candidate && candidate.is_product_page === true && typeof candidate.name === 'string' && typeof candidate.price_current === 'number') return candidate;
+    } catch { /* tenta o último campo completo anterior */ }
+  }
+  return null;
+}
+
 export async function visionExtract(screenshotDataUrl: string, apiKey: string, model: string, declaredPrice: number | null = null): Promise<{ product: VisionProduct | null; error?: string }> {
   let formatError = 'O modelo de visão não retornou uma resposta.';
+  let partial: unknown = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     let result: any;
     try {
@@ -153,17 +180,28 @@ export async function visionExtract(screenshotDataUrl: string, apiKey: string, m
       }, 120_000);
     } catch (e) { return { product: null, error: e instanceof Error ? e.message : 'Falha ao chamar o modelo de visão.' }; }
     const choice = result?.choices?.[0], content = choice?.message?.content;
+    if (typeof content === 'string') partial = parsePartialVisionJson(content) ?? partial;
     if (choice?.finish_reason === 'length') { formatError = 'Resposta do modelo foi interrompida por limite de tamanho.'; continue; }
     if (typeof content !== 'string' || !content.trim()) { formatError = 'O modelo de visão não retornou uma resposta.'; continue; }
     const start = content.indexOf('{'), end = content.lastIndexOf('}');
     if (start < 0 || end <= start) { formatError = 'Resposta do modelo sem objeto JSON.'; continue; }
     let data: unknown;
-    try { data = JSON.parse(content.slice(start, end + 1)); }
-    catch { formatError = 'JSON inválido na resposta do modelo.'; continue; }
+    const json = content.slice(start, end + 1);
+    try { data = JSON.parse(json); }
+    catch (e) {
+      const match = e instanceof Error ? e.message.match(/position (\d+)/i) : null;
+      const position = match ? Number(match[1]) : -1;
+      // Só pontuação e classes de caracteres: nunca grava o texto da página ou do modelo.
+      const context = position >= 0 ? json.slice(Math.max(0, position - 12), position + 12).replace(/[\p{L}\p{N}]/gu, 'x').replace(/\s/g, ' ') : '';
+      formatError = `JSON inválido na resposta do modelo${position >= 0 ? ` (posição ${position}, contexto ${JSON.stringify(context)})` : ''}.`;
+      continue;
+    }
     const product = parseVisionProduct(data, declaredPrice);
     if (!product) { const issue = data && typeof data === 'object' && 'page_issues' in data ? data.page_issues : null; return { product: null, error: typeof issue === 'string' && issue ? issue : 'Sem nome ou preço reconhecíveis no print.' }; }
     return { product };
   }
+  const recovered = parseVisionProduct(partial, declaredPrice);
+  if (recovered) return { product: recovered };
   return { product: null, error: `${formatError} Foram feitas duas tentativas.` };
 }
 
