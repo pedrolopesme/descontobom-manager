@@ -1,0 +1,160 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  applyShoppingList, checkSpecialMedia, isValidSlug, moveById, normalizeSlug, offerState, parsePromotionSlug,
+  parseShoppingList, publishProblems, serializeShoppingList, specialKeyFromUrl, specialMediaKey, specialMediaUrl,
+  COMPONENT_KINDS, EXPIRE_AFTER_MS, OG_HEIGHT, OG_WIDTH, STALE_AFTER_MS,
+} from '../src/specials.ts';
+
+const png = (w, h, extra = 0) => { const b = new Uint8Array(33 + extra); b.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]); new DataView(b.buffer).setUint32(16, w); new DataView(b.buffer).setUint32(20, h); return b; };
+const jpeg = (w, h) => new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 17, 8, h >> 8, h & 255, w >> 8, w & 255, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0, 0]);
+const list = (groups, note = '') => ({ note, groups });
+const apply = (config, action, values) => { const result = applyShoppingList(config, action, values); assert.ok(result && 'config' in result, `esperava sucesso, veio ${JSON.stringify(result)}`); return result.config; };
+
+test('slug: normaliza acentos e pontuação, e só aceita o formato do site', () => {
+  assert.equal(normalizeSlug(' Volta às Aulas 2027! '), 'volta-as-aulas-2027');
+  assert.equal(normalizeSlug('Café & Pão'), 'cafe-pao');
+  assert.equal(normalizeSlug('---'), '');
+  assert.equal(normalizeSlug('a'.repeat(200)).length, 80);
+  assert.ok(!normalizeSlug('x'.repeat(79) + ' y').endsWith('-'));
+  assert.equal(isValidSlug('volta-as-aulas'), true);
+  assert.equal(isValidSlug('Volta-As-Aulas'), false);
+  assert.equal(isValidSlug('volta--aulas'), false);
+  assert.equal(isValidSlug('-volta'), false);
+  assert.equal(isValidSlug(''), false);
+});
+
+test('oferta expirada: prazo vencido, status gravado ou 28 dias sem conferência', () => {
+  const now = new Date('2026-12-28T12:00:00Z');
+  const ago = ms => new Date(now.getTime() - ms).toISOString();
+  assert.equal(offerState({ last_checked_at: ago(60 * 60 * 1000) }, now), 'active');
+  assert.equal(offerState({ last_checked_at: ago(STALE_AFTER_MS + 1000) }, now), 'stale');
+  assert.equal(offerState({ last_checked_at: ago(EXPIRE_AFTER_MS + 1000) }, now), 'expired');
+  assert.equal(offerState({ last_checked_at: ago(1000), expired_at: ago(1) }, now), 'expired');
+  assert.equal(offerState({ last_checked_at: ago(1000), offer_status: 'expired' }, now), 'expired');
+  // Prazo no futuro não expira; sem data de conferência não dá para afirmar que está ativa.
+  assert.equal(offerState({ last_checked_at: ago(1000), expired_at: '2027-01-30T00:00:00Z' }, now), 'active');
+  assert.equal(offerState({ last_checked_at: null }, now), 'stale');
+  // Formato legado do banco (espaço no lugar do T e microssegundos).
+  assert.equal(offerState({ last_checked_at: '2026-12-28 09:00:00.123456-00:00' }, now), 'active');
+  assert.equal(offerState({ last_checked_at: 'qualquer coisa' }, now), 'stale');
+});
+
+test('publicar exige título, endereço, descrição e ao menos 1 item', () => {
+  assert.deepEqual(publishProblems({ title: 'Volta às aulas', slug: 'volta-as-aulas', description: 'Tudo da lista', items: 3 }), []);
+  assert.equal(publishProblems({ title: '  ', slug: 'volta', description: 'x', items: 1 }).length, 1);
+  assert.equal(publishProblems({ title: 'T', slug: 'Volta Aulas', description: 'x', items: 1 }).length, 1);
+  assert.equal(publishProblems({ title: 'T', slug: 'volta', description: null, items: 1 }).length, 1);
+  assert.match(publishProblems({ title: 'T', slug: 'volta', description: 'x', items: 0 }).join(' '), /ao menos 1 item/i);
+  assert.equal(publishProblems({ title: '', slug: '', description: '', items: 0 }).length, 4);
+});
+
+test('endereço da publicação: slug puro, caminho e URL completa', () => {
+  assert.equal(parsePromotionSlug('papel-sulfite-a4'), 'papel-sulfite-a4');
+  assert.equal(parsePromotionSlug('/promocao/papel-sulfite-a4'), 'papel-sulfite-a4');
+  assert.equal(parsePromotionSlug('https://descontobom.com/promocao/papel-sulfite-a4'), 'papel-sulfite-a4');
+  assert.equal(parsePromotionSlug('https://descontobom.com/promocao/papel-sulfite-a4?utm=x#topo'), 'papel-sulfite-a4');
+  assert.equal(parsePromotionSlug('  https://www.descontobom.com/promocao/papel/  '), 'papel');
+  assert.equal(parsePromotionSlug('https://descontobom.com/tags/papel'), null);
+  assert.equal(parsePromotionSlug('categoria/papel'), null);
+  assert.equal(parsePromotionSlug(''), null);
+  assert.equal(parsePromotionSlug('papel sulfite'), null);
+});
+
+test('config inválida vira config vazia, sem exceção, e descarta lixo', () => {
+  assert.deepEqual(parseShoppingList('{isto não é json'), { note: '', groups: [] });
+  assert.deepEqual(parseShoppingList(''), { note: '', groups: [] });
+  assert.deepEqual(parseShoppingList(null), { note: '', groups: [] });
+  assert.deepEqual(parseShoppingList('[1,2,3]'), { note: '', groups: [] });
+  assert.deepEqual(parseShoppingList('{"note":42,"groups":"nenhum"}'), { note: '', groups: [] });
+  const parsed = parseShoppingList(JSON.stringify({
+    note: '  De onde vem  ', groups: [
+      { id: 'g_ok', name: 'Papelaria', items: [{ id: 'i_ok', name: 'Sulfite', description: 'A4', product_id: 'abc123' }, { name: 'Sem id' }, { id: 'i_x' }, 'lixo'] },
+      { id: 'g ruim!', name: 'Outro', items: null },
+      'lixo',
+    ],
+  }));
+  assert.equal(parsed.note, 'De onde vem');
+  assert.equal(parsed.groups.length, 2);
+  assert.deepEqual(parsed.groups[0].items[0], { id: 'i_ok', name: 'Sulfite', description: 'A4', product_id: 'abc123' });
+  assert.equal(parsed.groups[0].items.length, 2, 'item sem nome é descartado');
+  assert.match(parsed.groups[0].items[1].id, /^i_/, 'item sem id ganha um id novo');
+  assert.match(parsed.groups[1].id, /^g_/, 'id fora do formato é substituído');
+  assert.deepEqual(parsed.groups[1].items, []);
+  // Ida e volta pela serialização preserva os ids e omite campos vazios.
+  const round = parseShoppingList(serializeShoppingList(parsed));
+  assert.deepEqual(round.groups.map(g => g.id), parsed.groups.map(g => g.id));
+  assert.equal(JSON.parse(serializeShoppingList(parsed)).groups[0].items[1].product_id, undefined);
+});
+
+test('reordenar grupos e itens preserva todos os ids', () => {
+  const config = list([
+    { id: 'g_1', name: 'A', items: [{ id: 'i_1', name: 'um', description: '', product_id: null }, { id: 'i_2', name: 'dois', description: '', product_id: 'p2' }] },
+    { id: 'g_2', name: 'B', items: [{ id: 'i_3', name: 'três', description: '', product_id: null }] },
+  ]);
+  const ids = c => [c.groups.map(g => g.id).join(','), c.groups.flatMap(g => g.items.map(i => i.id)).join(',')];
+
+  const moved = apply(config, 'grupo-mover', { group_id: 'g_2', direcao: '-1' });
+  assert.deepEqual(moved.groups.map(g => g.name), ['B', 'A']);
+  assert.deepEqual(ids(moved), ['g_2,g_1', 'i_3,i_1,i_2']);
+
+  const itemMoved = apply(config, 'item-mover', { item_id: 'i_2', direcao: '-1' });
+  assert.deepEqual(itemMoved.groups[0].items.map(i => i.id), ['i_2', 'i_1']);
+
+  const renamed = apply(config, 'grupo-renomear', { group_id: 'g_1', name: 'Papelaria' });
+  assert.equal(renamed.groups[0].name, 'Papelaria');
+  assert.deepEqual(ids(renamed), ids(config));
+
+  // Trocar a publicação não perde o item: id, nome e descrição continuam.
+  const relinked = apply(config, 'item-vincular', { item_id: 'i_2', product_id: 'p9' });
+  assert.deepEqual(relinked.groups[0].items[1], { id: 'i_2', name: 'dois', description: '', product_id: 'p9' });
+  const unlinked = apply(relinked, 'item-desvincular', { item_id: 'i_2' });
+  assert.equal(unlinked.groups[0].items[1].product_id, null);
+
+  // Movimento inválido não altera a lista.
+  assert.equal(moveById(config.groups, 'g_1', -1), config.groups);
+  assert.equal(moveById(config.groups, 'inexistente', 1), config.groups);
+  assert.equal(apply(config, 'item-mover', { item_id: 'i_3', direcao: '1' }).groups[1].items[0].id, 'i_3');
+});
+
+test('ações da lista: criar grupo e item, com nome vindo da publicação', () => {
+  const empty = COMPONENT_KINDS.shopping_list.blank();
+  const withGroup = apply(empty, 'grupo-adicionar', { name: '  Cadernos  ' });
+  assert.equal(withGroup.groups[0].name, 'Cadernos');
+  const groupId = withGroup.groups[0].id;
+  assert.match(groupId, /^g_[0-9a-z]+$/);
+
+  const added = apply(withGroup, 'item-adicionar', { group_id: groupId, name: '', product_id: 'abc', product_name: 'Caderno 10 matérias' });
+  assert.equal(added.groups[0].items[0].name, 'Caderno 10 matérias');
+  assert.equal(added.groups[0].items[0].product_id, 'abc');
+  assert.notEqual(added.groups[0].items[0].id, groupId);
+
+  const noted = apply(added, 'nota', { note: 'Lista da escola' });
+  assert.equal(noted.note, 'Lista da escola');
+  assert.deepEqual(COMPONENT_KINDS.shopping_list.items(noted).map(i => i.name), ['Caderno 10 matérias']);
+
+  assert.deepEqual(applyShoppingList(withGroup, 'item-adicionar', { group_id: groupId, name: '' }), { error: 'Informe o nome curto do item.' });
+  assert.deepEqual(applyShoppingList(withGroup, 'grupo-adicionar', { name: '  ' }), { error: 'Dê um nome ao grupo (ex.: "Cadernos e papéis").' });
+  assert.deepEqual(applyShoppingList(withGroup, 'item-vincular', { item_id: 'i_x', product_id: 'p' }), { error: 'Item não encontrado.' });
+  assert.equal(applyShoppingList(withGroup, 'acao-de-outro-tipo', {}), null);
+  // Remover grupo leva junto só os itens dele.
+  const two = apply(apply(withGroup, 'grupo-adicionar', { name: 'Outro' }), 'item-adicionar', { group_id: groupId, name: 'Lápis' });
+  assert.equal(apply(two, 'grupo-remover', { group_id: groupId }).groups.length, 1);
+  assert.equal(apply(two, 'item-remover', { item_id: two.groups[0].items[0].id }).groups[0].items.length, 0);
+});
+
+test('imagens: topo largo o bastante e og exatamente 1200×630', async () => {
+  assert.equal(checkSpecialMedia('hero', jpeg(1600, 600)).ok, true);
+  assert.equal(checkSpecialMedia('hero', png(1200, 400)).ok, true);
+  assert.match(checkSpecialMedia('hero', jpeg(800, 400)).error, /1000 px/);
+  assert.match(checkSpecialMedia('hero', png(1200, 400, 520 * 1024).slice(0)).error, /500 KB/);
+  assert.equal(checkSpecialMedia('og', jpeg(OG_WIDTH, OG_HEIGHT)).ok, true);
+  assert.match(checkSpecialMedia('og', jpeg(1200, 628)).error, /1200×630/);
+  assert.match(checkSpecialMedia('og', new TextEncoder().encode('<svg viewBox="0 0 1200 630"></svg>')).error, /JPG, PNG ou WebP/);
+
+  const key = await specialMediaKey('Volta às aulas', 'og', jpeg(OG_WIDTH, OG_HEIGHT), 'jpg');
+  assert.match(key, /^especiais\/volta-as-aulas-og-[0-9a-f]{10}\.jpg$/);
+  assert.match(specialMediaUrl(key), /^\/midia\/especiais\//);
+  assert.equal(specialKeyFromUrl(specialMediaUrl(key)), key);
+  assert.equal(specialKeyFromUrl('https://outro.site/x.png'), null);
+});

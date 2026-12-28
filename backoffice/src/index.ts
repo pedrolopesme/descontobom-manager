@@ -26,7 +26,9 @@ import { publicationsDashboard, todayChannelSchedules } from './dashboard';
 import { channels, channelsScript } from './channels';
 import { dispatch, cleanSendData } from './dispatch';
 import { spiderSchedulePage, dispatchSpiderSchedules } from './spider-schedule';
-interface Env { ANALYTICS_DB: D1Database; LOGS_DB: D1Database; CATALOG_DB: D1Database; DB: D1Database; FIREBASE_SERVICE_ACCOUNT?: string; SETTINGS_ENCRYPTION_KEY?: string; BASIC_USER: string; BASIC_PASSWORD: string }
+import { specials } from './specials';
+import { specialsEditorScript } from './specials-editor';
+interface Env { ANALYTICS_DB: D1Database; LOGS_DB: D1Database; CATALOG_DB: D1Database; DB: D1Database; CATEGORY_MEDIA?: R2Bucket; FIREBASE_SERVICE_ACCOUNT?: string; SETTINGS_ENCRYPTION_KEY?: string; BASIC_USER: string; BASIC_PASSWORD: string }
 type Store = { domain: string; name: string; enabled: number };
 type Source = { name: string; enabled: number };
 type SourceUrl = { source: string; url: string; enabled: number; custom: number };
@@ -92,6 +94,8 @@ const worker = { async fetch(request: Request, env: Env): Promise<Response> {
   if (url.pathname === '/categorias' || url.pathname.startsWith('/categorias/')) return await categories(request,env,headers);
   if (url.pathname === '/lojas/categorias' || url.pathname.startsWith('/lojas/categorias/')) return await storeCategoriesPage(request,env,headers);
   if (url.pathname === '/tags' || url.pathname.startsWith('/tags/')) return await tags(request,env,headers);
+  if (url.pathname === '/especiais.js' && request.method === 'GET') return new Response(specialsEditorScript,{headers:{'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  if (url.pathname === '/especiais' || url.pathname.startsWith('/especiais/')) return await specials(request,env,headers);
   if (url.pathname === '/publicacoes' || url.pathname.startsWith('/publicacoes/')) return await publications(request,env,headers);
   if (url.pathname === '/lojas/toggle-all' && request.method === 'POST') {
    if (request.headers.get('Origin') !== url.origin) return new Response('Origem inválida',{status:403});

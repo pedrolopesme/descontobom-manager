@@ -78,6 +78,25 @@ relacionadas. A aba **Temas** (`/tags/temas`) cria os grupos de "Explore por tem
 deploy (passo "Apply catalog migrations"): ela cria os 7 temas, marca 51 tags principais entre as com mais produtos e preenche os textos
 das 6 em alta. **Não rode migrações deste diretório à mão com `d1 execute`**: elas não ficam registradas e o deploy seguinte falha.
 
+## Especiais
+
+Em **Especiais** (`/especiais`) ficam as páginas temáticas do site, em `descontobom.com/especiais/<slug>`. A listagem mostra
+título, endereço, status, data da última alteração e **quantos itens estão sem oferta ativa** (sem publicação, publicação
+removida do catálogo ou oferta expirada). Toda página nasce **rascunho**: no site ela responde 404 e só abre pelo botão
+**Abrir prévia** (`?previa=<token>`, sem indexação e sem cache). Publicar exige título, endereço, descrição e ao menos 1 item;
+"Voltar para rascunho" tira a página do ar sem apagar nada (não existe exclusão). Trocar o endereço de uma página publicada
+pede confirmação: o link antigo deixa de funcionar.
+
+Cada página é montada com **componentes**, que podem ser adicionados, reordenados e removidos. Hoje existe só **Lista de
+compras**: grupos de itens, cada item com nome curto, descrição opcional e, se quiser, uma publicação fixada — buscada por nome
+ou colando a URL `/promocao/<slug>`, mostrando foto, nome, loja, preço e estado da oferta. Dá para trocar a publicação sem
+perder o item, e itens com publicação expirada ou removida aparecem destacados. Os identificadores de grupo e item **nunca
+mudam** ao editar ou reordenar: o site guarda o "já tenho" de cada visitante por esses ids. Imagens (topo e Open Graph,
+1200×630) vão para o R2 `CATEGORY_MEDIA` na pasta `especiais/`, servidas em `/midia/especiais/<arquivo>`.
+
+A migração `0008_special_pages.sql` (aplicada pelo deploy) cria `special_pages` e `special_components` no D1 do catálogo;
+o formato do JSON de configuração está em `site/docs/SCHEMA.md`.
+
 ## Canais e agendamento de envios
 
 A seção **Canais** (`/canais`) substitui o antigo publicador em Go. Cada canal tem um tipo (hoje só Telegram), um destino (`@canal` ou ID do chat) e uma credencial (token do bot), cifrada com AES-GCM como as demais credenciais e nunca exibida depois de salva. O bot precisa ser administrador do canal.
