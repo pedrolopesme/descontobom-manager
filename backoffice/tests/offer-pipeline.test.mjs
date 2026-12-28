@@ -400,6 +400,28 @@ test('visionExtract interpreta a resposta do modelo e repassa erros de rede/form
   assert.equal(noProduct.product, null); assert.equal(noProduct.error, 'login necessário');
 });
 
+test('visionExtract tenta novamente JSON inválido e informa truncamento persistente', async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  let calls = 0;
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    calls++;
+    if (calls === 1) return Response.json({ choices: [{ message: { content: '{"name":"Produto "azul"}' } }] });
+    assert.equal(body.max_tokens, 4000);
+    assert.match(body.messages[0].content[0].text, /JSON estava inválido/);
+    return Response.json({ choices: [{ message: { content: '{"name":"Produto azul","price_current":42}' } }] });
+  };
+  const recovered = await visionExtract('data:image/png;base64,AAA', 'key', 'model');
+  assert.equal(recovered.product.name, 'Produto azul');
+  assert.equal(calls, 2);
+  calls = 0;
+  globalThis.fetch = async () => { calls++; return Response.json({ choices: [{ finish_reason: 'length', message: { content: '{"name":' } }] }); };
+  const failed = await visionExtract('data:image/png;base64,AAA', 'key', 'model');
+  assert.match(failed.error, /interrompida por limite de tamanho/);
+  assert.equal(calls, 2);
+});
+
 // ---- mirrorImage (JWT real do Firebase + upload) ---------------------------------------------------------------
 
 test('mirrorImage baixa a imagem, assina o JWT e sobe pro Firebase', async (t) => {

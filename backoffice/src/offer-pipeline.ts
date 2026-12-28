@@ -142,21 +142,29 @@ export function parseVisionProduct(raw: unknown, declaredPrice: number | null = 
 /** Manda o print (data URL) pro modelo de visão do OpenRouter e devolve o produto já interpretado. `declaredPrice`
  * é o preço do JSON-LD da página, usado pra corrigir (ou suprir) o preço lido no print — ver parseVisionProduct. */
 export async function visionExtract(screenshotDataUrl: string, apiKey: string, model: string, declaredPrice: number | null = null): Promise<{ product: VisionProduct | null; error?: string }> {
-  let result: any;
-  try {
-    result = await post('/api/v1/chat/completions', apiKey, {
-      model, temperature: 0, max_tokens: 2500, response_format: { type: 'json_object' }, usage: { include: true },
-      messages: [{ role: 'user', content: [{ type: 'text', text: VISION_PROMPT }, { type: 'image_url', image_url: { url: screenshotDataUrl } }] }],
-    }, 120_000);
-  } catch (e) { return { product: null, error: e instanceof Error ? e.message : 'Falha ao chamar o modelo de visão.' }; }
-  const content = result?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string' || !content.trim()) return { product: null, error: 'O modelo de visão não retornou uma resposta.' };
-  const start = content.indexOf('{'), end = content.lastIndexOf('}');
-  if (start < 0 || end <= start) return { product: null, error: 'Resposta sem JSON.' };
-  let data: unknown; try { data = JSON.parse(content.slice(start, end + 1)); } catch { return { product: null, error: 'JSON inválido na resposta do modelo.' }; }
-  const product = parseVisionProduct(data, declaredPrice);
-  if (!product) { const issue = data && typeof data === 'object' && 'page_issues' in data ? data.page_issues : null; return { product: null, error: typeof issue === 'string' && issue ? issue : 'Sem nome ou preço reconhecíveis no print.' }; }
-  return { product };
+  let formatError = 'O modelo de visão não retornou uma resposta.';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let result: any;
+    try {
+      const prompt = attempt === 0 ? VISION_PROMPT : VISION_PROMPT + '\nNa resposta anterior o JSON estava inválido. Devolva um único objeto JSON válido, com descrição breve e aspas escapadas corretamente.';
+      result = await post('/api/v1/chat/completions', apiKey, {
+        model, temperature: 0, max_tokens: attempt === 0 ? 2500 : 4000, response_format: { type: 'json_object' }, usage: { include: true },
+        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: screenshotDataUrl } }] }],
+      }, 120_000);
+    } catch (e) { return { product: null, error: e instanceof Error ? e.message : 'Falha ao chamar o modelo de visão.' }; }
+    const choice = result?.choices?.[0], content = choice?.message?.content;
+    if (choice?.finish_reason === 'length') { formatError = 'Resposta do modelo foi interrompida por limite de tamanho.'; continue; }
+    if (typeof content !== 'string' || !content.trim()) { formatError = 'O modelo de visão não retornou uma resposta.'; continue; }
+    const start = content.indexOf('{'), end = content.lastIndexOf('}');
+    if (start < 0 || end <= start) { formatError = 'Resposta do modelo sem objeto JSON.'; continue; }
+    let data: unknown;
+    try { data = JSON.parse(content.slice(start, end + 1)); }
+    catch { formatError = 'JSON inválido na resposta do modelo.'; continue; }
+    const product = parseVisionProduct(data, declaredPrice);
+    if (!product) { const issue = data && typeof data === 'object' && 'page_issues' in data ? data.page_issues : null; return { product: null, error: typeof issue === 'string' && issue ? issue : 'Sem nome ou preço reconhecíveis no print.' }; }
+    return { product };
+  }
+  return { product: null, error: `${formatError} Foram feitas duas tentativas.` };
 }
 
 // ---- SEO título/descrição (Editor.kt::oneLine, prompts verbatim) --------------------------------------------------
