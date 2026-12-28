@@ -131,3 +131,13 @@ Em **Integrações MCP** (`/integracoes/mcp`), gere uma chave e copie-a no momen
 - `adicionar_publicacao_pagina_especial`: recebe ID da página, nome do grupo e URL ou slug de uma publicação do DescontoBom. Cria o grupo se necessário e evita repetir o mesmo produto no grupo.
 
 A chave dá permissão para alterar páginas especiais, inclusive publicadas. Revogue-a na mesma tela se não for mais necessária ou tiver sido exposta.
+
+A edição de páginas especiais também está disponível pelas ferramentas:
+
+- `obter_pagina_especial`: lista as páginas ou retorna dados, grupos, itens e ofertas por ID ou slug.
+- `atualizar_pagina_especial`: modifica parcialmente textos, nota, cor e SEO; `expected_updated_at` protege contra alterações concorrentes. Slug e status não são alterados.
+- `enviar_imagem_especial`: envia `content` em base64, sem `data:`, para o topo (`hero`) ou Open Graph (`og`). Aplica os mesmos limites de formato e dimensões do editor; `alt` é aceito somente para `hero`.
+- `salvar_item_pagina_especial`: cria ou edita um item; conserva `item_id` e permite vincular ou desvincular a publicação.
+- `buscar_publicacoes`: pesquisa ofertas por texto ou endereço, com loja e limite opcionais (até 20).
+
+Somente o envio de imagem aceita requisições de até 750 KiB; as demais continuam limitadas a 128 KiB. As ferramentas de consulta são marcadas como somente leitura.

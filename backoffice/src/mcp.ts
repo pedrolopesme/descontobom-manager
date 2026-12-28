@@ -1,6 +1,6 @@
 import { adminify } from './admin.ts';
-import { createSpecial, addSpecialOffer, SpecialValidationError } from './mcp-specials.ts';
-interface Env { DB: D1Database; CATALOG_DB: D1Database }
+import { createSpecial, addSpecialOffer, getSpecial, updateSpecial, uploadSpecialImage, saveSpecialItem, searchSpecialOffers, SpecialValidationError } from './mcp-specials.ts';
+interface Env { DB: D1Database; CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket }
 const KEY_NAME = 'mcp_api_key_sha256';
 const MCP_URL = 'https://manager.descontobom.com/mcp';
 const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
@@ -28,14 +28,28 @@ export async function mcpKeyPage(req:Request,env:Env,headers:Record<string,strin
   ${newKey?`<div class="mcp-warning" role="status"><strong>Copie a chave agora.</strong> Ela aparece somente nesta tela. Gerar uma nova chave invalida a anterior.<code class="mcp-key">${esc(newKey)}</code></div>`:''}
   ${new URL(req.url).searchParams.get('revogada')==='1'?'<div class="mcp-warning" role="status">Chave revogada. As conexões existentes perderam acesso.</div>':''}
   <section class="mcp-panel"><h2>Conexão</h2><span class="mcp-badge">${configured?'Chave configurada':'Chave não configurada'}</span><p class="mcp-intro">Endereço do servidor MCP</p><code class="mcp-url">${MCP_URL}</code><p class="mcp-intro">Use um cliente MCP com transporte HTTP e configure o cabeçalho <code>Authorization: Bearer SUA_CHAVE</code>. A chave permite criar e editar páginas especiais; compartilhe apenas com clientes de sua confiança.</p><div class="mcp-actions"><form method="post"><input type="hidden" name="action" value="generate"><button>${configured?'Gerar nova chave':'Gerar chave de acesso'}</button></form>${configured?'<form method="post" data-confirm-msg="Revogar a chave desconectará os clientes MCP. Continuar?"><input type="hidden" name="action" value="revoke"><button class="danger">Revogar chave</button></form>':''}</div></section>
-  <section class="mcp-panel"><h2>Ferramentas disponíveis</h2><div class="mcp-cards"><div class="mcp-tool"><strong>Criar página especial</strong><p>Define textos, cores, SEO, grupos e itens. Por padrão, cria um rascunho com prévia; pode publicar quando solicitado explicitamente.</p></div><div class="mcp-tool"><strong>Adicionar publicação</strong><p>Vincula uma oferta existente a um grupo da página. Pode criar o grupo se necessário.</p></div></div></section></div></main></body></html>`;
+  <section class="mcp-panel"><h2>Ferramentas disponíveis</h2><div class="mcp-cards"><div class="mcp-tool"><strong>Criar página especial</strong><p>Define textos, cores, SEO, grupos e itens. Por padrão, cria um rascunho com prévia; pode publicar quando solicitado explicitamente.</p></div><div class="mcp-tool"><strong>Adicionar publicação</strong><p>Vincula uma oferta existente a um grupo da página. Pode criar o grupo se necessário.</p></div><div class="mcp-tool"><strong>Consultar páginas</strong><p>Lista páginas ou recupera conteúdo, itens e ofertas vinculadas.</p></div><div class="mcp-tool"><strong>Atualizar página</strong><p>Altera textos, cores, nota e SEO, com verificação de versão opcional.</p></div><div class="mcp-tool"><strong>Enviar imagem</strong><p>Atualiza a imagem do topo ou de compartilhamento, respeitando as regras do editor.</p></div><div class="mcp-tool"><strong>Salvar item</strong><p>Cria ou edita itens e vincula ou desvincula publicações.</p></div><div class="mcp-tool"><strong>Buscar publicações</strong><p>Pesquisa ofertas no catálogo por nome, loja ou endereço.</p></div></div></section></div></main></body></html>`;
   return new Response(adminify(body,'mcp'),{headers});
 }
 const itemSchema={type:'object',additionalProperties:false,properties:{name:{type:'string',description:'Nome curto do item, até 120 caracteres.'},description:{type:'string',description:'Detalhes opcionais, até 300 caracteres.'},publication:{type:'string',description:'Slug ou URL da oferta em descontobom.com, opcional.'}},required:['name']};
 export const MCP_TOOLS = [
   {name:'criar_pagina_especial',description:'Cria uma página especial completa, com personalização e grupos. Por padrão cria rascunho; publish=true publica explicitamente. URLs de imagem devem ser mídias já cadastradas em /midia/especiais/.',inputSchema:{type:'object',additionalProperties:false,properties:{title:{type:'string'},description:{type:'string'},slug:{type:'string'},label:{type:'string'},notice:{type:'string'},background_color:{type:'string',description:'Cor em #RRGGBB.'},hero_image_url:{type:'string'},hero_image_alt:{type:'string'},seo_title:{type:'string'},seo_description:{type:'string'},og_title:{type:'string'},og_description:{type:'string'},og_image_url:{type:'string'},note:{type:'string'},publish:{type:'boolean',default:false},groups:{type:'array',minItems:1,maxItems:20,items:{type:'object',additionalProperties:false,properties:{name:{type:'string'},items:{type:'array',items:itemSchema}},required:['name','items']}}},required:['title','description','groups']}},
   {name:'adicionar_publicacao_pagina_especial',description:'Adiciona uma publicação existente a uma lista da página especial; se o grupo não existir, cria o grupo. Repetir a mesma oferta no mesmo grupo não duplica.',inputSchema:{type:'object',additionalProperties:false,properties:{page_id:{type:'integer'},group_name:{type:'string'},publication:{type:'string',description:'Slug ou URL de /promocao/ no DescontoBom.'},name:{type:'string',description:'Nome curto opcional; usa o nome do produto se omitido.'},description:{type:'string'}},required:['page_id','group_name','publication']}},
+  {name:'obter_pagina_especial',description:'Lista páginas especiais ou obtém todos os campos e itens de uma página por ID ou slug.',annotations:{readOnlyHint:true},inputSchema:{type:'object',additionalProperties:false,properties:{page_id:{type:'integer'},slug:{type:'string'}}}},
+  {name:'atualizar_pagina_especial',description:'Atualiza parcialmente textos, cor, nota e SEO. Não altera slug nem status. expected_updated_at detecta conflitos.',inputSchema:{type:'object',additionalProperties:false,properties:{page_id:{type:'integer'},expected_updated_at:{type:'string'},title:{type:'string'},description:{type:'string'},label:{type:'string'},notice:{type:'string'},note:{type:'string'},background_color:{type:'string'},hero_image_alt:{type:'string'},seo_title:{type:'string'},seo_description:{type:'string'},og_title:{type:'string'},og_description:{type:'string'}},required:['page_id']}},
+  {name:'enviar_imagem_especial',description:'Envia imagem em base64 sem data:, validando conteúdo e dimensões; kind hero ou og.',inputSchema:{type:'object',additionalProperties:false,properties:{page_id:{type:'integer'},kind:{type:'string',enum:['hero','og']},content:{type:'string'},alt:{type:'string',description:'Texto alternativo, somente para hero.'}},required:['page_id','kind','content']}},
+  {name:'salvar_item_pagina_especial',description:'Cria ou edita item. Com item_id preserva o identificador; publication vazia desvincula a oferta.',inputSchema:{type:'object',additionalProperties:false,properties:{page_id:{type:'integer'},group_name:{type:'string'},name:{type:'string'},description:{type:'string'},item_id:{type:'string'},publication:{type:'string'}},required:['page_id','group_name','name','description']}},
+  {name:'buscar_publicacoes',description:'Busca publicações por texto ou URL, opcionalmente filtrando por nome ou ID da loja.',annotations:{readOnlyHint:true},inputSchema:{type:'object',additionalProperties:false,properties:{q:{type:'string'},store:{anyOf:[{type:'string'},{type:'integer',minimum:1}]},limit:{type:'integer',minimum:1,maximum:20}},required:['q']}},
 ];
+const TOOL_HANDLERS:Record<string,(env:Env,args:unknown)=>Promise<Record<string,unknown>>> = {
+  criar_pagina_especial:createSpecial,
+  adicionar_publicacao_pagina_especial:addSpecialOffer,
+  obter_pagina_especial:getSpecial,
+  atualizar_pagina_especial:updateSpecial,
+  enviar_imagem_especial:uploadSpecialImage,
+  salvar_item_pagina_especial:saveSpecialItem,
+  buscar_publicacoes:searchSpecialOffers,
+};
 function rpc(id:unknown,result:unknown,status=200) { return Response.json({jsonrpc:'2.0',id,result},{status,headers:jsonHeaders}); }
 function error(id:unknown,code:number,message:string,status=200) { return Response.json({jsonrpc:'2.0',id,error:{code,message}},{status,headers:jsonHeaders}); }
 export async function mcpEndpoint(req:Request,env:Env):Promise<Response> {
@@ -47,9 +61,12 @@ export async function mcpEndpoint(req:Request,env:Env):Promise<Response> {
   if(req.method==='GET' || req.method==='DELETE') return new Response(null,{status:405,headers:{...jsonHeaders,Allow:'POST'}});
   if(req.method!=='POST') return new Response('Método não permitido',{status:405,headers:{...jsonHeaders,Allow:'POST'}});
   if(!/^application\/json(?:\s*;|$)/i.test(req.headers.get('Content-Type')||'')) return new Response('Content-Type deve ser application/json',{status:415,headers:jsonHeaders});
-  if(Number(req.headers.get('Content-Length')||0)>131072) return new Response('Requisição grande demais',{status:413,headers:jsonHeaders});
-  const raw=await req.text(); if(new TextEncoder().encode(raw).length>131072) return new Response('Requisição grande demais',{status:413,headers:jsonHeaders});
+  const maxImage=750*1024, maxDefault=131072;
+  if(Number(req.headers.get('Content-Length')||0)>maxImage) return new Response('Requisição grande demais',{status:413,headers:jsonHeaders});
+  const reader=req.body?.getReader(); let size=0, raw=''; const decoder=new TextDecoder();
+  if(reader) { while(true) { const part=await reader.read(); if(part.done) break; size+=part.value.length; if(size>maxImage) {await reader.cancel();return new Response('Requisição grande demais',{status:413,headers:jsonHeaders});} raw+=decoder.decode(part.value,{stream:true}); } raw+=decoder.decode(); }
   let msg:any; try {msg=JSON.parse(raw)} catch {return error(null,-32700,'JSON inválido',400)}
+  if(size>maxDefault && !(msg?.method==='tools/call' && msg?.params?.name==='enviar_imagem_especial')) return new Response('Requisição grande demais',{status:413,headers:jsonHeaders});
   if(!msg || Array.isArray(msg) || msg.jsonrpc!=='2.0' || typeof msg.method!=='string' || (msg.id!==undefined && typeof msg.id!=='string' && !(typeof msg.id==='number' && Number.isSafeInteger(msg.id)))) return error(null,-32600,'Requisição inválida',400);
   if(msg.id===undefined) return new Response(null,{status:202,headers:jsonHeaders});
   const version=req.headers.get('MCP-Protocol-Version');
@@ -68,8 +85,8 @@ export async function mcpEndpoint(req:Request,env:Env):Promise<Response> {
   if(msg.method==='tools/list') return rpc(msg.id,{...(modern?{resultType:'complete'}:{}),tools:MCP_TOOLS});
   if(msg.method==='tools/call') {
     const name=msg.params?.name;
-    if(!MCP_TOOLS.some(t=>t.name===name)) return error(msg.id,-32602,'Ferramenta desconhecida.');
-    try { const result=name==='criar_pagina_especial'?await createSpecial(env,msg.params?.arguments):await addSpecialOffer(env,msg.params?.arguments); return rpc(msg.id,{...(modern?{resultType:'complete'}:{}),content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result}); }
+    if(typeof name!=='string' || !Object.hasOwn(TOOL_HANDLERS,name)) return error(msg.id,-32602,'Ferramenta desconhecida.');
+    try { const result=await TOOL_HANDLERS[name](env,msg.params?.arguments); return rpc(msg.id,{...(modern?{resultType:'complete'}:{}),content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result}); }
     catch(e) { if (!(e instanceof SpecialValidationError)) console.error('Falha na ferramenta MCP', e); const message=e instanceof SpecialValidationError?e.message:'Não foi possível concluir a operação.'; return rpc(msg.id,{...(modern?{resultType:'complete'}:{}),isError:true,content:[{type:'text',text:message}]}); }
   }
   return error(msg.id,-32601,'Método não encontrado.',modern?404:200);

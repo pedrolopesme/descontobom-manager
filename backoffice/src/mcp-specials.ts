@@ -1,6 +1,6 @@
-import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, publishProblems, type SpecialGroup } from './specials.ts';
+import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, publishProblems, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, type SpecialGroup } from './specials.ts';
 
-interface Env { CATALOG_DB: D1Database }
+interface Env { CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket }
 export class SpecialValidationError extends Error {}
 type Obj = Record<string, unknown>;
 const object = (value: unknown): Obj => value && typeof value === 'object' && !Array.isArray(value) ? value as Obj : {};
@@ -94,4 +94,146 @@ export async function addSpecialOffer(env: Env, input: unknown): Promise<Obj> {
   ]);
   if (!results[0].meta.changes) throw new SpecialValidationError('A página foi alterada simultaneamente. Leia o estado atual e tente novamente.');
   return {page_id:page.id,group_id:group.id,item_id:item.id,product_id:offer.product_id,already_present:false,editor_url:`https://manager.descontobom.com/especiais/${page.id}`,url:`https://descontobom.com/especiais/${page.slug}`,status:page.status};
+}
+
+// As ferramentas abaixo compartilham o modelo e as validações do editor de especiais.
+type Page = import('./specials.ts').PageRow;
+type Component = import('./specials.ts').ComponentRow;
+async function getPage(env:Env, input:Obj):Promise<Page> {
+  const hasId=input.page_id !== undefined && input.page_id !== null;
+  const slug=field(input,'slug',80);
+  if(hasId && slug) throw new SpecialValidationError('Informe page_id ou slug, não os dois.');
+  const id=Number(input.page_id);
+  if(hasId && (!Number.isSafeInteger(id)||id<1)) throw new SpecialValidationError('page_id deve ser um identificador válido.');
+  const page=hasId ? await env.CATALOG_DB.prepare(`SELECT ${PAGE_COLUMNS} FROM special_pages WHERE id=?`).bind(id).first<Page>() : slug ? await env.CATALOG_DB.prepare(`SELECT ${PAGE_COLUMNS} FROM special_pages WHERE slug=?`).bind(slug).first<Page>() : null;
+  if(!page) throw new SpecialValidationError('Página especial não encontrada.');
+  return page;
+}
+async function components(env:Env,pageId:number):Promise<Component[]> {
+  return (await env.CATALOG_DB.prepare('SELECT id,page_id,type,position,config FROM special_components WHERE page_id=? ORDER BY position,id').bind(pageId).all<Component>()).results;
+}
+function nextUpdatedAt(old:string):string { const previous=Date.parse(old); return new Date(Math.max(Date.now(),Number.isFinite(previous)?previous+1:0)).toISOString(); }
+function pageLinks(page:Page) { return {editor_url:`https://manager.descontobom.com/especiais/${page.id}`,preview_url:page.status==='draft'?`https://descontobom.com/especiais/${encodeURIComponent(page.slug)}?previa=${encodeURIComponent(page.preview_token)}`:null}; }
+export async function getSpecial(env:Env,input:unknown):Promise<Obj> {
+  const a=object(input);
+  if(a.page_id == null && !field(a,'slug',80)) {
+    const pages=await env.CATALOG_DB.prepare('SELECT id,title,slug,status,updated_at FROM special_pages ORDER BY updated_at DESC,id DESC').all<{id:number;title:string;slug:string;status:string;updated_at:string}>();
+    const rows=await env.CATALOG_DB.prepare("SELECT page_id,config FROM special_components WHERE type='shopping_list'").all<{page_id:number;config:string}>();
+    const totals=new Map<number,number>();
+    for(const row of rows.results) totals.set(row.page_id,(totals.get(row.page_id)||0)+parseShoppingList(row.config).groups.reduce((n,g)=>n+g.items.length,0));
+    return {pages:pages.results.map(p=>({...p,total_items:totals.get(p.id)||0}))};
+  }
+  const page=await getPage(env,a), rows=await components(env,page.id);
+  const lists=rows.filter(r=>r.type==='shopping_list').map(r=>({component_id:r.id,...parseShoppingList(r.config)}));
+  const offers=await loadOffers(env,lists.flatMap(l=>l.groups.flatMap(g=>g.items.map(i=>i.product_id||''))));
+  const listsWithOffers=lists.map(l=>({...l,groups:l.groups.map(g=>({...g,items:g.items.map(i=>{
+    const offer=i.product_id?offers.get(i.product_id):null;
+    return {...i,publication:offer?{product_id:offer.product_id,slug:offer.slug,name:offer.name,store:offer.store_name,price:offer.price,state:offerState(offer),publish_on:offer.publish_on||null,url:`https://descontobom.com/promocao/${encodeURIComponent(offer.slug)}`}:i.product_id?{product_id:i.product_id,state:'unavailable'}:null};
+  })}))}));
+  return {...page,...pageLinks(page),note:listsWithOffers[0]?.note||'',groups:listsWithOffers.flatMap(l=>l.groups.map(g=>({...g,component_id:l.component_id}))),components:listsWithOffers};
+}
+const EDIT_FIELDS:Record<string,number>={title:120,description:600,label:40,notice:300,background_color:7,hero_image_alt:160,seo_title:70,seo_description:200,og_title:90,og_description:200};
+export async function updateSpecial(env:Env,input:unknown):Promise<Obj> {
+  const a=object(input),page=await getPage(env,{page_id:a.page_id});
+  if(Object.hasOwn(a,'slug') || Object.hasOwn(a,'status')) throw new SpecialValidationError('Slug e status não podem ser alterados por esta ferramenta.');
+  if(a.expected_updated_at!==undefined && (typeof a.expected_updated_at!=='string' || a.expected_updated_at!==page.updated_at)) throw new SpecialValidationError('A página foi alterada desde expected_updated_at. Consulte-a novamente antes de salvar.');
+  const set:string[]=[], values:(string|null)[]=[];
+  for(const [key,max] of Object.entries(EDIT_FIELDS)) if(Object.hasOwn(a,key)) {
+    const v=field(a,key,max,key==='title'||key==='description');
+    if(key==='background_color' && v && !/^#[0-9a-fA-F]{6}$/.test(v)) throw new SpecialValidationError('background_color deve estar no formato #RRGGBB.');
+    set.push(`${key}=?`); values.push(v||null);
+  }
+  const hasNote=Object.hasOwn(a,'note'), note=hasNote?field(a,'note',500):'';
+  if(!set.length && !hasNote) throw new SpecialValidationError('Informe ao menos um campo para atualizar.');
+  const now=nextUpdatedAt(page.updated_at);
+  if(!hasNote) {
+    const r=await env.CATALOG_DB.prepare(`UPDATE special_pages SET ${set.join(',')},updated_at=? WHERE id=? AND updated_at=?`).bind(...values,now,page.id,page.updated_at).run();
+    if(!r.meta.changes) throw new SpecialValidationError('A página foi alterada simultaneamente. Consulte-a novamente.');
+  } else {
+    const component=(await components(env,page.id)).find(c=>c.type==='shopping_list');
+    if(!component) {
+      const updated=serializeShoppingList({note,groups:[]});
+      const r=await env.CATALOG_DB.batch([
+        env.CATALOG_DB.prepare("INSERT INTO special_components(page_id,type,position,config,created_at,updated_at) SELECT id,'shopping_list',COALESCE((SELECT MAX(position)+1 FROM special_components WHERE page_id=?),0),?,?,? FROM special_pages WHERE id=? AND updated_at=? AND NOT EXISTS(SELECT 1 FROM special_components WHERE page_id=? AND type='shopping_list')").bind(page.id,updated,now,now,page.id,page.updated_at,page.id),
+        env.CATALOG_DB.prepare(`UPDATE special_pages SET ${set.length?set.join(',')+',':''}updated_at=? WHERE id=? AND updated_at=? AND EXISTS(SELECT 1 FROM special_components WHERE page_id=? AND type='shopping_list' AND config=? AND updated_at=?)`).bind(...values,now,page.id,page.updated_at,page.id,updated,now),
+      ]);
+      if(!r[0].meta.changes || !r[1].meta.changes) throw new SpecialValidationError('A página foi alterada simultaneamente. Consulte-a novamente.');
+      return {page_id:page.id,updated_at:now,editor_url:pageLinks(page).editor_url};
+    }
+    const config=parseShoppingList(component.config);config.note=note;const updated=serializeShoppingList(config);
+    const r=await env.CATALOG_DB.batch([
+      env.CATALOG_DB.prepare('UPDATE special_components SET config=?,updated_at=? WHERE id=? AND page_id=? AND config=? AND EXISTS(SELECT 1 FROM special_pages WHERE id=? AND updated_at=?)').bind(updated,now,component.id,page.id,component.config,page.id,page.updated_at),
+      env.CATALOG_DB.prepare(`UPDATE special_pages SET ${set.length?set.join(',')+',':''}updated_at=? WHERE id=? AND updated_at=? AND EXISTS(SELECT 1 FROM special_components WHERE id=? AND page_id=? AND config=? AND updated_at=?)`).bind(...values,now,page.id,page.updated_at,component.id,page.id,updated,now),
+    ]);
+    if(!r[0].meta.changes || !r[1].meta.changes) throw new SpecialValidationError('A página foi alterada simultaneamente. Consulte-a novamente.');
+  }
+  return {page_id:page.id,updated_at:now,editor_url:pageLinks(page).editor_url};
+}
+function decodeBase64(value:unknown):Uint8Array {
+  if(typeof value!=='string' || !value || value.startsWith('data:') || value.length%4!==0 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) throw new SpecialValidationError('content deve ser base64 válido, sem prefixo data:.');
+  if(value.length > Math.ceil(500*1024/3)*4) throw new SpecialValidationError('A imagem deve ter no máximo 500 KB.');
+  try { return Uint8Array.from(atob(value),c=>c.charCodeAt(0)); } catch { throw new SpecialValidationError('content deve ser base64 válido, sem prefixo data:.'); }
+}
+export async function uploadSpecialImage(env:Env,input:unknown):Promise<Obj> {
+  const a=object(input),kind=a.kind;
+  if(kind!=='hero' && kind!=='og') throw new SpecialValidationError('kind deve ser hero ou og.');
+  if(kind==='og' && Object.hasOwn(a,'alt')) throw new SpecialValidationError('alt só pode ser informado para hero.');
+  const alt=Object.hasOwn(a,'alt')?field(a,'alt',160):null, bytes=decodeBase64(a.content), checked=checkSpecialMedia(kind,bytes);
+  if(!checked.ok) throw new SpecialValidationError(checked.error);
+  const page=await getPage(env,{page_id:a.page_id});
+  if(!env.CATEGORY_MEDIA) throw new SpecialValidationError('Uploads indisponíveis: bucket de mídia não configurado.');
+  const key=await specialMediaKey(page.slug,kind,bytes,checked.file.ext), url=specialMediaUrl(key), old=kind==='hero'?page.hero_image_url:page.og_image;
+  await env.CATEGORY_MEDIA.put(key,bytes,{httpMetadata:{contentType:checked.file.type}});
+  const now=nextUpdatedAt(page.updated_at);
+  const query=kind==='hero' && alt!==null ? 'UPDATE special_pages SET hero_image_url=?,hero_image_alt=?,updated_at=? WHERE id=? AND updated_at=?' : `UPDATE special_pages SET ${kind==='hero'?'hero_image_url':'og_image'}=?,updated_at=? WHERE id=? AND updated_at=?`;
+  const binds=kind==='hero' && alt!==null?[url,alt||null,now,page.id,page.updated_at]:[url,now,page.id,page.updated_at];
+  const r=await env.CATALOG_DB.prepare(query).bind(...binds).run();
+  if(!r.meta.changes) throw new SpecialValidationError('A página foi alterada simultaneamente. Consulte-a e tente novamente.');
+  const oldKey=specialKeyFromUrl(old);
+  if(oldKey && old!==url) await env.CATEGORY_MEDIA.delete(oldKey).catch(()=>console.error('Falha ao remover imagem antiga de especial'));
+  return {page_id:page.id,kind,url,width:checked.file.width,height:checked.file.height,size:bytes.length,updated_at:now};
+}
+export async function saveSpecialItem(env:Env,input:unknown):Promise<Obj> {
+  const a=object(input); if(!Object.hasOwn(a,'description')) throw new SpecialValidationError('description é obrigatório; use texto vazio se necessário.');
+  const page=await getPage(env,{page_id:a.page_id}),groupName=field(a,'group_name',80,true),name=field(a,'name',120,true),description=field(a,'description',300),itemId=field(a,'item_id',40);
+  const rows=(await components(env,page.id)).filter(c=>c.type==='shopping_list');
+  let chosen=rows[0] as Component | undefined;
+  let config=parseShoppingList(chosen?.config);
+  if(itemId) {
+    const found=rows.find(r=>parseShoppingList(r.config).groups.some(g=>g.items.some(i=>i.id===itemId)));
+    if(!found) throw new SpecialValidationError('Item não encontrado na página.');
+    chosen=found;config=parseShoppingList(chosen.config);
+  }
+  const taken=new Set(config.groups.flatMap(g=>[g.id,...g.items.map(i=>i.id)]));
+  let item=config.groups.flatMap(g=>g.items).find(i=>i.id===itemId);
+  const oldGroup=item?config.groups.find(g=>g.items.some(i=>i.id===itemId)):undefined;
+  let target=config.groups.find(g=>g.name.toLocaleLowerCase('pt-BR')===groupName.toLocaleLowerCase('pt-BR'));
+  if(!target) {target={id:newId('g',taken),name:groupName,items:[]};config.groups.push(target);}
+  let productId=item?.product_id||null;
+  if(Object.hasOwn(a,'publication')) { const pub=field(a,'publication',250);productId=pub?(await findOffer(env.CATALOG_DB,pub)).product_id:null; }
+  if(item) {item.name=name;item.description=description;item.product_id=productId;if(oldGroup && oldGroup!==target){oldGroup.items=oldGroup.items.filter(i=>i.id!==itemId);target.items.push(item);}}
+  else {item={id:newId('i',taken),name,description,product_id:productId};target.items.push(item);}
+  const now=nextUpdatedAt(page.updated_at),newConfig=serializeShoppingList(config);
+  if(!chosen) {
+    const results=await env.CATALOG_DB.batch([
+      env.CATALOG_DB.prepare("INSERT INTO special_components(page_id,type,position,config,created_at,updated_at) SELECT id,'shopping_list',COALESCE((SELECT MAX(position)+1 FROM special_components WHERE page_id=?),0),?,?,? FROM special_pages WHERE id=? AND updated_at=? AND NOT EXISTS(SELECT 1 FROM special_components WHERE page_id=? AND type='shopping_list')").bind(page.id,newConfig,now,now,page.id,page.updated_at,page.id),
+      env.CATALOG_DB.prepare("UPDATE special_pages SET updated_at=? WHERE id=? AND updated_at=? AND EXISTS(SELECT 1 FROM special_components WHERE page_id=? AND type='shopping_list' AND config=? AND updated_at=?)").bind(now,page.id,page.updated_at,page.id,newConfig,now),
+    ]);
+    if(!results[0].meta.changes||!results[1].meta.changes) throw new SpecialValidationError('A página foi alterada simultaneamente. Consulte-a e tente novamente.');
+    return {page_id:page.id,group_id:target.id,item_id:item.id,product_id:item.product_id,updated_at:now};
+  }
+  const results=await env.CATALOG_DB.batch([
+    env.CATALOG_DB.prepare('UPDATE special_components SET config=?,updated_at=? WHERE id=? AND page_id=? AND config=? AND EXISTS(SELECT 1 FROM special_pages WHERE id=? AND updated_at=?)').bind(newConfig,now,chosen.id,page.id,chosen.config,page.id,page.updated_at),
+    env.CATALOG_DB.prepare('UPDATE special_pages SET updated_at=? WHERE id=? AND updated_at=? AND EXISTS(SELECT 1 FROM special_components WHERE id=? AND page_id=? AND config=? AND updated_at=?)').bind(now,page.id,page.updated_at,chosen.id,page.id,newConfig,now),
+  ]);
+  if(!results[0].meta.changes||!results[1].meta.changes) throw new SpecialValidationError('A página foi alterada simultaneamente. Consulte-a e tente novamente.');
+  return {page_id:page.id,group_id:target.id,item_id:item.id,product_id:item.product_id,updated_at:now};
+}
+export async function searchSpecialOffers(env:Env,input:unknown):Promise<Obj> {
+  const a=object(input),q=field(a,'q',120,true),store=typeof a.store==='number' && Number.isSafeInteger(a.store) && a.store>0 ? String(a.store) : field(a,'store',100);
+  if(q.length<2) throw new SpecialValidationError('q deve conter pelo menos 2 caracteres.');
+  const limit=a.limit===undefined?12:Number(a.limit);
+  if(!Number.isInteger(limit)||limit<1||limit>20) throw new SpecialValidationError('limit deve ser um número de 1 a 20.');
+  const rows=await findSpecialPublications(env,q,store,limit);
+  return {results:rows.map(r=>({product_id:r.product_id,name:r.name,slug:r.slug,store:r.store_name,price:r.price,state:offerState(r),publish_on:r.publish_on||null,url:`https://descontobom.com/promocao/${encodeURIComponent(r.slug)}`}))};
 }

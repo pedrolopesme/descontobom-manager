@@ -180,7 +180,7 @@ export function moveById<T extends { id: string }>(list: T[], id: string, direct
 
 export type OfferRow = {
   product_id: string; slug: string; name: string; picture: string | null; price: number | null; full_price: number | null;
-  store_name: string | null; offer_status: string | null; expired_at: string | null; last_checked_at: string | null;
+  publish_on?: string | null; store_name: string | null; offer_status: string | null; expired_at: string | null; last_checked_at: string | null;
 };
 export type RenderContext = { pageId: number; componentId: number; offers: Map<string, OfferRow>; now: Date };
 export type ApplyResult = { config: unknown } | { error: string } | null;
@@ -305,18 +305,18 @@ export function publishProblems(page: PublishInput): string[] {
 
 /* ------------------------------------------------------------------ dados */
 
-type PageRow = {
+export type PageRow = {
   id: number; slug: string; status: string; label: string | null; title: string; description: string | null; notice: string | null;
   hero_image_url: string | null; hero_image_alt: string | null; background_color: string | null; seo_title: string | null; seo_description: string | null;
   og_title: string | null; og_description: string | null; og_image: string | null; preview_token: string; published_at: string | null; created_at: string; updated_at: string;
 };
-type ComponentRow = { id: number; page_id: number; type: string; position: number; config: string };
-const PAGE_COLUMNS = 'id,slug,status,label,title,description,notice,hero_image_url,hero_image_alt,background_color,seo_title,seo_description,og_title,og_description,og_image,preview_token,published_at,created_at,updated_at';
+export type ComponentRow = { id: number; page_id: number; type: string; position: number; config: string };
+export const PAGE_COLUMNS = 'id,slug,status,label,title,description,notice,hero_image_url,hero_image_alt,background_color,seo_title,seo_description,og_title,og_description,og_image,preview_token,published_at,created_at,updated_at';
 // Preço, nome e foto vêm de `products` (como em dispatch.ts e como o site mostra na página da oferta);
 // de `publishings` saem só o estado e as datas da publicação atual apontada por catalog_latest.
-const OFFER_SELECT = `SELECT cl.product_id AS product_id,cl.slug AS slug,p.name AS name,COALESCE(p.picture,'') AS picture,p.discounted_price AS price,COALESCE(p.full_price,0) AS full_price,s.name AS store_name,COALESCE(cl.offer_status,pb.offer_status) AS offer_status,pb.expired_at AS expired_at,COALESCE(pb.last_checked_at,cl.publish_on) AS last_checked_at FROM catalog_latest cl JOIN publishings pb ON pb.id=cl.publishing_id JOIN products p ON p.id=cl.product_id LEFT JOIN stores s ON s.id=cl.store_id WHERE p.deleted_at IS NULL`;
+const OFFER_SELECT = `SELECT cl.publish_on AS publish_on,cl.product_id AS product_id,cl.slug AS slug,p.name AS name,COALESCE(p.picture,'') AS picture,p.discounted_price AS price,COALESCE(p.full_price,0) AS full_price,s.name AS store_name,COALESCE(cl.offer_status,pb.offer_status) AS offer_status,pb.expired_at AS expired_at,COALESCE(pb.last_checked_at,cl.publish_on) AS last_checked_at FROM catalog_latest cl JOIN publishings pb ON pb.id=cl.publishing_id JOIN products p ON p.id=cl.product_id LEFT JOIN stores s ON s.id=cl.store_id WHERE p.deleted_at IS NULL`;
 
-async function loadOffers(env: Env, ids: string[]): Promise<Map<string, OfferRow>> {
+export async function loadOffers(env: Env, ids: string[]): Promise<Map<string, OfferRow>> {
   const unique = Array.from(new Set(ids.filter(Boolean)));
   const offers = new Map<string, OfferRow>();
   for (let i = 0; i < unique.length; i += 100) {
@@ -953,28 +953,35 @@ async function componentAction(env: Env, page: PageRow, components: ComponentRow
   return redirect(`/especiais/${page.id}#c${current.id}`);
 }
 
-async function searchPublications(env: Env, url: URL): Promise<Response> {
-  const query = (url.searchParams.get('q') || '').trim().slice(0, 80);
-  const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
-  if (query.length < 2) return json({ results: [] });
+/** Busca compartilhada pelo editor e pelo MCP. Loja aceita ID ou nome exato. */
+export async function findSpecialPublications(env: Env, query: string, store = '', limit = 12): Promise<OfferRow[]> {
+  query = query.trim().slice(0, 120);
+  if (query.length < 2) return [];
+  limit = Math.max(1, Math.min(20, Math.trunc(limit)));
+  const storeSql = store ? ' AND (CAST(s.id AS TEXT)=? OR lower(s.name)=lower(?))' : '';
+  const storeBinds = store ? [store,store] : [];
   const slug = parsePromotionSlug(query);
   const rows: OfferRow[] = [];
   if (slug) {
-    const found = await env.CATALOG_DB.prepare(`${OFFER_SELECT} AND cl.slug=?`).bind(slug).first<OfferRow>();
+    const found = await env.CATALOG_DB.prepare(`${OFFER_SELECT} AND cl.slug=?${storeSql}`).bind(slug,...storeBinds).first<OfferRow>();
     if (found) rows.push(found);
   }
   if (!/^https?:\/\//i.test(query) && !query.includes('/')) {
     const like = `%${query.replace(/[%_\\]/g, '')}%`;
-    const byName = await env.CATALOG_DB.prepare(`${OFFER_SELECT} AND p.name LIKE ? ORDER BY cl.publish_on DESC LIMIT 12`).bind(like).all<OfferRow>();
+    const byName = await env.CATALOG_DB.prepare(`${OFFER_SELECT} AND p.name LIKE ?${storeSql} ORDER BY cl.publish_on DESC LIMIT ?`).bind(like,...storeBinds,limit).all<OfferRow>();
     for (const row of byName.results) if (!rows.some(existing => existing.product_id === row.product_id)) rows.push(row);
   }
+  return rows.slice(0,limit);
+}
+
+async function searchPublications(env: Env, url: URL): Promise<Response> {
+  const query = (url.searchParams.get('q') || '').trim().slice(0, 80);
+  const rows = await findSpecialPublications(env,query);
   const now = new Date();
-  return json({
-    results: rows.slice(0, 12).map(row => ({
-      product_id: String(row.product_id), name: row.name, slug: row.slug, picture: row.picture,
-      store: row.store_name, price: money(row.price), state: offerState(row, now), state_label: OFFER_STATE_LABEL[offerState(row, now)],
-    })),
-  });
+  return Response.json({ results: rows.map(row => ({
+    product_id: String(row.product_id), name: row.name, slug: row.slug, picture: row.picture,
+    store: row.store_name, price: money(row.price), state: offerState(row, now), state_label: OFFER_STATE_LABEL[offerState(row, now)],
+  })) }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 /* --------------------------------------------------------------- roteador */
