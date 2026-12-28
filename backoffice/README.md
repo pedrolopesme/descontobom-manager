@@ -139,5 +139,6 @@ A edição de páginas especiais também está disponível pelas ferramentas:
 - `enviar_imagem_especial`: envia `content` em base64, sem `data:`, para o topo (`hero`) ou Open Graph (`og`). Aplica os mesmos limites de formato e dimensões do editor; `alt` é aceito somente para `hero`.
 - `salvar_item_pagina_especial`: cria ou edita um item; conserva `item_id` e permite vincular ou desvincular a publicação.
 - `buscar_publicacoes`: pesquisa ofertas por texto ou endereço, com loja e limite opcionais (até 20).
+- `buscar_publicacoes_catalogo`: lista as publicações atuais, com filtros opcionais combináveis `q` (nome), `category` (slug ou ID), `tags` (até 8 slugs, todas obrigatórias) e `status` (`active` ou `expired`, valor gravado). A resposta traz `state` calculado pela validade e pela última conferência, que pode diferir de `status`. `limit` vai de 1 a 20; envie `next_cursor` como `cursor` com os mesmos filtros para continuar. Busca textual usa FTS e os demais filtros aproveitam os índices existentes, sem criar tabelas.
 
 Somente o envio de imagem aceita requisições de até 750 KiB; as demais continuam limitadas a 128 KiB. As ferramentas de consulta são marcadas como somente leitura.
