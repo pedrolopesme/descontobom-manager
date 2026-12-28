@@ -5,6 +5,7 @@
 import { adminify } from './admin.ts';
 import { sniff, type Sniffed } from './category-media.ts';
 import { fileSlug } from './store-media.ts';
+import { publicationMatch } from './publication-search.ts';
 
 interface Env { CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket }
 
@@ -270,6 +271,23 @@ export function applyShoppingList(config: ShoppingListConfig, action: string, va
       return null;
   }
 }
+/** Adiciona ofertas na ordem selecionada, sem duplicar produtos já presentes no grupo. */
+export function addOffersToGroup(config: ShoppingListConfig, groupId: string, offers: Pick<OfferRow, 'product_id' | 'name'>[]): { config: ShoppingListConfig; added: number; skipped: number } | { error: string } {
+  const index = config.groups.findIndex(group => group.id === groupId);
+  if (index < 0) return { error: 'Grupo não encontrado.' };
+  const group = config.groups[index], existing = new Set(group.items.map(item => item.product_id).filter(Boolean));
+  const taken = new Set(config.groups.flatMap(g => [g.id, ...g.items.map(i => i.id)]));
+  const items = [...group.items]; let skipped = 0, added = 0;
+  for (const offer of offers) {
+    const productId = String(offer.product_id || ''), name = text(offer.name, ITEM_NAME_MAX);
+    if (!productId || !name) return { error: 'Uma publicação não tem dados suficientes para ser adicionada.' };
+    if (existing.has(productId)) { skipped++; continue; }
+    existing.add(productId); items.push({ id: newId('i', taken), name, description: '', product_id: productId }); added++;
+  }
+  const groups = config.groups.slice(); groups[index] = { ...group, items };
+  return { config: { ...config, groups }, added, skipped };
+}
+
 const replaceItem = (groups: SpecialGroup[], groupIndex: number, itemId: string, change: (item: SpecialItem) => SpecialItem): SpecialGroup[] => {
   const next = groups.slice();
   next[groupIndex] = { ...next[groupIndex], items: next[groupIndex].items.map(item => (item.id === itemId ? change(item) : item)) };
@@ -474,6 +492,23 @@ details.sp-panel[open]>summary{margin-bottom:14px}
 .sp-add>summary::-webkit-details-marker{display:none}
 .sp-add .fields{display:flex;gap:8px;flex-wrap:wrap;padding:0 13px 13px}
 .sp-add .fields input{flex:1 1 180px}
+/* --- seleção de publicações --- */
+.sp-add-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:13px;background:#fcfbfe;border-top:1px dashed #e0d9ec}
+.sp-add-actions small{color:#857e91;font-size:12px}
+.sp-picker{border:0;border-radius:18px;padding:0;width:min(760px,calc(100vw - 32px));max-height:min(820px,calc(100vh - 32px));box-shadow:0 24px 80px #1f123855;overflow:hidden;color:var(--ink)}
+.sp-picker::backdrop{background:#160c29a8;backdrop-filter:blur(3px)}
+.sp-picker-shell{display:flex;flex-direction:column;max-height:min(820px,calc(100vh - 32px));background:#fff}
+.sp-picker-head{display:flex;gap:16px;align-items:flex-start;justify-content:space-between;padding:22px 24px 16px}
+.sp-picker-head h2{margin:0;font-size:21px;letter-spacing:-.3px}.sp-picker-head p{margin:5px 0 0;color:#756d80;font-size:13px}
+.sp-picker-search{display:flex;gap:8px;padding:0 24px 14px}.sp-picker-search input{flex:1;min-width:0}
+.sp-picker-body{overflow:auto;padding:0 24px 18px;min-height:180px}.sp-picker-state{font-size:13px;color:#766e82;padding:16px 0}
+.sp-picker-results{display:grid;gap:8px}.sp-result{display:grid;grid-template-columns:22px 56px minmax(0,1fr);gap:12px;align-items:center;border:1px solid #ece6f2;border-radius:12px;padding:11px;cursor:pointer}
+.sp-result:hover{border-color:#cdb6ee;background:#fcfaff}.sp-result:has(input:checked){border-color:#9a6ae5;background:#f7f1ff}.sp-result:has(input:disabled){opacity:.62;cursor:default}
+.sp-result input{width:18px;height:18px;accent-color:#7131d8;margin:0}.sp-result img,.sp-result .placeholder{width:56px;height:56px;object-fit:contain;background:#faf9fd;border-radius:8px;border:1px solid #f0ebf4}
+.sp-result strong{display:block;font-size:13px;line-height:1.35}.sp-result small{display:block;color:#7d7589;margin-top:5px;font-size:12px}
+.sp-selected{display:flex;gap:6px;flex-wrap:wrap;padding:0 24px 12px;max-height:112px;overflow:auto}.sp-selected button.sp-chip{display:inline-flex;align-items:center;gap:6px;border:0;background:#f0e9fc;color:#5f28aa;padding:6px 10px;border-radius:99px;font-size:12px;cursor:pointer}.sp-selected button:hover{background:#e8dcfa}
+.sp-picker-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:15px 24px;border-top:1px solid var(--line);background:#fcfbfe}.sp-picker-foot span{font-size:12px;color:#746c81}.sp-picker-foot .sp-tools{flex-wrap:wrap}
+@media(max-width:600px){.sp-picker-head,.sp-picker-search,.sp-picker-foot{padding-left:16px;padding-right:16px}.sp-picker-body{padding-left:16px;padding-right:16px}.sp-selected{padding-left:16px;padding-right:16px}.sp-picker-foot{align-items:flex-start;flex-direction:column}}
 /* --- avisos e vazios --- */
 .sp-alert{border-radius:12px;padding:14px 16px;margin-bottom:16px;font-size:13px;border:1px solid}
 .sp-alert.error{background:#fef4f3;border-color:#f0cbc8;color:#8f1d13}
@@ -599,7 +634,8 @@ ${missing ? `<span class="sp-pill warn">${missing} sem oferta</span>` : ''}
 <form method="post" data-confirm="Excluir o grupo “${esc(group.name)}” e seus ${group.items.length} item(ns)?">${hidden}<input type="hidden" name="acao" value="grupo-remover"><input type="hidden" name="group_id" value="${esc(group.id)}"><button class="sp-btn icon danger" title="Excluir grupo" aria-label="Excluir grupo">${ICON.trash}</button></form>
 </span></summary>
 <ul class="sp-items">${items || '<li class="sp-item" style="grid-template-columns:1fr;color:#857e91;font-size:13px">Nenhum item neste grupo ainda.</li>'}</ul>
-<details class="sp-add" data-search="${ctx.pageId}"><summary>${ICON.plus} Adicionar item em “${esc(group.name)}”</summary>
+<div class="sp-add-actions" data-picker-actions hidden><button type="button" class="sp-btn primary" data-open-picker data-page="${ctx.pageId}" data-component="${ctx.componentId}" data-group="${esc(group.id)}" data-group-name="${esc(group.name)}" data-existing="${esc(JSON.stringify(group.items.map(item => item.product_id).filter(Boolean)))}">${ICON.search} Buscar e adicionar publicações</button><small>Selecione uma ou várias ofertas.</small></div>
+<details class="sp-add" data-search="${ctx.pageId}"><summary>${ICON.plus} Adicionar item manualmente</summary>
 <form method="post" class="fields">${hidden}<input type="hidden" name="acao" value="item-adicionar"><input type="hidden" name="group_id" value="${esc(group.id)}"><input type="hidden" name="product_id" value="" data-search-id>
 <input type="text" name="name" maxlength="${ITEM_NAME_MAX}" placeholder="Nome curto do item" aria-label="Nome curto do novo item" data-search-name>
 <input type="text" name="description" maxlength="${ITEM_DESCRIPTION_MAX}" placeholder="Descrição (opcional)" aria-label="Descrição do novo item">
@@ -725,7 +761,13 @@ ${imageField('hero', page.hero_image_url, uploads)}
 ${imageField('og', page.og_image, uploads)}
 </details>
 </aside>
-</div>`;
+</div>
+<dialog class="sp-picker" data-picker aria-labelledby="sp-picker-title" aria-describedby="sp-picker-help">
+<div class="sp-picker-shell"><div class="sp-picker-head"><div><h2 id="sp-picker-title">Adicionar publicações</h2><p id="sp-picker-help">Pesquise ofertas e selecione as que deseja adicionar em <strong data-picker-group></strong>.</p></div><button type="button" class="sp-btn icon" data-picker-close aria-label="Fechar">✕</button></div>
+<div class="sp-picker-search"><input type="search" maxlength="500" data-picker-query aria-label="Pesquisar publicações" placeholder="Busque por produto ou cole o link da oferta" autocomplete="off"><button type="button" class="sp-btn" data-picker-search>${ICON.search} Buscar</button></div>
+<div class="sp-selected" data-picker-selected aria-label="Publicações selecionadas"></div>
+<div class="sp-picker-body"><div class="sp-picker-state" data-picker-state role="status" aria-live="polite">Digite pelo menos 2 caracteres para buscar.</div><div class="sp-picker-results" data-picker-results></div></div>
+<div class="sp-picker-foot"><span data-picker-count aria-live="polite">Nenhuma publicação selecionada</span><div class="sp-tools"><button type="button" class="sp-btn" data-picker-close>Cancelar</button><form method="post" data-picker-form><input type="hidden" name="acao" value="itens-adicionar-publicacoes"><input type="hidden" name="component_id" data-picker-component><input type="hidden" name="group_id" data-picker-group-id><input type="hidden" name="product_ids" data-picker-ids><button class="sp-btn primary" data-picker-submit disabled>Adicionar selecionadas</button></form></div></div></div></dialog>`;
 }
 
 async function listPage(env: Env, url: URL, headers: Record<string, string>): Promise<Response> {
@@ -896,7 +938,7 @@ async function resolveProduct(env: Env, values: Record<string, string>): Promise
 }
 
 /** Ações tratadas pelo tipo do componente (kind.apply) e as que antes precisam resolver uma publicação no catálogo. */
-const COMPONENT_ACTIONS: Record<string, true> = { nota: true, 'grupo-adicionar': true, 'grupo-renomear': true, 'grupo-mover': true, 'grupo-remover': true, 'item-adicionar': true, 'item-salvar': true, 'item-vincular': true, 'item-desvincular': true, 'item-mover': true, 'item-remover': true };
+const COMPONENT_ACTIONS: Record<string, true> = { 'itens-adicionar-publicacoes': true, nota: true, 'grupo-adicionar': true, 'grupo-renomear': true, 'grupo-mover': true, 'grupo-remover': true, 'item-adicionar': true, 'item-salvar': true, 'item-vincular': true, 'item-desvincular': true, 'item-mover': true, 'item-remover': true };
 const PRODUCT_ACTIONS: Record<string, true> = { 'item-adicionar': true, 'item-vincular': true };
 
 async function componentAction(env: Env, page: PageRow, components: ComponentRow[], action: string, form: FormData, headers: Record<string, string>): Promise<Response> {
@@ -937,6 +979,24 @@ async function componentAction(env: Env, page: PageRow, components: ComponentRow
 
   const kind = componentKind(current.type);
   if (!kind) return fail(`Esta versão do Manager não sabe editar o componente "${current.type}".`);
+  if (action === 'itens-adicionar-publicacoes') {
+    if (current.type !== 'shopping_list') return fail('Este componente não aceita publicações em grupo.');
+    let ids: unknown;
+    try { ids = JSON.parse(String(form.get('product_ids') || '')); } catch { return fail('Seleção de publicações inválida.'); }
+    if (!Array.isArray(ids) || !ids.length || ids.length > 50 || ids.some(id => typeof id !== 'string' || !id.trim() || id.length > 120)) return fail('Selecione entre 1 e 50 publicações válidas.');
+    const uniqueIds = [...new Set(ids as string[])], resolved = await loadOffers(env, uniqueIds);
+    if (resolved.size !== uniqueIds.length) return fail('Uma publicação não está mais disponível. Atualize a busca e tente novamente.', 409);
+    const result = addOffersToGroup(parseShoppingList(current.config), String(form.get('group_id') || ''), uniqueIds.map(id => resolved.get(id)!));
+    if ('error' in result) return fail(result.error);
+    if (result.added) {
+      const changed = await env.CATALOG_DB.batch([
+        env.CATALOG_DB.prepare('UPDATE special_components SET config=?,updated_at=? WHERE id=? AND page_id=? AND config=?').bind(serializeShoppingList(result.config), now, current.id, page.id, current.config),
+        env.CATALOG_DB.prepare('UPDATE special_pages SET updated_at=? WHERE id=?').bind(now, page.id),
+      ]);
+      if (!changed[0].meta.changes) return fail('A lista foi alterada em outra sessão. Atualize a página e tente novamente.', 409);
+    }
+    return redirect(`/especiais/${page.id}?adicionados=${result.added}&existentes=${result.skipped}#c${current.id}`);
+  }
   const values: Record<string, string> = {};
   for (const [key, value] of form.entries()) if (typeof value === 'string') values[key] = value;
   if (PRODUCT_ACTIONS[action]) {
@@ -955,7 +1015,7 @@ async function componentAction(env: Env, page: PageRow, components: ComponentRow
 
 /** Busca compartilhada pelo editor e pelo MCP. Loja aceita ID ou nome exato. */
 export async function findSpecialPublications(env: Env, query: string, store = '', limit = 12): Promise<OfferRow[]> {
-  query = query.trim().slice(0, 120);
+  query = query.trim().slice(0, 500);
   if (query.length < 2) return [];
   limit = Math.max(1, Math.min(20, Math.trunc(limit)));
   const storeSql = store ? ' AND (CAST(s.id AS TEXT)=? OR lower(s.name)=lower(?))' : '';
@@ -967,15 +1027,17 @@ export async function findSpecialPublications(env: Env, query: string, store = '
     if (found) rows.push(found);
   }
   if (!/^https?:\/\//i.test(query) && !query.includes('/')) {
-    const like = `%${query.replace(/[%_\\]/g, '')}%`;
-    const byName = await env.CATALOG_DB.prepare(`${OFFER_SELECT} AND p.name LIKE ?${storeSql} ORDER BY cl.publish_on DESC LIMIT ?`).bind(like,...storeBinds,limit).all<OfferRow>();
-    for (const row of byName.results) if (!rows.some(existing => existing.product_id === row.product_id)) rows.push(row);
+    const match = publicationMatch(query);
+    if (match) {
+      const byName = await env.CATALOG_DB.prepare(`SELECT cl.publish_on,cl.product_id,cl.slug,p.name,COALESCE(p.picture,'') AS picture,p.discounted_price AS price,COALESCE(p.full_price,0) AS full_price,s.name AS store_name,COALESCE(cl.offer_status,pb.offer_status) AS offer_status,pb.expired_at,COALESCE(pb.last_checked_at,cl.publish_on) AS last_checked_at FROM products p CROSS JOIN catalog_latest cl ON cl.product_id=p.id JOIN publishings pb ON pb.id=cl.publishing_id LEFT JOIN stores s ON s.id=cl.store_id WHERE p.deleted_at IS NULL AND pb.deleted_at IS NULL AND p.rowid IN (SELECT rowid FROM products_fts WHERE products_fts MATCH ?)${storeSql} ORDER BY cl.publish_on DESC,cl.publishing_id DESC LIMIT ?`).bind(match,...storeBinds,limit).all<OfferRow>();
+      for (const row of byName.results) if (!rows.some(existing => existing.product_id === row.product_id)) rows.push(row);
+    }
   }
   return rows.slice(0,limit);
 }
 
 async function searchPublications(env: Env, url: URL): Promise<Response> {
-  const query = (url.searchParams.get('q') || '').trim().slice(0, 80);
+  const query = (url.searchParams.get('q') || '').trim().slice(0, 500);
   const rows = await findSpecialPublications(env,query);
   const now = new Date();
   return Response.json({ results: rows.map(row => ({
@@ -1007,7 +1069,9 @@ export async function specials(request: Request, env: Env, headers: Record<strin
     const { page, components } = await loadPage(env, id);
     if (!page) return new Response('Página especial não encontrada', { status: 404, headers });
     if (request.method === 'GET') {
-      const success = url.searchParams.has('salvo') ? 'Página salva.' : url.searchParams.has('publicado') ? 'Página publicada.' : url.searchParams.has('rascunho') ? 'A página voltou para rascunho e saiu do ar.' : undefined;
+      const bulk = /^\d{1,2}$/.test(url.searchParams.get('adicionados') || '') ? Number(url.searchParams.get('adicionados')) : null;
+      const skipped = /^\d{1,2}$/.test(url.searchParams.get('existentes') || '') ? Number(url.searchParams.get('existentes')) : 0;
+      const success = bulk !== null ? `${bulk} ${bulk === 1 ? 'publicação adicionada' : 'publicações adicionadas'}${skipped ? `; ${skipped} já ${skipped === 1 ? 'estava' : 'estavam'} no grupo` : ''}.` : url.searchParams.has('salvo') ? 'Página salva.' : url.searchParams.has('publicado') ? 'Página publicada.' : url.searchParams.has('rascunho') ? 'A página voltou para rascunho e saiu do ar.' : undefined;
       return await renderEditor(env, page, components, { success }, headers);
     }
     if (request.method !== 'POST') return new Response('Método não permitido', { status: 405, headers });

@@ -94,6 +94,75 @@ export const specialsEditorScript = String.raw`(() => {
   }
  }
 
+ // --- Seleção de várias publicações para um grupo ---
+ const picker = $('[data-picker]');
+ if (picker && typeof picker.showModal === 'function') {
+  const query = $('[data-picker-query]', picker), results = $('[data-picker-results]', picker), status = $('[data-picker-state]', picker);
+  const selectedBox = $('[data-picker-selected]', picker), count = $('[data-picker-count]', picker), submit = $('[data-picker-submit]', picker);
+  const idsInput = $('[data-picker-ids]', picker), groupLabel = $('[data-picker-group]', picker);
+  const selected = new Map(); let existing = new Set(), timer, controller, sequence = 0, current = [];
+  const redrawSelection = () => {
+   const n = selected.size;
+   count.textContent = n ? n + (n === 1 ? ' publicação selecionada' : ' publicações selecionadas') : 'Nenhuma publicação selecionada';
+   submit.disabled = n === 0;
+   idsInput.value = JSON.stringify(Array.from(selected.keys()));
+   selectedBox.innerHTML = Array.from(selected.values()).map(offer => '<button type="button" class="sp-chip" data-unselect="' + esc(offer.product_id) + '" aria-label="Remover ' + esc(offer.name) + ' da seleção">' + esc(offer.name.length > 36 ? offer.name.slice(0, 36) + '…' : offer.name) + ' <span aria-hidden="true">×</span></button>').join('');
+  };
+  const redrawResults = () => {
+   results.innerHTML = current.map((offer, index) => {
+    const id = String(offer.product_id), already = existing.has(id), checked = selected.has(id);
+    return '<label class="sp-result"><input type="checkbox" data-picker-result="' + index + '"' + (checked ? ' checked' : '') + (already ? ' disabled' : '') + '>' +
+     (offer.picture ? '<img src="' + esc(offer.picture) + '" alt="" loading="lazy">' : '<span class="placeholder" aria-hidden="true"></span>') +
+     '<span><strong>' + esc(offer.name) + '</strong><small>' + esc(offer.store || 'Loja não identificada') + (offer.price ? ' · ' + esc(offer.price) : '') + ' · ' + esc(offer.state_label || '') + (already ? ' · Já está neste grupo' : '') + '</small></span></label>';
+   }).join('');
+  };
+  const search = async () => {
+   clearTimeout(timer); if (controller) controller.abort(); const request = ++sequence, term = query.value.trim();
+   current = []; redrawResults();
+   if (term.length < 2) { status.textContent = 'Digite pelo menos 2 caracteres para buscar.'; return; }
+   status.textContent = 'Buscando publicações…'; controller = new AbortController();
+   try {
+    const response = await fetch('/especiais/' + encodeURIComponent(picker.dataset.page) + '/buscar?q=' + encodeURIComponent(term), {credentials:'same-origin',headers:{Accept:'application/json'},signal:controller.signal});
+    if (!response.ok) throw new Error('Não foi possível buscar agora. Tente novamente.');
+    const data = await response.json(); if (request !== sequence) return;
+    current = Array.isArray(data.results) ? data.results : [];
+    status.textContent = current.length ? current.length + (current.length === 1 ? ' publicação encontrada' : ' publicações encontradas') : 'Nenhuma publicação encontrada. Tente outro termo ou cole o link da oferta.';
+    redrawResults();
+   } catch (error) { if (error.name !== 'AbortError' && request === sequence) status.textContent = error.message || 'Não foi possível buscar agora.'; }
+  };
+  for (const button of all('[data-open-picker]')) {
+   const actions = button.closest('[data-picker-actions]'); if (actions) actions.hidden = false;
+   button.addEventListener('click', () => {
+    selected.clear(); current = []; sequence++; if (controller) controller.abort();
+    try { existing = new Set(JSON.parse(button.dataset.existing || '[]').map(String)); } catch { existing = new Set(); }
+    picker.dataset.page = button.dataset.page;
+    $('[data-picker-component]', picker).value = button.dataset.component;
+    $('[data-picker-group-id]', picker).value = button.dataset.group;
+    groupLabel.textContent = button.dataset.groupName;
+    query.value = ''; status.textContent = 'Digite pelo menos 2 caracteres para buscar.';
+    redrawSelection(); redrawResults(); picker.showModal(); query.focus();
+   });
+  }
+  for (const button of all('[data-picker-close]', picker)) button.addEventListener('click', () => picker.close());
+  picker.addEventListener('close', () => { clearTimeout(timer); sequence++; if (controller) controller.abort(); });
+  query.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(search, 350); });
+  query.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); search(); } });
+  $('[data-picker-search]', picker).addEventListener('click', search);
+  results.addEventListener('change', event => {
+   const input = event.target.closest('[data-picker-result]'); if (!input) return;
+   const offer = current[Number(input.dataset.pickerResult)]; if (!offer) return;
+   const id = String(offer.product_id);
+   if (input.checked && selected.size >= 50) { input.checked = false; status.textContent = 'Selecione no máximo 50 publicações por vez.'; return; }
+   if (input.checked) selected.set(id, offer); else selected.delete(id);
+   redrawSelection();
+  });
+  selectedBox.addEventListener('click', event => {
+   const button = event.target.closest('[data-unselect]'); if (!button) return;
+   selected.delete(button.dataset.unselect); redrawSelection(); redrawResults();
+  });
+  $('[data-picker-form]', picker).addEventListener('submit', event => { if (!selected.size) event.preventDefault(); });
+ }
+
  // --- Busca de publicação: nome ou endereço /promocao/<slug> ---
  for (const box of all('[data-search]')) {
   const input = $('[data-search-input]', box);
