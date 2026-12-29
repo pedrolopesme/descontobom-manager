@@ -1,4 +1,4 @@
-import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, parseFeaturedOffers, serializeFeaturedOffers, publishProblems, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, QUANTITY_MAX, QUANTITY_MIN, FEATURED_TITLE_MAX, FEATURED_SUBTITLE_MAX, FEATURED_OFFER_NAME_MAX, FEATURED_NOTE_MAX, FEATURED_OFFERS_MAX, FEATURED_LAYOUTS, DEFAULT_FEATURED_LAYOUT, featuredLayoutWarning, type SpecialGroup, type FeaturedOffer } from './specials.ts';
+import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, parseFeaturedOffers, serializeFeaturedOffers, publishProblems, componentItems, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, QUANTITY_MAX, QUANTITY_MIN, FEATURED_TITLE_MAX, FEATURED_SUBTITLE_MAX, FEATURED_OFFER_NAME_MAX, FEATURED_NOTE_MAX, FEATURED_OFFERS_MAX, FEATURED_LAYOUTS, DEFAULT_FEATURED_LAYOUT, featuredLayoutWarning, type SpecialGroup, type FeaturedOffer } from './specials.ts';
 
 interface Env { CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket }
 export class SpecialValidationError extends Error {}
@@ -307,6 +307,40 @@ export async function removeSpecialComponent(env:Env,input:unknown):Promise<Obj>
     components:left,updated_at:now,
     warning:empty?'A página está publicada e ficou sem nenhum item ou oferta.':null,
     ...pageLinks(page)};
+}
+
+/**
+ * Põe a página no ar ou tira dela. Publicar confere o mesmo que o editor confere (título, endereço,
+ * descrição e ao menos um item ou oferta) e recusa, sem gravar, quando falta alguma coisa.
+ * `published_at` guarda a **primeira** publicação: voltar para rascunho e publicar de novo não muda.
+ * Pedir o status que a página já tem não grava nada e devolve `changed: false`.
+ */
+export async function publishSpecialPage(env:Env,input:unknown):Promise<Obj> {
+  const a=object(input);
+  if(a.status!=='published' && a.status!=='draft') throw new SpecialValidationError('status deve ser published ou draft.');
+  const page=await getPage(env,a);
+  if(a.expected_updated_at!==undefined && (typeof a.expected_updated_at!=='string' || a.expected_updated_at!==page.updated_at)) throw new SpecialValidationError('A página foi alterada desde expected_updated_at. Consulte-a novamente antes de publicar.');
+  const rows=await components(env,page.id);
+  const items=rows.flatMap(componentItems).length;
+
+  const links=(status:string,updatedAt:string,publishedAt:string|null)=>({
+    page_id:page.id,slug:page.slug,status,items,published_at:publishedAt,updated_at:updatedAt,
+    url:status==='published'?`https://descontobom.com/especiais/${encodeURIComponent(page.slug)}`:null,
+    preview_url:status==='published'?null:`https://descontobom.com/especiais/${encodeURIComponent(page.slug)}?previa=${encodeURIComponent(page.preview_token)}`,
+    editor_url:`https://manager.descontobom.com/especiais/${page.id}`});
+
+  if(page.status===a.status) return {...links(page.status,page.updated_at,page.published_at),changed:false};
+
+  if(a.status==='published') {
+    const problems=publishProblems({title:page.title,slug:page.slug,description:page.description,items});
+    if(problems.length) throw new SpecialValidationError(`A página não foi publicada. ${problems.join(' ')}`);
+  }
+  const now=nextUpdatedAt(page.updated_at);
+  const result=a.status==='published'
+    ? await env.CATALOG_DB.prepare("UPDATE special_pages SET status='published',published_at=COALESCE(published_at,?),updated_at=? WHERE id=? AND updated_at=?").bind(now,now,page.id,page.updated_at).run()
+    : await env.CATALOG_DB.prepare("UPDATE special_pages SET status='draft',updated_at=? WHERE id=? AND updated_at=?").bind(now,page.id,page.updated_at).run();
+  if(!result.meta.changes) throw new SpecialValidationError('A página foi alterada simultaneamente. Consulte-a novamente antes de publicar.');
+  return {...links(a.status,now,a.status==='published'?(page.published_at ?? now):page.published_at),changed:true};
 }
 
 const EDIT_FIELDS:Record<string,number>={title:120,description:600,label:40,notice:300,background_color:7,hero_image_alt:160,seo_title:70,seo_description:200,og_title:90,og_description:200};

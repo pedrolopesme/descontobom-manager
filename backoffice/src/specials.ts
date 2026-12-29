@@ -520,7 +520,7 @@ export async function loadOffers(env: Env, ids: string[]): Promise<Map<string, O
   return offers;
 }
 
-const componentItems = (row: ComponentRow): SpecialItem[] => {
+export const componentItems = (row: ComponentRow): SpecialItem[] => {
   const kind = componentKind(row.type);
   return kind ? kind.items(kind.parse(row.config)) : [];
 };
