@@ -129,12 +129,14 @@ Desativar uma extensão específica impede que seus próximos envios sejam reser
 
 ## Servidor MCP
 
-Em **Integrações MCP** (`/integracoes/mcp`), gere uma chave e copie-a no momento da criação. O Manager armazena apenas o hash; gerar outra chave invalida a anterior. A conexão é `https://manager.descontobom.com/mcp` por Streamable HTTP, com `Authorization: Bearer <chave>`. Use um cliente MCP que aceite esse cabeçalho; a integração não implementa OAuth. São aceitas as versões 2025-03-26, 2025-06-18, 2025-11-25 e 2026-07-28.
+Em **Integrações MCP** (`/integracoes/mcp`), dê um nome ao cliente, gere a chave e copie-a no momento da criação: o Manager guarda apenas o hash (tabela `mcp_api_keys`), e o texto não volta a ser exibido. Valem até 20 chaves ao mesmo tempo, uma por cliente; a tela lista nome, quando foi criada e o último uso (registrado no máximo a cada 5 minutos, para não escrever no D1 a cada requisição). Gerar uma chave não mexe nas outras, e revogar derruba só aquela. A conexão é `https://manager.descontobom.com/mcp` por Streamable HTTP, com `Authorization: Bearer <chave>`. Use um cliente MCP que aceite esse cabeçalho; a integração não implementa OAuth. São aceitas as versões 2025-03-26, 2025-06-18, 2025-11-25 e 2026-07-28.
 
 - `criar_pagina_especial`: recebe título, descrição, personalização, SEO, grupos e itens, incluindo opcionalmente URLs de publicações do site. Cria um rascunho com link de prévia; `publish: true` publica após as mesmas validações do editor. Imagens devem ser referências a arquivos já existentes em `/midia/especiais/`.
 - `adicionar_publicacao_pagina_especial`: recebe ID da página, nome do grupo e URL ou slug de uma publicação do DescontoBom. Cria o grupo se necessário e evita repetir o mesmo produto no grupo.
 
 A chave dá permissão para alterar páginas especiais, inclusive publicadas. Revogue-a na mesma tela se não for mais necessária ou tiver sido exposta.
+
+A chave única anterior (`app_settings.mcp_api_key_sha256`) foi migrada pelo `schema.sql` para `mcp_api_keys` com o nome "Chave anterior" e continua valendo.
 
 A edição de páginas especiais também está disponível pelas ferramentas:
 

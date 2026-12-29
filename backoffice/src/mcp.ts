@@ -5,33 +5,82 @@ import { searchCatalogPublications } from './mcp-publications.ts';
 import { FEATURED_TITLE_MAX, FEATURED_SUBTITLE_MAX, FEATURED_OFFER_NAME_MAX, FEATURED_NOTE_MAX, FEATURED_OFFERS_MAX, FEATURED_LAYOUTS } from './specials.ts';
 const layoutSchema={type:'string',enum:FEATURED_LAYOUTS.map(l=>l.id),description:`Diagramação da vitrine no site. ${FEATURED_LAYOUTS.map(l=>{const [min,max]=l.ideal;return `${l.id} (${l.label}): ${l.when.toLowerCase()}, ${min===max?`${min} oferta`:`${min} a ${max} ofertas`}`;}).join('; ')}. Omitido mantém a diagramação atual e, numa vitrine nova, vale cards.`};
 interface Env { DB: D1Database; CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket }
-const KEY_NAME = 'mcp_api_key_sha256';
 const MCP_URL = 'https://manager.descontobom.com/mcp';
+export const MCP_KEY_NAME_MAX = 40;
+export const MCP_KEYS_MAX = 20;
 const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const jsonHeaders = { 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff' };
 const digest = async (v: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v))), b=>b.toString(16).padStart(2,'0')).join('');
-function same(a:string,b:string):boolean { let diff=a.length ^ b.length; for(let i=0;i<Math.max(a.length,b.length);i++) diff|=(a.charCodeAt(i)||0)^(b.charCodeAt(i)||0); return diff===0; }
+export interface McpKeyRow { id:string; name:string; created_at:string; last_used:string|null }
+/** Chaves em ordem de criação, da mais nova para a mais antiga. */
+export function listMcpKeys(db:D1Database) {
+  return db.prepare('SELECT id,name,created_at,last_used FROM mcp_api_keys ORDER BY created_at DESC, id DESC').all<McpKeyRow>();
+}
+/** Gera uma chave nova; devolve o texto, que não volta a ser exibido. */
+export async function createMcpKey(db:D1Database,name:string):Promise<string> {
+  const key='dbmcp_'+Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
+  await db.prepare('INSERT INTO mcp_api_keys(id,name,key_hash,created_at) VALUES(?,?,?,?)')
+    .bind(crypto.randomUUID(),name,await digest(key),new Date().toISOString()).run();
+  return key;
+}
+/** Marca o uso no máximo a cada 5 min: evita uma escrita por requisição. */
+const USE_INTERVAL = 5*60*1000;
+export async function authenticateMcpKey(db:D1Database,bearer:string):Promise<McpKeyRow|null> {
+  if(!bearer) return null;
+  const row=await db.prepare('SELECT id,name,created_at,last_used FROM mcp_api_keys WHERE key_hash=?').bind(await digest(bearer.toLowerCase())).first<McpKeyRow>();
+  if(!row) return null;
+  const now=new Date();
+  if(!row.last_used || now.getTime()-Date.parse(row.last_used)>USE_INTERVAL)
+    await db.prepare('UPDATE mcp_api_keys SET last_used=? WHERE id=?').bind(now.toISOString(),row.id).run();
+  return row;
+}
+const whenLabel = (iso:string|null) => {
+  if(!iso) return 'nunca';
+  const diff=Date.now()-Date.parse(iso);
+  if(!Number.isFinite(diff)) return 'nunca';
+  const min=Math.round(diff/60000);
+  if(min<1) return 'agora há pouco';
+  if(min<60) return `há ${min} min`;
+  const h=Math.round(min/60);
+  if(h<24) return `há ${h} h`;
+  const d=Math.round(h/24);
+  return d<30?`há ${d} ${d===1?'dia':'dias'}`:new Date(iso).toLocaleDateString('pt-BR',{timeZone:'America/Sao_Paulo'});
+};
 export async function mcpKeyPage(req:Request,env:Env,headers:Record<string,string>):Promise<Response> {
-  let newKey='';
+  let newKey='', newKeyName='', problem='';
   if (req.method==='POST') {
     if (req.headers.get('Origin') !== new URL(req.url).origin) return new Response('Origem inválida',{status:403,headers});
-    const action=String((await req.formData()).get('action')||'');
+    const form=await req.formData(), action=String(form.get('action')||'');
     if(action==='generate') {
-      const bytes=crypto.getRandomValues(new Uint8Array(32));
-      newKey='dbmcp_'+Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
-      await env.DB.prepare('INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(KEY_NAME,await digest(newKey)).run();
+      const name=String(form.get('name')||'').trim().replace(/\s+/g,' ').slice(0,MCP_KEY_NAME_MAX);
+      const total=await env.DB.prepare('SELECT COUNT(*) AS n FROM mcp_api_keys').first<{n:number}>();
+      // Nome repetido quase sempre é a tela reenviada pelo F5: criaria uma gêmea indistinguível na lista.
+      const repeated=name?await env.DB.prepare('SELECT 1 FROM mcp_api_keys WHERE name=? COLLATE NOCASE').bind(name).first():null;
+      if(!name) problem='Dê um nome à chave para saber depois qual cliente usa cada uma.';
+      else if(repeated) problem=`Já existe uma chave chamada "${name}". Use outro nome ou revogue a atual.`;
+      else if((total?.n??0)>=MCP_KEYS_MAX) problem=`Limite de ${MCP_KEYS_MAX} chaves. Revogue alguma antes de gerar outra.`;
+      else { newKey=await createMcpKey(env.DB,name); newKeyName=name; }
     } else if(action==='revoke') {
-      await env.DB.prepare('DELETE FROM app_settings WHERE key=?').bind(KEY_NAME).run();
-      return Response.redirect(new URL('/integracoes/mcp?revogada=1',req.url).toString(),303);
+      const id=String(form.get('id')||'');
+      const row=await env.DB.prepare('SELECT name FROM mcp_api_keys WHERE id=?').bind(id).first<{name:string}>();
+      if(!row) return new Response('Chave não encontrada',{status:404,headers});
+      await env.DB.prepare('DELETE FROM mcp_api_keys WHERE id=?').bind(id).run();
+      return Response.redirect(new URL(`/integracoes/mcp?revogada=${encodeURIComponent(row.name)}`,req.url).toString(),303);
     } else return new Response('Ação inválida',{status:400,headers});
   } else if(req.method!=='GET') return new Response('Método não permitido',{status:405,headers});
-  const configured=!!(await env.DB.prepare('SELECT 1 FROM app_settings WHERE key=?').bind(KEY_NAME).first());
+  const keys=(await listMcpKeys(env.DB)).results??[];
+  const configured=keys.length>0;
+  const revoked=new URL(req.url).searchParams.get('revogada');
   const body=`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Integrações MCP | Manager</title><style>
-  .mcp-wrap{max-width:960px}.mcp-intro{color:#746c81;line-height:1.5}.mcp-panel{background:#fff;border:1px solid #e9e5ef;border-radius:16px;padding:24px;margin:18px 0}.mcp-badge{display:inline-block;border-radius:99px;padding:5px 10px;background:${configured?'#e7f7ee':'#f3f2f5'};color:${configured?'#187044':'#71697b'};font-weight:700;font-size:12px}.mcp-url,.mcp-key{display:block;background:#f7f4fc;border:1px solid #e8def8;border-radius:10px;padding:14px;overflow-wrap:anywhere;font:13px ui-monospace,monospace}.mcp-key{color:#54219a;font-weight:700}.mcp-warning{padding:14px;border-radius:10px;background:#fff4de;color:#79500d}.mcp-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}.mcp-cards{display:grid;grid-template-columns:1fr 1fr;gap:12px}.mcp-tool{border:1px solid #eee8f5;border-radius:12px;padding:16px}.mcp-tool p{color:#746c81;margin:7px 0 0}.mcp-panel h2{margin-top:0}@media(max-width:700px){.mcp-cards{grid-template-columns:1fr}}
+  .mcp-wrap{max-width:960px}.mcp-intro{color:#746c81;line-height:1.5}.mcp-panel{background:#fff;border:1px solid #e9e5ef;border-radius:16px;padding:24px;margin:18px 0}.mcp-badge{display:inline-block;border-radius:99px;padding:5px 10px;background:${configured?'#e7f7ee':'#f3f2f5'};color:${configured?'#187044':'#71697b'};font-weight:700;font-size:12px}.mcp-url,.mcp-key{display:block;background:#f7f4fc;border:1px solid #e8def8;border-radius:10px;padding:14px;overflow-wrap:anywhere;font:13px ui-monospace,monospace}.mcp-key{color:#54219a;font-weight:700}.mcp-warning{padding:14px;border-radius:10px;background:#fff4de;color:#79500d}.mcp-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}.mcp-cards{display:grid;grid-template-columns:1fr 1fr;gap:12px}.mcp-tool{border:1px solid #eee8f5;border-radius:12px;padding:16px}.mcp-tool p{color:#746c81;margin:7px 0 0}.mcp-panel h2{margin-top:0}.mcp-hint{display:block;margin-top:8px;font-size:13px}.mcp-table{width:100%;border-collapse:collapse;margin:16px 0}.mcp-table th{text-align:left;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:#8a8294;padding:0 12px 8px 0;border-bottom:1px solid #eee8f5}.mcp-table td{padding:12px 12px 12px 0;border-bottom:1px solid #f3eff8;vertical-align:middle}.mcp-table tr:last-child td{border-bottom:0}.mcp-never{color:#8a8294}.mcp-row-action{width:1%;white-space:nowrap;padding-right:0}.mcp-new{margin-top:4px}.mcp-new label{display:block;font-weight:600;font-size:14px}.mcp-new input{flex:1;min-width:220px;border:1px solid #e0d9ea;border-radius:10px;padding:10px 12px;font:inherit}.mcp-new .mcp-intro{margin:8px 0 0;font-size:13px}@media(max-width:700px){.mcp-cards{grid-template-columns:1fr}.mcp-table,.mcp-table tbody,.mcp-table tr,.mcp-table td{display:block;width:auto}.mcp-table thead{display:none}.mcp-table tr{border-bottom:1px solid #f3eff8;padding:10px 0}.mcp-table td{border:0;padding:2px 0}.mcp-row-action{padding-top:8px}}
   </style></head><body><header></header><main><div class="mcp-wrap"><div class="page-heading"><div><div class="page-kicker">Integrações</div><h1>Integração MCP</h1><p class="mcp-intro">Conecte um assistente de IA ao Manager para preparar páginas especiais e adicionar ofertas.</p></div></div>
-  ${newKey?`<div class="mcp-warning" role="status"><strong>Copie a chave agora.</strong> Ela aparece somente nesta tela. Gerar uma nova chave invalida a anterior.<code class="mcp-key">${esc(newKey)}</code></div>`:''}
-  ${new URL(req.url).searchParams.get('revogada')==='1'?'<div class="mcp-warning" role="status">Chave revogada. As conexões existentes perderam acesso.</div>':''}
-  <section class="mcp-panel"><h2>Conexão</h2><span class="mcp-badge">${configured?'Chave configurada':'Chave não configurada'}</span><p class="mcp-intro">Endereço do servidor MCP</p><code class="mcp-url">${MCP_URL}</code><p class="mcp-intro">Use um cliente MCP com transporte HTTP e configure o cabeçalho <code>Authorization: Bearer SUA_CHAVE</code>. A chave permite criar e editar páginas especiais; compartilhe apenas com clientes de sua confiança.</p><div class="mcp-actions"><form method="post"><input type="hidden" name="action" value="generate"><button>${configured?'Gerar nova chave':'Gerar chave de acesso'}</button></form>${configured?'<form method="post" data-confirm-msg="Revogar a chave desconectará os clientes MCP. Continuar?"><input type="hidden" name="action" value="revoke"><button class="danger">Revogar chave</button></form>':''}</div></section>
+  ${newKey?`<div class="mcp-warning" role="status"><strong>Copie a chave agora.</strong> Ela aparece somente nesta tela; depois só resta revogar e gerar outra. As chaves já existentes continuam valendo.<code class="mcp-key">${esc(newKey)}</code><span class="mcp-hint">Chave de ${esc(newKeyName)}.</span></div>`:''}
+  ${problem?`<div class="mcp-warning" role="alert">${esc(problem)}</div>`:''}
+  ${revoked?`<div class="mcp-warning" role="status">Chave <strong>${esc(revoked)}</strong> revogada. Quem usava essa chave perdeu o acesso; as outras continuam valendo.</div>`:''}
+  <section class="mcp-panel"><h2>Conexão</h2><span class="mcp-badge">${configured?`${keys.length} ${keys.length===1?'chave ativa':'chaves ativas'}`:'Nenhuma chave'}</span><p class="mcp-intro">Endereço do servidor MCP</p><code class="mcp-url">${MCP_URL}</code><p class="mcp-intro">Use um cliente MCP com transporte HTTP e configure o cabeçalho <code>Authorization: Bearer SUA_CHAVE</code>. A chave permite criar e editar páginas especiais; compartilhe apenas com clientes de sua confiança.</p></section>
+  <section class="mcp-panel"><h2>Chaves de acesso</h2><p class="mcp-intro">Uma chave por cliente: assim dá para revogar só o que você quer, sem derrubar os outros. Gerar uma chave nova não mexe nas que já existem.</p>
+  ${configured?`<table class="mcp-table"><thead><tr><th>Nome</th><th>Criada</th><th>Último uso</th><th></th></tr></thead><tbody>${keys.map(k=>`<tr><td><strong>${esc(k.name)}</strong></td><td>${esc(whenLabel(k.created_at))}</td><td${k.last_used?'':' class="mcp-never"'}>${esc(whenLabel(k.last_used))}</td><td class="mcp-row-action"><form method="post" data-confirm-msg="Revogar a chave &quot;${esc(k.name)}&quot;? Quem a usa perde o acesso agora."><input type="hidden" name="action" value="revoke"><input type="hidden" name="id" value="${esc(k.id)}"><button class="danger">Revogar</button></form></td></tr>`).join('')}</tbody></table>`:'<p class="mcp-intro">Nenhuma chave gerada. Sem chave, o servidor MCP recusa toda requisição.</p>'}
+  ${keys.length>=MCP_KEYS_MAX?`<p class="mcp-intro">Limite de ${MCP_KEYS_MAX} chaves atingido. Revogue alguma para gerar outra.</p>`:`<form method="post" class="mcp-new"><input type="hidden" name="action" value="generate"><label for="mcp-name">Nome da nova chave</label><div class="mcp-actions"><input id="mcp-name" name="name" maxlength="${MCP_KEY_NAME_MAX}" required placeholder="Claude Desktop do Pedro" autocomplete="off"><button>Gerar chave</button></div><p class="mcp-intro">Para você saber de quem é cada chave. Até ${MCP_KEY_NAME_MAX} caracteres.</p></form>`}</section>
   <section class="mcp-panel"><h2>Ferramentas disponíveis</h2><div class="mcp-cards"><div class="mcp-tool"><strong>Criar página especial</strong><p>Define textos, cores, SEO, grupos e itens. Por padrão, cria um rascunho com prévia; pode publicar quando solicitado explicitamente.</p></div><div class="mcp-tool"><strong>Adicionar publicação</strong><p>Vincula uma oferta existente a um grupo da página. Pode criar o grupo se necessário.</p></div><div class="mcp-tool"><strong>Consultar páginas</strong><p>Lista páginas ou recupera conteúdo, itens e ofertas vinculadas.</p></div><div class="mcp-tool"><strong>Atualizar página</strong><p>Altera textos, cores, nota e SEO, com verificação de versão opcional.</p></div><div class="mcp-tool"><strong>Enviar imagem</strong><p>Atualiza a imagem do topo ou de compartilhamento, respeitando as regras do editor.</p></div><div class="mcp-tool"><strong>Salvar item</strong><p>Cria ou edita itens e vincula ou desvincula publicações.</p></div><div class="mcp-tool"><strong>Salvar ofertas selecionadas</strong><p>Cria ou edita uma vitrine de até 12 ofertas escolhidas à mão, com título, subtítulo, diagramação (cards, destaque, grade, ranking, oferta única ou faixa colorida) e o motivo de cada escolha.</p></div><div class="mcp-tool"><strong>Salvar ofertas dinâmicas</strong><p>Cria ou edita um componente que mostra sozinho as ofertas de um filtro: termo, tags e categoria, com ordenação, quantidade e diagramação.</p></div><div class="mcp-tool"><strong>Buscar tags e categorias</strong><p>Procura tags e categorias por nome ou slug, com o total de produtos de cada uma.</p></div><div class="mcp-tool"><strong>Remover componente</strong><p>Apaga uma lista, uma vitrine ou um componente dinâmico inteiro. Definitivo: componente com conteúdo exige confirmação.</p></div><div class="mcp-tool"><strong>Publicar ou voltar para rascunho</strong><p>Põe no ar uma página que já existe, com as mesmas conferências do editor, ou tira do ar deixando só o link de prévia.</p></div><div class="mcp-tool"><strong>Buscar publicações</strong><p>Pesquisa ofertas no catálogo por nome, loja ou endereço.</p></div><div class="mcp-tool"><strong>Consultar catálogo</strong><p>Pesquisa publicações por nome, categoria, tags e status, com paginação.</p></div></div></section></div></main></body></html>`;
   return new Response(adminify(body,'mcp'),{headers});
 }
@@ -73,8 +122,7 @@ export async function mcpEndpoint(req:Request,env:Env):Promise<Response> {
   const origin=req.headers.get('Origin');
   if(origin && origin!==new URL(req.url).origin) return new Response('Origem inválida',{status:403,headers:jsonHeaders});
   const bearer=req.headers.get('Authorization')?.match(/^Bearer\s+(dbmcp_[0-9a-f]{64})$/i)?.[1] || '';
-  const stored=await env.DB.prepare('SELECT value FROM app_settings WHERE key=?').bind(KEY_NAME).first<{value:string}>();
-  if (!bearer || !stored?.value || !same(await digest(bearer),stored.value)) return new Response('Não autorizado',{status:401,headers:{...jsonHeaders,'WWW-Authenticate':'Bearer realm="DescontoBom MCP"'}});
+  if (!await authenticateMcpKey(env.DB,bearer)) return new Response('Não autorizado',{status:401,headers:{...jsonHeaders,'WWW-Authenticate':'Bearer realm="DescontoBom MCP"'}});
   if(req.method==='GET' || req.method==='DELETE') return new Response(null,{status:405,headers:{...jsonHeaders,Allow:'POST'}});
   if(req.method!=='POST') return new Response('Método não permitido',{status:405,headers:{...jsonHeaders,Allow:'POST'}});
   if(!/^application\/json(?:\s*;|$)/i.test(req.headers.get('Content-Type')||'')) return new Response('Content-Type deve ser application/json',{status:415,headers:jsonHeaders});

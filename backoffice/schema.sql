@@ -114,6 +114,13 @@ INSERT OR IGNORE INTO source_urls(source,url,enabled) VALUES('divulgadorintelige
 
 -- Configurações do Android no backoffice. Segredos são criptografados no Worker.
 CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+-- Chaves de acesso ao servidor MCP (/mcp). Várias ao mesmo tempo, uma por cliente: só o SHA-256 é guardado,
+-- o texto da chave aparece uma única vez na tela que a gerou. Revogar apaga a linha.
+CREATE TABLE IF NOT EXISTS mcp_api_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_used TEXT);
+-- Migração da chave única anterior (app_settings.mcp_api_key_sha256): continua valendo, agora com nome.
+INSERT OR IGNORE INTO mcp_api_keys(id,name,key_hash,created_at) SELECT 'legada','Chave anterior',value,strftime('%Y-%m-%dT%H:%M:%SZ','now') FROM app_settings WHERE key='mcp_api_key_sha256';
+DELETE FROM app_settings WHERE key='mcp_api_key_sha256';
 CREATE TABLE IF NOT EXISTS store_options (domain TEXT PRIMARY KEY REFERENCES stores(domain), max_products INTEGER NOT NULL DEFAULT 0, window_minutes INTEGER NOT NULL DEFAULT 60, vision_mode INTEGER CHECK(vision_mode IN (0,1) OR vision_mode IS NULL), vision_timings TEXT);
 -- Origem da imagem das publicações por loja (ordem e liga/desliga); sem linhas = padrão api > opengraph > screenshot.
 CREATE TABLE IF NOT EXISTS store_image_sources (domain TEXT NOT NULL REFERENCES stores(domain), source TEXT NOT NULL CHECK(source IN ('api','opengraph','screenshot')), position INTEGER NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), PRIMARY KEY(domain,source));
