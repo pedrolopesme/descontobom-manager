@@ -1,8 +1,9 @@
-import { adminify } from './admin';
-import { couponList, couponSubmission } from './coupon-list';
+import { adminify } from './admin.ts';
+import { couponList, couponSubmission } from './coupon-list.ts';
 
 interface Env { DB: D1Database }
 const MANAGER = '__manager__';
+export const QUEUE_STATUS_LABELS:Record<string,string> = {pending:'Aguardando Spider',leased:'Em processamento',delegated:'Enviado ao Manager',done:'Publicado',failed:'Falhou'};
 const esc = (v:unknown) => String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 
 /** Aceita um único endereço público sem alterar parâmetros ou variações de produto. */
@@ -17,6 +18,27 @@ export function submissionWidget(result='', onPage=false):string {
 }
 export const submissionCss = `.manual-submit{display:flex;gap:17px;margin:0 0 22px;padding:22px;background:linear-gradient(115deg,#fff 55%,#f8f3ff);border-color:#e4d9f4}.manual-icon{display:grid;place-items:center;width:44px;height:44px;flex:none;border-radius:12px;background:#efe6fd;color:#7131d8;font-size:24px;font-weight:700}.manual-content{min-width:0;flex:1}.manual-kicker{font-size:11px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:#7732e3;margin-bottom:5px}.manual-content .sub{margin:5px 0 14px}.manual-form{display:flex;gap:10px;max-width:850px}.manual-form input{min-width:0;flex:1}.manual-form button{white-space:nowrap}.manual-content>a{display:inline-block;margin-top:13px;font-weight:700;font-size:13px}.manual-flash{margin:0 0 12px;color:#187044;font-size:13px}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}@media(max-width:700px){.manual-submit{padding:17px;gap:12px}.manual-form{flex-direction:column}.manual-form button{width:100%}}`;
 
+/**
+ * Põe um link na mesma fila de /envios (chat_id __manager__), de onde uma Spider conectada o retira.
+ * Duplicado é a URL que já está aguardando ou em processamento: o índice parcial de telegram_source_queue
+ * barra a segunda inserção, e devolvemos o envio que já existe em vez de criar outro.
+ */
+export async function enqueueManualOffer(db:D1Database,address:string):Promise<{id:number|null;status:string;created_at:string;duplicate:boolean}> {
+ // message_id é uma identidade interna; a restrição de URL pendente impede duplicatas concorrentes.
+ const insert=async ()=>{
+  const messageId=Date.now()*1000+crypto.getRandomValues(new Uint32Array(1))[0]%1000;
+  const created=new Date().toISOString();
+  const result=await db.prepare("INSERT OR IGNORE INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES(?,?,?,?,'pending')").bind(MANAGER,messageId,address,created).run();
+  return result.meta.changes?{id:result.meta.last_row_id==null?null:Number(result.meta.last_row_id),status:'pending',created_at:created,duplicate:false}:null;
+ };
+ const first=await insert();
+ if(first) return first;
+ const existing=await db.prepare("SELECT id,status,created_at FROM telegram_source_queue WHERE url=? AND status IN ('pending','leased') ORDER BY id DESC").bind(address).first<{id:number;status:string;created_at:string}>();
+ if(existing) return {...existing,duplicate:true};
+ // O envio que bloqueava saiu de 'pending'/'leased' entre as duas consultas: agora cabe enfileirar.
+ return await insert() ?? {id:null,status:'pending',created_at:new Date().toISOString(),duplicate:true};
+}
+
 export async function manualQueuePage(req:Request,env:Env,headers:Record<string,string>):Promise<Response> {
  const url=new URL(req.url);
  if(req.method==='POST') {
@@ -28,11 +50,9 @@ export async function manualQueuePage(req:Request,env:Env,headers:Record<string,
    return Response.redirect(new URL('/envios',url).toString(),303);
   }
   const address=String(form.get('url')||'').trim();if(!validManualUrl(address))return new Response('Informe uma URL pública válida, começando com http:// ou https://.',{status:400,headers});
-  // message_id é uma identidade interna; a restrição de URL pendente impede duplicatas concorrentes.
-  const messageId=Date.now()*1000+crypto.getRandomValues(new Uint32Array(1))[0]%1000;
-  const result=await env.DB.prepare("INSERT OR IGNORE INTO telegram_source_queue(chat_id,message_id,url,created_at,status) VALUES(?,?,?,?,'pending')").bind(MANAGER,messageId,address,new Date().toISOString()).run();
+  const {duplicate}=await enqueueManualOffer(env.DB,address);
   const back=form.get('return_to')==='envios'?'/envios':'/';
-  return Response.redirect(new URL(back+'?envio='+(result.meta.changes?'enviado':'duplicado'),url).toString(),303);
+  return Response.redirect(new URL(back+'?envio='+(duplicate?'duplicado':'enviado'),url).toString(),303);
  }
  if(req.method!=='GET')return new Response('Método não permitido',{status:405,headers});
  const coupons=url.searchParams.get('tipo')==='cupons';
@@ -46,7 +66,7 @@ export async function manualQueuePage(req:Request,env:Env,headers:Record<string,
   return new Response(adminify(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Publicação manual | Cupons</title><style>${couponList([]).css}</style></head><body><header></header><main>${body}</main></body></html>`,'submit'),{headers});
  }
  const rows=await env.DB.prepare("SELECT q.id,q.url,q.status,q.error,q.created_at,q.lease_until,q.attempts,n.site_url FROM telegram_source_queue q LEFT JOIN telegram_source_notices n ON n.queue_id=q.id WHERE q.chat_id=? ORDER BY q.id DESC LIMIT 200").bind(MANAGER).all<{id:number;url:string;status:string;error:string|null;created_at:string;lease_until:string|null;attempts:number;site_url:string|null}>();
- const labels:Record<string,string>={pending:'Aguardando',leased:'Em processamento',delegated:'Enviado ao Manager',done:'Publicado',failed:'Falhou'};
+ const labels:Record<string,string>={...QUEUE_STATUS_LABELS,pending:'Aguardando'};
  const items=rows.results.map(r=>{
   let hostname='Link enviado';try{hostname=new URL(r.url).hostname.replace(/^www\./,'')}catch{}
   let link='';try{const u=new URL(r.site_url||'');if(u.protocol==='https:'&&u.hostname==='descontobom.com'&&u.pathname.startsWith('/promocao/')&&!u.username&&!u.password)link=u.href}catch{}

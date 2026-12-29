@@ -7,7 +7,7 @@ const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ES2
 const uri=s=>'data:text/javascript;base64,'+Buffer.from(s).toString('base64');
 const read=async n=>compile(await readFile(new URL('../src/'+n+'.ts',import.meta.url),'utf8'));
 const admin=uri(await read('admin')),cryptoModule=uri(await read('crypto')),couponList=uri(await read('coupon-list'));
-const manual=await import(uri((await read('manual-queue')).replace("'./admin'",JSON.stringify(admin)).replace("'./coupon-list'",JSON.stringify(couponList))));
+const manual=await import(uri((await read('manual-queue')).replace("'./admin.ts'",JSON.stringify(admin)).replace("'./coupon-list.ts'",JSON.stringify(couponList))));
 const telegram=await import(uri((await read('telegram-source')).replace("'./admin'",JSON.stringify(admin)).replace("'./crypto'",JSON.stringify(cryptoModule))));
 function database(){
  const sql=new DatabaseSync(':memory:');sql.exec(`CREATE TABLE spiders(id TEXT,key_hash TEXT,enabled INTEGER); CREATE TABLE telegram_source(id INTEGER,enabled INTEGER); CREATE TABLE extensions(id TEXT,enabled INTEGER); CREATE TABLE telegram_source_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id TEXT NOT NULL,message_id INTEGER NOT NULL,url TEXT NOT NULL,created_at TEXT NOT NULL,status TEXT NOT NULL,lease_token TEXT,lease_spider TEXT,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,completed_at TEXT,UNIQUE(chat_id,message_id,url)); CREATE UNIQUE INDEX active_url ON telegram_source_queue(url) WHERE status IN ('pending','leased'); CREATE TABLE telegram_source_notices(queue_id INTEGER PRIMARY KEY,status TEXT NOT NULL,site_url TEXT NOT NULL DEFAULT '',error TEXT); CREATE TABLE discount_queue(id INTEGER PRIMARY KEY,status TEXT,error TEXT,site_url TEXT);`);

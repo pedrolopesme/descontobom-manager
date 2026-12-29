@@ -2,6 +2,8 @@ import { parseDynamic, readDynamicFields, COMPONENT_KINDS } from './specials.ts'
 import { serializeDynamicOffers, describeDynamicFilter, dynamicCostWarning, resolveDynamicFilter, searchDynamicOffers, searchTaxonomy, DYNAMIC_SORTS, DYNAMIC_TAGS_MODES, MAX_DYNAMIC_TAGS, MAX_DYNAMIC_LIMIT, DYNAMIC_TERM_MIN, DYNAMIC_TERM_MAX, type DynamicOffersConfig } from './dynamic-offers.ts';
 import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, parseFeaturedOffers, serializeFeaturedOffers, publishProblems, pageItemCount, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, QUANTITY_MAX, QUANTITY_MIN, FEATURED_TITLE_MAX, FEATURED_SUBTITLE_MAX, FEATURED_OFFER_NAME_MAX, FEATURED_NOTE_MAX, FEATURED_OFFERS_MAX, FEATURED_LAYOUTS, DEFAULT_FEATURED_LAYOUT, featuredLayoutWarning, type SpecialGroup, type FeaturedOffer } from './specials.ts';
 
+import { enqueueManualOffer, validManualUrl, QUEUE_STATUS_LABELS } from './manual-queue.ts';
+
 interface Env { CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket }
 export class SpecialValidationError extends Error {}
 type Obj = Record<string, unknown>;
@@ -567,4 +569,28 @@ export async function searchSpecialOffers(env:Env,input:unknown):Promise<Obj> {
   if(!Number.isInteger(limit)||limit<1||limit>20) throw new SpecialValidationError('limit deve ser um número de 1 a 20.');
   const rows=await findSpecialPublications(env,q,store,limit);
   return {results:rows.map(r=>({product_id:r.product_id,name:r.name,slug:r.slug,store:r.store_name,price:r.price,state:offerState(r),publish_on:r.publish_on||null,url:`https://descontobom.com/promocao/${encodeURIComponent(r.slug)}`}))};
+}
+
+/**
+ * Ferramenta MCP: põe o link de uma oferta na mesma fila da tela /envios, de onde uma Spider
+ * conectada o retira, abre a página e publica. Nada é publicado durante esta chamada.
+ */
+export async function queueOfferUrl(env:{DB:D1Database},args:unknown):Promise<Record<string,unknown>> {
+  const address=typeof (args as {url?:unknown})?.url==='string'?((args as {url:string}).url).trim():'';
+  if(!address) throw new SpecialValidationError('Informe a URL da oferta.');
+  if(/descontobom\.com/i.test(address)) throw new SpecialValidationError('Envie o endereço da oferta na loja, não um link do DescontoBom.');
+  if(!validManualUrl(address)) throw new SpecialValidationError('URL inválida. Use um endereço público começando com http:// ou https://, sem espaços, sem usuário ou senha e com no máximo 2048 caracteres.');
+  const queued=await enqueueManualOffer(env.DB,address);
+  return {
+    queue_id:queued.id,
+    url:address,
+    status:queued.status,
+    status_label:QUEUE_STATUS_LABELS[queued.status]??queued.status,
+    duplicate:queued.duplicate,
+    created_at:queued.created_at,
+    message:queued.duplicate
+      ?'Esse endereço já estava na fila; nada foi enfileirado de novo.'
+      :'Link na fila. Uma Spider conectada abre a página, extrai os dados e publica a oferta em alguns minutos.',
+    queue_url:'https://manager.descontobom.com/envios',
+  };
 }

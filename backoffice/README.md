@@ -134,6 +134,10 @@ Em **Integrações MCP** (`/integracoes/mcp`), dê um nome ao cliente, gere a ch
 - `criar_pagina_especial`: recebe título, descrição, personalização, SEO, grupos e itens, incluindo opcionalmente URLs de publicações do site. Cria um rascunho com link de prévia; `publish: true` publica após as mesmas validações do editor. Imagens devem ser referências a arquivos já existentes em `/midia/especiais/`.
 - `adicionar_publicacao_pagina_especial`: recebe ID da página, nome do grupo e URL ou slug de uma publicação do DescontoBom. Cria o grupo se necessário e evita repetir o mesmo produto no grupo.
 
+Fora das páginas especiais:
+
+- `enviar_desconto_para_fila`: recebe o endereço público de uma oferta na loja e o põe na mesma fila da tela **Envios** (`telegram_source_queue`, `chat_id = __manager__`), de onde uma Spider conectada o retira, abre a página e publica. A publicação não acontece na chamada. Recusa link do próprio DescontoBom, endereço interno ou malformado. O mesmo endereço aguardando ou em processamento não entra duas vezes: a resposta traz `duplicate: true` com o envio que já existe.
+
 A chave dá permissão para alterar páginas especiais, inclusive publicadas. Revogue-a na mesma tela se não for mais necessária ou tiver sido exposta.
 
 A chave única anterior (`app_settings.mcp_api_key_sha256`) foi migrada pelo `schema.sql` para `mcp_api_keys` com o nome "Chave anterior" e continua valendo.
