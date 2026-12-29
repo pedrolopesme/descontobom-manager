@@ -693,16 +693,16 @@ details.sp-panel[open]>summary{margin-bottom:14px}
 .sp-selected{display:flex;gap:6px;flex-wrap:wrap;padding:0 24px 12px;max-height:112px;overflow:auto}.sp-selected button.sp-chip{display:inline-flex;align-items:center;gap:6px;border:0;background:#f0e9fc;color:#5f28aa;padding:6px 10px;border-radius:99px;font-size:12px;cursor:pointer}.sp-selected button:hover{background:#e8dcfa}
 .sp-picker-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:15px 24px;border-top:1px solid var(--line);background:#fcfbfe}.sp-picker-foot span{font-size:12px;color:#746c81}.sp-picker-foot .sp-tools{flex-wrap:wrap}
 @media(max-width:600px){.sp-picker-head,.sp-picker-search,.sp-picker-foot{padding-left:16px;padding-right:16px}.sp-picker-body{padding-left:16px;padding-right:16px}.sp-selected{padding-left:16px;padding-right:16px}.sp-picker-foot{align-items:flex-start;flex-direction:column}}
-/* --- seletor de diagramação da vitrine: miniatura, nome e quando usar --- */
-.sp-layouts{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:8px;border:0;padding:0;margin:14px 0 0}
-.sp-layouts legend{font:600 12px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#6f687a;padding:0;margin-bottom:6px}
-.sp-layout{display:block;border:1px solid var(--line);border-radius:12px;padding:9px;background:#fff;cursor:pointer}
-.sp-layout:hover{border-color:#c6b4e8;background:#fcfbfe}
-.sp-layout:has(input:checked){border-color:#7131d8;background:#faf7ff;box-shadow:inset 0 0 0 1px #7131d8}
-.sp-layout:has(input:focus-visible){outline:2px solid #7131d8;outline-offset:2px}
-.sp-layout svg{display:block;width:100%;height:44px;border-radius:7px;background:#f4f2fa}
-.sp-layout strong{display:block;margin-top:7px;font-size:13px;color:var(--ink)}
-.sp-layout small{display:block;color:#857e91;font-size:11.5px;line-height:1.35}
+/* --- seletor de diagramação da vitrine: miniatura, nome e quando usar (sp-diag; .sp-layout é a grade da página) --- */
+.sp-diagrams{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:8px;border:0;padding:0;margin:14px 0 0}
+.sp-diagrams legend{font:600 12px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#6f687a;padding:0;margin-bottom:6px}
+.sp-diag{display:block;border:1px solid var(--line);border-radius:12px;padding:9px;background:#fff;cursor:pointer}
+.sp-diag:hover{border-color:#c6b4e8;background:#fcfbfe}
+.sp-diag:has(input:checked){border-color:#7131d8;background:#faf7ff;box-shadow:inset 0 0 0 1px #7131d8}
+.sp-diag:has(input:focus-visible){outline:2px solid #7131d8;outline-offset:2px}
+.sp-diag svg{display:block;width:100%;height:44px;border-radius:7px;background:#f4f2fa}
+.sp-diag strong{display:block;margin-top:7px;font-size:13px;color:var(--ink)}
+.sp-diag small{display:block;color:#857e91;font-size:11.5px;line-height:1.35}
 /* --- avisos e vazios --- */
 .sp-alert{border-radius:12px;padding:14px 16px;margin-bottom:16px;font-size:13px;border:1px solid}
 .sp-alert.error{background:#fef4f3;border-color:#f0cbc8;color:#8f1d13}
@@ -889,11 +889,11 @@ function layoutPicker(config: FeaturedOffersConfig): string {
     const [min, max] = option.ideal;
     const range = min === max ? `${min} oferta` : `${min} a ${max} ofertas`;
     const on = option.id === config.layout;
-    return `<label class="sp-layout"><input type="radio" class="sp-sr" name="layout" value="${option.id}"${on ? ' checked' : ''}>
+    return `<label class="sp-diag"><input type="radio" class="sp-sr" name="layout" value="${option.id}"${on ? ' checked' : ''}>
 <svg viewBox="0 0 100 44" aria-hidden="true" fill="#c9bbe8">${LAYOUT_THUMB[option.id]}</svg>
 <strong>${esc(option.label)}</strong><small>${esc(option.when)} · ${range}</small></label>`;
   }).join('');
-  return `<fieldset class="sp-layouts"><legend>Diagramação</legend>${options}</fieldset>
+  return `<fieldset class="sp-diagrams"><legend>Diagramação</legend>${options}</fieldset>
 ${warning ? `<p class="sp-alert warn" style="margin:10px 0 0">${esc(warning)}</p>` : ''}`;
 }
 
