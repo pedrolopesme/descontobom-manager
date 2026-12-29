@@ -1,6 +1,6 @@
 import { parseDynamic, readDynamicFields, COMPONENT_KINDS } from './specials.ts';
 import { serializeDynamicOffers, describeDynamicFilter, dynamicCostWarning, resolveDynamicFilter, searchDynamicOffers, searchTaxonomy, DYNAMIC_SORTS, DYNAMIC_TAGS_MODES, MAX_DYNAMIC_TAGS, MAX_DYNAMIC_LIMIT, DYNAMIC_TERM_MIN, DYNAMIC_TERM_MAX, type DynamicOffersConfig } from './dynamic-offers.ts';
-import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, parseFeaturedOffers, serializeFeaturedOffers, publishProblems, pageItemCount, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, QUANTITY_MAX, QUANTITY_MIN, FEATURED_TITLE_MAX, FEATURED_SUBTITLE_MAX, FEATURED_OFFER_NAME_MAX, FEATURED_NOTE_MAX, FEATURED_OFFERS_MAX, FEATURED_LAYOUTS, DEFAULT_FEATURED_LAYOUT, featuredLayoutWarning, LIST_SECTIONS, LIST_RANK_MAX, CARD_TITLE_MAX, CARD_NOTE_MAX, IMAGE_COLUMN, SPECIAL_LIMITS, type SpecialGroup, type FeaturedOffer, type ListSection, type SpecialImage } from './specials.ts';
+import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, parseFeaturedOffers, serializeFeaturedOffers, publishProblems, pageItemCount, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, QUANTITY_MAX, QUANTITY_MIN, FEATURED_TITLE_MAX, FEATURED_SUBTITLE_MAX, FEATURED_OFFER_NAME_MAX, FEATURED_NOTE_MAX, FEATURED_OFFERS_MAX, FEATURED_LAYOUTS, DEFAULT_FEATURED_LAYOUT, featuredLayoutWarning, homeCardWarning, LIST_SECTIONS, LIST_RANK_MAX, CARD_TITLE_MAX, CARD_NOTE_MAX, IMAGE_COLUMN, SPECIAL_LIMITS, type SpecialGroup, type FeaturedOffer, type ListSection, type SpecialImage } from './specials.ts';
 
 import { enqueueManualOffer, validManualUrl, QUEUE_STATUS_LABELS } from './manual-queue.ts';
 
@@ -112,7 +112,10 @@ export async function createSpecial(env: Env, input: unknown): Promise<Obj> {
   ]);
   const page=await env.CATALOG_DB.prepare('SELECT id FROM special_pages WHERE slug=? AND preview_token=?').bind(slug,token).first<{id:number}>();
   if (!page) throw new SpecialValidationError('Página criada, mas não foi possível recuperar seu identificador.');
-  return {page_id:page.id,slug,status,list_section:section,list_rank:rank,card_title:cardTitle||null,card_note:cardNote||null,listed,editor_url:`https://manager.descontobom.com/especiais/${page.id}`,url:`https://descontobom.com/especiais/${slug}`,preview_url:publish?null:`https://descontobom.com/especiais/${slug}?previa=${encodeURIComponent(token)}`,groups:groups.map(g=>({id:g.id,name:g.name,items:g.items.length}))};
+  // Nasceu publicada e listada com o card pela metade: o mesmo aviso do editor, sem desfazer nada.
+  // A imagem do card não entra na criação: ela sobe depois, por enviar_imagem_especial com kind "card".
+  const cardWarning=publish?homeCardWarning({listed,list_section:section,card_title:cardTitle||null,card_image_url:null}):'';
+  return {page_id:page.id,slug,status,list_section:section,list_rank:rank,card_title:cardTitle||null,card_note:cardNote||null,listed,editor_url:`https://manager.descontobom.com/especiais/${page.id}`,url:`https://descontobom.com/especiais/${slug}`,preview_url:publish?null:`https://descontobom.com/especiais/${slug}?previa=${encodeURIComponent(token)}`,groups:groups.map(g=>({id:g.id,name:g.name,items:g.items.length})),...(cardWarning?{warning:cardWarning}:{})};
 }
 export async function addSpecialOffer(env: Env, input: unknown): Promise<Obj> {
   const a=object(input), pageId=Number(a.page_id);
@@ -468,11 +471,14 @@ export async function publishSpecialPage(env:Env,input:unknown):Promise<Obj> {
   const rows=await components(env,page.id);
   const items=pageItemCount(rows);
 
+  // Mesmo aviso do editor: o card da home incompleto não impede a publicação, só é informado.
+  const cardWarning=homeCardWarning(page);
   const links=(status:string,updatedAt:string,publishedAt:string|null)=>({
     page_id:page.id,slug:page.slug,status,items,published_at:publishedAt,updated_at:updatedAt,
     url:status==='published'?`https://descontobom.com/especiais/${encodeURIComponent(page.slug)}`:null,
     preview_url:status==='published'?null:`https://descontobom.com/especiais/${encodeURIComponent(page.slug)}?previa=${encodeURIComponent(page.preview_token)}`,
-    editor_url:`https://manager.descontobom.com/especiais/${page.id}`});
+    editor_url:`https://manager.descontobom.com/especiais/${page.id}`,
+    ...(status==='published' && cardWarning?{warning:cardWarning}:{})});
 
   if(page.status===a.status) return {...links(page.status,page.updated_at,page.published_at),changed:false};
 

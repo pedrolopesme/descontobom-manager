@@ -107,6 +107,10 @@ o editor recorta no centro, reduz e converte para WebP no navegador antes de env
 mostra o card como ele vai ficar. Duas páginas publicadas na mesma posição de "Em alta" rendem um aviso dizendo quem já ocupa o
 lugar, mas não impedem de salvar. A listagem mostra a seção e a posição de cada página.
 
+Ao **publicar** uma página listada sem nome curto, sem seção ou sem imagem do card, o editor mostra um aviso com o que falta —
+a página vai ao ar do mesmo jeito. `publicar_pagina_especial` e `criar_pagina_especial` devolvem esse mesmo texto no campo
+`warning` da resposta.
+
 A migração `0008_special_pages.sql` (aplicada pelo deploy) cria `special_pages` e `special_components` no D1 do catálogo, e a
 `0009_special_pages_home.sql` acrescenta as colunas da home (`list_section`, `list_rank`, `card_title`, `card_note`,
 `card_image_url` e `listed`, que nasce em 1 para as páginas que já existiam);

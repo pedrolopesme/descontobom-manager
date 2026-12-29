@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyShoppingList, checkSpecialMedia, isValidSlug, moveById, normalizeSlug, offerState, parsePromotionSlug,
-  parseQuantity, parseShoppingList, publishProblems, serializeShoppingList, specialKeyFromUrl, specialMediaKey, specialMediaUrl,
+  parseQuantity, parseShoppingList, publishProblems, homeCardWarning, serializeShoppingList, specialKeyFromUrl, specialMediaKey, specialMediaUrl,
   applyFeaturedOffers, addOffersToFeatured, parseFeaturedOffers, serializeFeaturedOffers,
   featuredLayoutWarning, FEATURED_LAYOUTS, parseDynamic, readDynamicFields, pageItemCount,
   COMPONENT_KINDS, EXPIRE_AFTER_MS, FEATURED_OFFERS_MAX, OG_HEIGHT, OG_WIDTH, STALE_AFTER_MS,
@@ -51,6 +51,19 @@ test('publicar exige título, endereço, descrição e ao menos 1 item', () => {
   assert.equal(publishProblems({ title: 'T', slug: 'volta', description: null, items: 1 }).length, 1);
   assert.match(publishProblems({ title: 'T', slug: 'volta', description: 'x', items: 0 }).join(' '), /ao menos 1 item/i);
   assert.equal(publishProblems({ title: '', slug: '', description: '', items: 0 }).length, 4);
+});
+
+test('card incompleto na home avisa o que falta, sem impedir a publicação', () => {
+  const completo = { listed: 1, list_section: 'school', card_title: 'Colégio Santo Agostinho', card_image_url: '/midia/especiais/a.webp' };
+  assert.equal(homeCardWarning(completo), '');
+  // Fora da listagem não existe card para avisar.
+  assert.equal(homeCardWarning({ ...completo, listed: 0, list_section: null, card_title: null, card_image_url: null }), '');
+
+  assert.match(homeCardWarning({ ...completo, card_title: '   ' }), /sem o nome curto\./);
+  assert.match(homeCardWarning({ ...completo, list_section: null }), /sem a seção\./);
+  assert.match(homeCardWarning({ ...completo, list_section: 'escola' }), /sem a seção\./);
+  assert.match(homeCardWarning({ ...completo, card_image_url: '' }), /sem a imagem do card\./);
+  assert.match(homeCardWarning({ listed: 1, list_section: null, card_title: null, card_image_url: null }), /sem o nome curto, a seção e a imagem do card\./);
 });
 
 test('endereço da publicação: slug puro, caminho e URL completa', () => {

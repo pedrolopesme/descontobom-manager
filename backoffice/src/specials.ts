@@ -605,6 +605,23 @@ export function publishProblems(page: PublishInput): string[] {
   return problems;
 }
 
+export type HomeCardInput = { listed: number; list_section: string | null; card_title: string | null; card_image_url: string | null };
+/**
+ * O que falta no card da home `/especiais`. É **aviso, não impedimento**: a página publica assim
+ * mesmo — o site usa o título inteiro, joga a página em "Por tema" e desenha o card só com cor e
+ * texto. Página fora da listagem (`listed = 0`) não tem card, então não avisa nada.
+ */
+export function homeCardWarning(page: HomeCardInput): string {
+  if (!Number(page.listed)) return '';
+  const missing: string[] = [];
+  if (!String(page.card_title || '').trim()) missing.push('o nome curto');
+  if (!LIST_SECTIONS.some(section => section.id === page.list_section)) missing.push('a seção');
+  if (!String(page.card_image_url || '').trim()) missing.push('a imagem do card');
+  if (!missing.length) return '';
+  const list = missing.length > 1 ? `${missing.slice(0, -1).join(', ')} e ${missing.at(-1)}` : missing[0];
+  return `A página aparece em /especiais sem ${list}. Dá para preencher depois, no bloco "Na página Especiais".`;
+}
+
 /* ------------------------------------------------------------------ dados */
 
 export type PageRow = {
@@ -1671,7 +1688,10 @@ export async function specials(request: Request, env: Env, headers: Record<strin
       const bulk = /^\d{1,2}$/.test(url.searchParams.get('adicionados') || '') ? Number(url.searchParams.get('adicionados')) : null;
       const skipped = /^\d{1,2}$/.test(url.searchParams.get('existentes') || '') ? Number(url.searchParams.get('existentes')) : 0;
       const success = bulk !== null ? `${bulk} ${bulk === 1 ? 'publicação adicionada' : 'publicações adicionadas'}${skipped ? `; ${skipped} já ${skipped === 1 ? 'estava' : 'estavam'} na lista` : ''}.` : url.searchParams.has('salvo') ? 'Página salva.' : url.searchParams.has('publicado') ? 'Página publicada.' : url.searchParams.has('rascunho') ? 'A página voltou para rascunho e saiu do ar.' : undefined;
-      return await renderEditor(env, page, components, { success }, headers);
+      // Acabou de publicar e o card da home está incompleto: avisa o que falta, sem desfazer nada.
+      const card = url.searchParams.has('publicado') ? homeCardWarning(page) : '';
+      const warning = card ? `<div class="sp-alert warn"><strong>Card incompleto na página Especiais</strong>${esc(card)}</div>` : undefined;
+      return await renderEditor(env, page, components, { success, warning }, headers);
     }
     if (request.method !== 'POST') return new Response('Método não permitido', { status: 405, headers });
     if (!originOk()) return new Response('Origem inválida', { status: 403, headers });

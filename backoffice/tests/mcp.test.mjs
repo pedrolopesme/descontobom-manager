@@ -17,6 +17,27 @@ const keyPage=env=>mcpKeyPage(new Request('https://manager.descontobom.com/integ
 
 test('cria página personalizada em rascunho e vincula produto à lista',async()=>{const {env,catalog}=setup();const r=await createSpecial(env,args);assert.equal(r.status,'draft');assert.match(r.preview_url,/previa=/);const page=catalog.prepare('SELECT * FROM special_pages').get();assert.equal(page.slug,'volta-as-aulas');assert.equal(page.label,'Especial');assert.equal(page.background_color,'#F0E1FF');const c=JSON.parse(catalog.prepare('SELECT config FROM special_components').get().config);assert.equal(c.groups[0].items[0].product_id,'p1')});
 test('publicação explícita exige itens e valida dados antes de gravar',async()=>{const {env,catalog}=setup();await assert.rejects(createSpecial(env,{...args,publish:true,groups:[{name:'A',items:[]}]}));await assert.rejects(createSpecial(env,{...args,background_color:'red'}));await assert.rejects(createSpecial(env,{...args,groups:[{name:'A',items:[{name:'X',publication:'https://outro.com/promocao/caderno-123'}]}]}));assert.equal(catalog.prepare('SELECT COUNT(*) n FROM special_pages').get().n,0);const result=await createSpecial(env,{...args,publish:true});assert.equal(result.status,'published')});
+test('publicar com o card da home incompleto avisa, mas publica',async()=>{
+ const {env}=setup();
+ // Criada já publicada, sem nome curto nem seção: a página vai ao ar e a resposta diz o que falta.
+ const criada=await createSpecial(env,{...args,publish:true});
+ assert.equal(criada.status,'published');
+ assert.match(criada.warning,/sem o nome curto, a seção e a imagem do card/);
+
+ // Rascunho não avisa nada: ainda não há card no ar.
+ const rascunho=await createSpecial(env,{...args,slug:'outra-pagina'});
+ assert.equal(rascunho.warning,undefined);
+ const aoPublicar=await publishSpecialPage(env,{page_id:rascunho.page_id,status:'published'});
+ assert.equal(aoPublicar.status,'published');
+ assert.match(aoPublicar.warning,/sem o nome curto, a seção e a imagem do card/);
+
+ // Com o card completo e fora da listagem, nada é avisado.
+ await updateSpecial(env,{page_id:rascunho.page_id,listed:0});
+ const semCard=await publishSpecialPage(env,{page_id:rascunho.page_id,status:'draft'});
+ assert.equal(semCard.warning,undefined);
+ assert.equal((await publishSpecialPage(env,{page_id:rascunho.page_id,status:'published'})).warning,undefined);
+});
+
 test('adiciona oferta, evita repetição e cria grupo quando necessário',async()=>{const {env,catalog}=setup();const page=await createSpecial(env,args);const result=await addSpecialOffer(env,{page_id:page.page_id,group_name:'Canetas',publication:'caneta-456'});assert.equal(result.already_present,false);const repeat=await addSpecialOffer(env,{page_id:page.page_id,group_name:'canetas',publication:'caneta-456'});assert.equal(repeat.already_present,true);const config=JSON.parse(catalog.prepare('SELECT config FROM special_components').get().config);assert.equal(config.groups.length,2);assert.equal(config.groups[1].items.length,1);assert.equal(config.groups[1].items[0].product_id,'p2')});
 test('MCP exige chave, negocia protocolo e expõe as ferramentas',async()=>{const {env,settings}=setup();const token=await key(env);assert.notEqual(settings.prepare('SELECT key_hash FROM mcp_api_keys').get().key_hash,token);assert.equal((await send(env,'dbmcp_'+'0'.repeat(64),{jsonrpc:'2.0',id:1,method:'tools/list'})).status,401);let r=await send(env,token,{jsonrpc:'2.0',id:2,method:'initialize',params:{protocolVersion:'2025-11-25'}});assert.equal((await r.json()).result.protocolVersion,'2025-11-25');r=await send(env,token,{jsonrpc:'2.0',id:3,method:'tools/list'});assert.equal((await r.json()).result.tools.length,14);assert.equal((await send(env,token,{jsonrpc:'2.0',method:'notifications/initialized'})).status,202);assert.equal((await send(env,token,{jsonrpc:'2.0',id:4,method:'ping'},{Origin:'https://malicioso.example'})).status,403)});
 test('MCP executa as ferramentas e revogar impede chamadas',async()=>{const {env,settings}=setup();const token=await key(env);let r=await send(env,token,{jsonrpc:'2.0',id:5,method:'tools/call',params:{name:'criar_pagina_especial',arguments:args}});let out=await r.json();assert.equal(out.result.structuredContent.status,'draft');const id=out.result.structuredContent.page_id;r=await send(env,token,{jsonrpc:'2.0',id:6,method:'tools/call',params:{name:'adicionar_publicacao_pagina_especial',arguments:{page_id:id,group_name:'Papelaria',publication:'caneta-456'}}});out=await r.json();assert.equal(out.result.structuredContent.product_id,'p2');await keyForm(env,{action:'revoke',id:settings.prepare('SELECT id FROM mcp_api_keys').get().id});assert.equal((await send(env,token,{jsonrpc:'2.0',id:7,method:'ping'})).status,401)});
