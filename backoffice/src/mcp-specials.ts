@@ -229,6 +229,62 @@ export async function saveFeaturedOffers(env:Env,input:unknown):Promise<Obj> {
     }),
     ...pageLinks(page)};
 }
+/** O que há dentro de um componente, para a mensagem de confirmação e para a resposta. */
+function describeComponent(row:Component):{label:string;content:number|null;noun:[string,string];extra:Obj} {
+  if(row.type==='shopping_list') {
+    const list=parseShoppingList(row.config), items=list.groups.reduce((n,g)=>n+g.items.length,0);
+    return {label:'lista de compras',content:items,noun:['item','itens'],extra:{groups:list.groups.length,items}};
+  }
+  if(row.type==='featured_offers') {
+    const showcase=parseFeaturedOffers(row.config);
+    return {label:`vitrine "${showcase.title||'sem título'}"`,content:showcase.offers.length,noun:['oferta','ofertas'],extra:{title:showcase.title,offers:showcase.offers.length}};
+  }
+  // Tipo que esta versão não conhece: não dá para contar o conteúdo, então ele conta como "tem conteúdo".
+  return {label:`componente "${row.type}"`,content:null,noun:['item','itens'],extra:{}};
+}
+
+/**
+ * Remove um componente inteiro da página e renumera os que sobraram. Não existe lixeira: o que o
+ * componente guardava se perde, por isso um componente com conteúdo só sai com `force`.
+ */
+export async function removeSpecialComponent(env:Env,input:unknown):Promise<Obj> {
+  const a=object(input);
+  if(a.page_id==null) throw new SpecialValidationError('page_id é obrigatório.');
+  const page=await getPage(env,{page_id:a.page_id});
+  if(a.expected_updated_at!==undefined && (typeof a.expected_updated_at!=='string' || a.expected_updated_at!==page.updated_at)) throw new SpecialValidationError('A página foi alterada desde expected_updated_at. Consulte-a novamente antes de remover.');
+  const componentId=Number(a.component_id);
+  if(a.component_id==null || !Number.isSafeInteger(componentId) || componentId<1) throw new SpecialValidationError('component_id deve ser um identificador válido.');
+
+  const rows=await components(env,page.id);
+  const current=rows.find(row=>row.id===componentId);
+  if(!current) {
+    const elsewhere=await env.CATALOG_DB.prepare('SELECT page_id FROM special_components WHERE id=?').bind(componentId).first<{page_id:number}>();
+    throw new SpecialValidationError(elsewhere?`O componente ${componentId} pertence à página ${elsewhere.page_id}, não à página ${page.id}.`:`Componente ${componentId} não encontrado.`);
+  }
+  const described=describeComponent(current);
+  if(described.content!==0 && a.force!==true) {
+    const what=described.content===null?'conteúdo que esta versão não sabe ler':`${described.content} ${described.noun[described.content===1?0:1]}`;
+    throw new SpecialValidationError(`Nada foi removido. O componente ${componentId} (${described.label}) ainda tem ${what}, e remover é definitivo. Repita com force=true para remover mesmo assim.`);
+  }
+
+  // Guardado pelo updated_at da página: se outra edição entrou no meio, nenhuma instrução do lote pega.
+  const now=nextUpdatedAt(page.updated_at), fresh='EXISTS(SELECT 1 FROM special_pages WHERE id=? AND updated_at=?)';
+  const remaining=rows.filter(row=>row.id!==current.id);
+  const statements=[env.CATALOG_DB.prepare(`DELETE FROM special_components WHERE id=? AND page_id=? AND ${fresh}`).bind(current.id,page.id,page.id,page.updated_at)];
+  remaining.forEach((row,index)=>{ if(row.position!==index) statements.push(env.CATALOG_DB.prepare(`UPDATE special_components SET position=?,updated_at=? WHERE id=? AND page_id=? AND ${fresh}`).bind(index,now,row.id,page.id,page.id,page.updated_at)); });
+  statements.push(env.CATALOG_DB.prepare('UPDATE special_pages SET updated_at=? WHERE id=? AND updated_at=?').bind(now,page.id,page.updated_at));
+  const results=await env.CATALOG_DB.batch(statements);
+  if(!results[0].meta.changes || !results[results.length-1].meta.changes) throw new SpecialValidationError('A página foi alterada simultaneamente. Consulte-a novamente antes de remover.');
+
+  const left=remaining.map((row,index)=>({component_id:row.id,type:row.type,position:index,...describeComponent(row).extra}));
+  // Uma página publicada que ficou sem item nenhum continua no ar, só que vazia: o aviso vai na resposta.
+  const empty=page.status==='published' && !remaining.some(row=>describeComponent(row).content!==0);
+  return {page_id:page.id,removed:{component_id:current.id,type:current.type,position:current.position,...described.extra},
+    components:left,updated_at:now,
+    warning:empty?'A página está publicada e ficou sem nenhum item ou oferta.':null,
+    ...pageLinks(page)};
+}
+
 const EDIT_FIELDS:Record<string,number>={title:120,description:600,label:40,notice:300,background_color:7,hero_image_alt:160,seo_title:70,seo_description:200,og_title:90,og_description:200};
 export async function updateSpecial(env:Env,input:unknown):Promise<Obj> {
   const a=object(input),page=await getPage(env,{page_id:a.page_id});
