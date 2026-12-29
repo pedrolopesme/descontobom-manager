@@ -113,7 +113,7 @@ export const specialsEditorScript = String.raw`(() => {
     const id = String(offer.product_id), already = existing.has(id), checked = selected.has(id);
     return '<label class="sp-result"><input type="checkbox" data-picker-result="' + index + '"' + (checked ? ' checked' : '') + (already ? ' disabled' : '') + '>' +
      (offer.picture ? '<img src="' + esc(offer.picture) + '" alt="" loading="lazy">' : '<span class="placeholder" aria-hidden="true"></span>') +
-     '<span><strong>' + esc(offer.name) + '</strong><small>' + esc(offer.store || 'Loja não identificada') + (offer.price ? ' · ' + esc(offer.price) : '') + ' · ' + esc(offer.state_label || '') + (already ? ' · Já está neste grupo' : '') + '</small></span></label>';
+     '<span><strong>' + esc(offer.name) + '</strong><small>' + esc(offer.store || 'Loja não identificada') + (offer.price ? ' · ' + esc(offer.price) : '') + ' · ' + esc(offer.state_label || '') + (already ? ' · Já foi adicionada' : '') + '</small></span></label>';
    }).join('');
   };
   const search = async () => {
@@ -164,8 +164,10 @@ export const specialsEditorScript = String.raw`(() => {
  }
 
  // --- Arrastar itens entre grupos (sem JS, as setas continuam movendo dentro do grupo) ---
- const dropForm = $('[data-drop-form]');
- if (dropForm && 'draggable' in document.createElement('li')) {
+ const dropForms = all('[data-drop-form]');
+ // Cada componente tem o seu formulário de soltar, com a ação do seu tipo.
+ const dropFormOf = list => { const box = list.closest('.sp-component'); return (box && $('[data-drop-form]', box)) || dropForms[0]; };
+ if (dropForms.length && 'draggable' in document.createElement('li')) {
   document.body.classList.add('sp-dragging'); // só então as alças aparecem
   const lists = () => all('[data-drop-group]');
   const marker = document.createElement('li');
@@ -230,12 +232,15 @@ export const specialsEditorScript = String.raw`(() => {
     // exatamente como o servidor insere (tira de onde estava e põe na posição pedida).
     const current = all('[data-item]', list).indexOf(item);
     if (from === to && current === spot.index) return;
+    const form = dropFormOf(list);
+    if (!form) return;
     // A página recarrega depois de gravar: volta para onde a pessoa estava.
     try { sessionStorage.setItem('especiais:scroll', String(window.scrollY)); } catch (error) { /* sem sessionStorage */ }
-    dropForm.elements.item_id.value = item.dataset.item;
-    dropForm.elements.group_id.value = to;
-    dropForm.elements.posicao.value = String(spot.index);
-    dropForm.submit();
+    // Cada tipo nomeia o que arrasta à sua maneira (item da lista, oferta da vitrine) e a vitrine não tem grupos.
+    (form.elements.item_id || form.elements.offer_id).value = item.dataset.item;
+    if (form.elements.group_id) form.elements.group_id.value = to;
+    form.elements.posicao.value = String(spot.index);
+    form.submit();
    });
   }
 

@@ -1,4 +1,4 @@
-import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, publishProblems, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, QUANTITY_MAX, QUANTITY_MIN, type SpecialGroup } from './specials.ts';
+import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, parseFeaturedOffers, serializeFeaturedOffers, publishProblems, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, QUANTITY_MAX, QUANTITY_MIN, FEATURED_TITLE_MAX, FEATURED_SUBTITLE_MAX, FEATURED_OFFER_NAME_MAX, FEATURED_NOTE_MAX, FEATURED_OFFERS_MAX, type SpecialGroup, type FeaturedOffer } from './specials.ts';
 
 interface Env { CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket }
 export class SpecialValidationError extends Error {}
@@ -37,9 +37,12 @@ function quantity(input: Obj): number {
   return value as number;
 }
 
-async function findOffer(db: D1Database, input: unknown): Promise<{ product_id: string; name: string; slug: string }> {
+type Offer = { product_id: string; name: string; slug: string };
+const lookupOffer = (db: D1Database, slug: string) =>
+  db.prepare('SELECT cl.product_id,p.name,cl.slug FROM catalog_latest cl JOIN products p ON p.id=cl.product_id JOIN publishings pb ON pb.id=cl.publishing_id WHERE cl.slug=? AND p.deleted_at IS NULL AND pb.deleted_at IS NULL').bind(slug).first<Offer>();
+async function findOffer(db: D1Database, input: unknown): Promise<Offer> {
   const slug = offerSlug(input);
-  const offer = await db.prepare('SELECT cl.product_id,p.name,cl.slug FROM catalog_latest cl JOIN products p ON p.id=cl.product_id JOIN publishings pb ON pb.id=cl.publishing_id WHERE cl.slug=? AND p.deleted_at IS NULL AND pb.deleted_at IS NULL').bind(slug).first<{product_id:string;name:string;slug:string}>();
+  const offer = await lookupOffer(db, slug);
   if (!offer) throw new SpecialValidationError(`Publicação não encontrada: ${slug}.`);
   return offer;
 }
@@ -90,7 +93,7 @@ export async function addSpecialOffer(env: Env, input: unknown): Promise<Obj> {
   const page=await env.CATALOG_DB.prepare('SELECT id,slug,status FROM special_pages WHERE id=?').bind(pageId).first<{id:number;slug:string;status:string}>();
   if (!page) throw new SpecialValidationError('Página especial não encontrada.');
   const component=await env.CATALOG_DB.prepare("SELECT id,config FROM special_components WHERE page_id=? AND type='shopping_list' ORDER BY position,id LIMIT 1").bind(pageId).first<{id:number;config:string}>();
-  if (!component) throw new SpecialValidationError('A página não possui um componente de lista de compras.');
+  if (!component) throw new SpecialValidationError('A página não possui um componente de lista de compras; esta ferramenta só adiciona itens a listas de compras.');
   const config=parseShoppingList(component.config), taken=new Set(config.groups.flatMap(g=>[g.id,...g.items.map(i=>i.id)]));
   let group=config.groups.find(g=>g.name.toLocaleLowerCase('pt-BR')===groupName.toLocaleLowerCase('pt-BR'));
   if (!group) { group={id:newId('g',taken),name:groupName,items:[]}; config.groups.push(group); }
@@ -135,13 +138,96 @@ export async function getSpecial(env:Env,input:unknown):Promise<Obj> {
     return {pages:pages.results.map(p=>({...p,total_items:totals.get(p.id)||0}))};
   }
   const page=await getPage(env,a), rows=await components(env,page.id);
-  const lists=rows.filter(r=>r.type==='shopping_list').map(r=>({component_id:r.id,...parseShoppingList(r.config)}));
-  const offers=await loadOffers(env,lists.flatMap(l=>l.groups.flatMap(g=>g.items.map(i=>i.product_id||''))));
-  const listsWithOffers=lists.map(l=>({...l,groups:l.groups.map(g=>({...g,items:g.items.map(i=>{
-    const offer=i.product_id?offers.get(i.product_id):null;
-    return {...i,publication:offer?{product_id:offer.product_id,slug:offer.slug,name:offer.name,store:offer.store_name,price:offer.price,state:offerState(offer),publish_on:offer.publish_on||null,url:`https://descontobom.com/promocao/${encodeURIComponent(offer.slug)}`}:i.product_id?{product_id:i.product_id,state:'unavailable'}:null};
-  })}))}));
-  return {...page,...pageLinks(page),note:listsWithOffers[0]?.note||'',groups:listsWithOffers.flatMap(l=>l.groups.map(g=>({...g,component_id:l.component_id}))),components:listsWithOffers};
+  const lists=rows.filter(r=>r.type==='shopping_list').map(r=>({component_id:r.id,position:r.position,...parseShoppingList(r.config)}));
+  const showcases=rows.filter(r=>r.type==='featured_offers').map(r=>({component_id:r.id,position:r.position,...parseFeaturedOffers(r.config)}));
+  const offers=await loadOffers(env,[...lists.flatMap(l=>l.groups.flatMap(g=>g.items.map(i=>i.product_id||''))),...showcases.flatMap(s=>s.offers.map(o=>o.product_id))]);
+  const publication=(productId:string|null)=>{
+    const offer=productId?offers.get(productId):null;
+    return offer?{product_id:offer.product_id,slug:offer.slug,name:offer.name,store:offer.store_name,price:offer.price,state:offerState(offer),publish_on:offer.publish_on||null,url:`https://descontobom.com/promocao/${encodeURIComponent(offer.slug)}`}:productId?{product_id:productId,state:'unavailable'}:null;
+  };
+  const listsWithOffers=lists.map(l=>({...l,groups:l.groups.map(g=>({...g,items:g.items.map(i=>({...i,publication:publication(i.product_id)}))}))}));
+  // `components` traz todos os componentes da página, na ordem; `note` e `groups` seguem sendo os da lista de compras.
+  const all=rows.map(row=>{
+    const list=listsWithOffers.find(l=>l.component_id===row.id);
+    if(list) return {type:row.type,...list};
+    const showcase=showcases.find(s=>s.component_id===row.id);
+    if(showcase) return {type:row.type,...showcase,offers:showcase.offers.map(o=>({...o,publication:publication(o.product_id)}))};
+    return {component_id:row.id,position:row.position,type:row.type};
+  });
+  return {...page,...pageLinks(page),note:listsWithOffers[0]?.note||'',groups:listsWithOffers.flatMap(l=>l.groups.map(g=>({...g,component_id:l.component_id}))),components:all};
+}
+
+/** Cria ou substitui uma vitrine de ofertas selecionadas. Sem component_id cria; com ele, reescreve a vitrine inteira. */
+export async function saveFeaturedOffers(env:Env,input:unknown):Promise<Obj> {
+  const a=object(input);
+  if(a.page_id==null) throw new SpecialValidationError('page_id é obrigatório.');
+  const page=await getPage(env,{page_id:a.page_id});
+  if(a.expected_updated_at!==undefined && (typeof a.expected_updated_at!=='string' || a.expected_updated_at!==page.updated_at)) throw new SpecialValidationError('A página foi alterada desde expected_updated_at. Consulte-a novamente antes de salvar.');
+  const title=field(a,'title',FEATURED_TITLE_MAX,true), subtitle=field(a,'subtitle',FEATURED_SUBTITLE_MAX);
+  if(!Array.isArray(a.offers) || !a.offers.length) throw new SpecialValidationError(`Informe de 1 a ${FEATURED_OFFERS_MAX} ofertas.`);
+  if(a.offers.length>FEATURED_OFFERS_MAX) throw new SpecialValidationError(`A vitrine aceita no máximo ${FEATURED_OFFERS_MAX} ofertas; vieram ${a.offers.length}.`);
+
+  // Todas as publicações são conferidas antes de qualquer gravação: um slug errado não deixa a vitrine pela metade.
+  const wanted:{product_id:string;name:string;note:string}[]=[], missing:string[]=[];
+  for(const raw of a.offers) {
+    const o=object(raw), name=field(o,'name',FEATURED_OFFER_NAME_MAX), note=field(o,'note',FEATURED_NOTE_MAX);
+    let slug=''; try { slug=offerSlug(o.publication); } catch { slug=''; }
+    const found=slug?await lookupOffer(env.CATALOG_DB,slug):null;
+    if(!found) { missing.push(slug || (typeof o.publication==='string' && o.publication.trim() ? o.publication.trim().slice(0,120) : '(publicação vazia)')); continue; }
+    wanted.push({product_id:String(found.product_id),name,note});
+  }
+  if(missing.length) throw new SpecialValidationError(`Nada foi gravado. ${missing.length===1?'Publicação não encontrada':'Publicações não encontradas'}: ${missing.join(', ')}.`);
+  const repeated=[...new Set(wanted.filter((o,i)=>wanted.findIndex(x=>x.product_id===o.product_id)!==i).map(o=>o.product_id))];
+  if(repeated.length) throw new SpecialValidationError(`Nada foi gravado. A mesma publicação aparece mais de uma vez na vitrine: ${repeated.join(', ')}.`);
+
+  const rows=await components(env,page.id);
+  let current:Component|null=null;
+  if(a.component_id!=null) {
+    const componentId=Number(a.component_id);
+    if(!Number.isSafeInteger(componentId) || componentId<1) throw new SpecialValidationError('component_id deve ser um identificador válido.');
+    const found=await env.CATALOG_DB.prepare('SELECT id,page_id,type,position,config FROM special_components WHERE id=?').bind(componentId).first<Component>();
+    if(!found) throw new SpecialValidationError(`Componente ${componentId} não encontrado.`);
+    if(found.page_id!==page.id) throw new SpecialValidationError(`O componente ${componentId} pertence à página ${found.page_id}, não à página ${page.id}.`);
+    if(found.type!=='featured_offers') throw new SpecialValidationError(`O componente ${componentId} é do tipo "${found.type}"; esta ferramenta só edita componentes de ofertas selecionadas.`);
+    current=found;
+  }
+  const others=rows.filter(row=>row.id!==current?.id);
+  let position:number|null=null;
+  if(a.position!=null) {
+    if(!Number.isInteger(a.position) || (a.position as number)<0 || (a.position as number)>others.length) throw new SpecialValidationError(`position deve ser um inteiro de 0 a ${others.length}.`);
+    position=a.position as number;
+  }
+  const at=position ?? (current?Math.max(0,rows.findIndex(row=>row.id===current!.id)):others.length);
+
+  // Ids preservados pelo product_id: reordenar, renomear ou trocar o motivo não muda a identidade da oferta.
+  const previous=current?parseFeaturedOffers(current.config):null;
+  const byProduct=new Map((previous?.offers||[]).map(o=>[o.product_id,o.id]));
+  const taken=new Set((previous?.offers||[]).map(o=>o.id));
+  const offers:FeaturedOffer[]=wanted.map(o=>({id:byProduct.get(o.product_id) ?? newId('o',taken),product_id:o.product_id,name:o.name,note:o.note}));
+  const config=serializeFeaturedOffers({title,subtitle,offers});
+
+  // Toda gravação depende de a página continuar na versão lida: nada se aplica se outra edição entrou no meio.
+  const now=nextUpdatedAt(page.updated_at), fresh='EXISTS(SELECT 1 FROM special_pages WHERE id=? AND updated_at=?)';
+  const statements=others.map((row,index)=>({row,target:index<at?index:index+1}))
+    .filter(({row,target})=>row.position!==target)
+    .map(({row,target})=>env.CATALOG_DB.prepare(`UPDATE special_components SET position=?,updated_at=? WHERE id=? AND page_id=? AND ${fresh}`).bind(target,now,row.id,page.id,page.id,page.updated_at));
+  const writeIndex=statements.length;
+  statements.push(current
+    ? env.CATALOG_DB.prepare(`UPDATE special_components SET config=?,position=?,updated_at=? WHERE id=? AND page_id=? AND config=? AND ${fresh}`).bind(config,at,now,current.id,page.id,current.config,page.id,page.updated_at)
+    : env.CATALOG_DB.prepare("INSERT INTO special_components(page_id,type,position,config,created_at,updated_at) SELECT id,'featured_offers',?,?,?,? FROM special_pages WHERE id=? AND updated_at=?").bind(at,config,now,now,page.id,page.updated_at));
+  statements.push(env.CATALOG_DB.prepare('UPDATE special_pages SET updated_at=? WHERE id=? AND updated_at=?').bind(now,page.id,page.updated_at));
+  const results=await env.CATALOG_DB.batch(statements);
+  if(!results[writeIndex].meta.changes || !results[results.length-1].meta.changes) throw new SpecialValidationError('A página foi alterada simultaneamente. Consulte-a novamente antes de salvar.');
+  const componentId=current?current.id:Number(results[writeIndex].meta.last_row_id);
+
+  const catalog=await loadOffers(env,offers.map(o=>o.product_id));
+  return {page_id:page.id,component_id:componentId,position:at,type:'featured_offers',title,subtitle,created:!current,updated_at:now,
+    offers:offers.map(o=>{
+      const offer=catalog.get(o.product_id);
+      return {id:o.id,product_id:o.product_id,name:o.name,note:o.note,
+        publication:offer?{slug:offer.slug,name:offer.name,store:offer.store_name,price:offer.price,state:offerState(offer),url:`https://descontobom.com/promocao/${encodeURIComponent(offer.slug)}`}:null};
+    }),
+    ...pageLinks(page)};
 }
 const EDIT_FIELDS:Record<string,number>={title:120,description:600,label:40,notice:300,background_color:7,hero_image_alt:160,seo_title:70,seo_description:200,og_title:90,og_description:200};
 export async function updateSpecial(env:Env,input:unknown):Promise<Obj> {
@@ -204,6 +290,7 @@ export async function uploadSpecialImage(env:Env,input:unknown):Promise<Obj> {
   if(oldKey && old!==url) await env.CATEGORY_MEDIA.delete(oldKey).catch(()=>console.error('Falha ao remover imagem antiga de especial'));
   return {page_id:page.id,kind,url,width:checked.file.width,height:checked.file.height,size:bytes.length,updated_at:now};
 }
+/** Só mexe em listas de compras: a vitrine de ofertas selecionadas tem a ferramenta dela. */
 export async function saveSpecialItem(env:Env,input:unknown):Promise<Obj> {
   const a=object(input); if(!Object.hasOwn(a,'description')) throw new SpecialValidationError('description é obrigatório; use texto vazio se necessário.');
   const page=await getPage(env,{page_id:a.page_id}),groupName=field(a,'group_name',80,true),name=field(a,'name',120,true),description=field(a,'description',300),itemId=field(a,'item_id',40);

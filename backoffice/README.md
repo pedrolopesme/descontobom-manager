@@ -87,12 +87,16 @@ removida do catálogo ou oferta expirada). Toda página nasce **rascunho**: no s
 "Voltar para rascunho" tira a página do ar sem apagar nada (não existe exclusão). Trocar o endereço de uma página publicada
 pede confirmação: o link antigo deixa de funcionar.
 
-Cada página é montada com **componentes**, que podem ser adicionados, reordenados e removidos. Hoje existe só **Lista de
-compras**: grupos de itens, cada item com nome curto, descrição opcional e, se quiser, uma publicação fixada — buscada por nome
-ou colando a URL `/promocao/<slug>`, mostrando foto, nome, loja, preço e estado da oferta. Dá para trocar a publicação sem
-perder o item, e itens com publicação expirada ou removida aparecem destacados. Os identificadores de grupo e item **nunca
-mudam** ao editar ou reordenar: o site guarda o "já tenho" de cada visitante por esses ids. Imagens (topo e Open Graph,
-1200×630) vão para o R2 `CATEGORY_MEDIA` na pasta `especiais/`, servidas em `/midia/especiais/<arquivo>`.
+Cada página é montada com **componentes**, que podem ser adicionados, reordenados, removidos e repetidos à vontade. A **Lista de
+compras** tem grupos de itens, cada item com nome curto, descrição opcional e, se quiser, uma publicação fixada — buscada por nome
+ou colando a URL `/promocao/<slug>`, mostrando foto, nome, loja, preço e estado da oferta. Dá para trocar a publicação sem perder
+o item, e itens com publicação expirada ou removida aparecem destacados. **Ofertas selecionadas** é uma vitrine com título próprio
+(obrigatório) e subtítulo opcional: até 12 publicações escolhidas à mão, cada uma com nome curto opcional (vazio usa o nome do
+produto) e o motivo da escolha em até 80 caracteres. A mesma publicação não entra duas vezes; as ofertas são adicionadas pela
+busca ou pela seleção múltipla e reordenadas pelas setas ou arrastando. Publicar exige ao menos 1 item de lista ou 1 oferta de
+vitrine. Os identificadores de grupo, item e oferta **nunca mudam** ao editar ou reordenar: o site guarda o "já tenho" de cada
+visitante por esses ids. Imagens (topo e Open Graph, 1200×630) vão para o R2 `CATEGORY_MEDIA` na pasta `especiais/`, servidas em
+`/midia/especiais/<arquivo>`.
 
 A migração `0008_special_pages.sql` (aplicada pelo deploy) cria `special_pages` e `special_components` no D1 do catálogo;
 o formato do JSON de configuração está em `site/docs/SCHEMA.md`.
@@ -137,7 +141,8 @@ A edição de páginas especiais também está disponível pelas ferramentas:
 - `obter_pagina_especial`: lista as páginas ou retorna dados, grupos, itens e ofertas por ID ou slug.
 - `atualizar_pagina_especial`: modifica parcialmente textos, nota, cor e SEO; `expected_updated_at` protege contra alterações concorrentes. Slug e status não são alterados.
 - `enviar_imagem_especial`: envia `content` em base64, sem `data:`, para o topo (`hero`) ou Open Graph (`og`). Aplica os mesmos limites de formato e dimensões do editor; `alt` é aceito somente para `hero`.
-- `salvar_item_pagina_especial`: cria ou edita um item; conserva `item_id` e permite vincular ou desvincular a publicação.
+- `salvar_item_pagina_especial`: cria ou edita um item; conserva `item_id` e permite vincular ou desvincular a publicação. Age apenas em listas de compras.
+- `salvar_ofertas_selecionadas_pagina_especial`: cria ou reescreve uma vitrine **Ofertas selecionadas**. Recebe `page_id`, `title`, `subtitle` opcional e `offers` (até 12 itens `{publication, name?, note?}`, sem repetir publicação). Sem `component_id` cria o componente no fim da página ou na `position` pedida; com `component_id` substitui título, subtítulo e a lista inteira na ordem enviada, preservando o `id` das ofertas que continuam na vitrine. Se alguma publicação não existir, nada é gravado e a mensagem diz quais faltaram. `expected_updated_at` protege contra alterações concorrentes.
 - `buscar_publicacoes`: pesquisa ofertas por texto ou endereço, com loja e limite opcionais (até 20).
 - `buscar_publicacoes_catalogo`: lista as publicações atuais, com filtros opcionais combináveis `q` (nome), `category` (slug ou ID), `tags` (até 8 slugs, todas obrigatórias) e `status` (`active` ou `expired`, valor gravado). A resposta traz `state` calculado pela validade e pela última conferência, que pode diferir de `status`. `limit` vai de 1 a 20; envie `next_cursor` como `cursor` com os mesmos filtros para continuar. Busca textual usa FTS e os demais filtros aproveitam os índices existentes, sem criar tabelas.
 

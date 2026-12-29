@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
   applyShoppingList, checkSpecialMedia, isValidSlug, moveById, normalizeSlug, offerState, parsePromotionSlug,
   parseQuantity, parseShoppingList, publishProblems, serializeShoppingList, specialKeyFromUrl, specialMediaKey, specialMediaUrl,
-  COMPONENT_KINDS, EXPIRE_AFTER_MS, OG_HEIGHT, OG_WIDTH, STALE_AFTER_MS,
+  applyFeaturedOffers, addOffersToFeatured, parseFeaturedOffers, serializeFeaturedOffers,
+  COMPONENT_KINDS, EXPIRE_AFTER_MS, FEATURED_OFFERS_MAX, OG_HEIGHT, OG_WIDTH, STALE_AFTER_MS,
 } from '../src/specials.ts';
 
 const png = (w, h, extra = 0) => { const b = new Uint8Array(33 + extra); b.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]); new DataView(b.buffer).setUint32(16, w); new DataView(b.buffer).setUint32(20, h); return b; };
@@ -130,6 +131,7 @@ test('ações da lista: criar grupo e item, com nome vindo da publicação', () 
   assert.notEqual(added.groups[0].items[0].id, groupId);
 
   const noted = apply(added, 'nota', { note: 'Lista da escola' });
+  assert.equal(applyShoppingList(added, 'vitrine-salvar', { title: 'T' }), null, 'ação da vitrine não é da lista de compras');
   assert.equal(noted.note, 'Lista da escola');
   assert.deepEqual(COMPONENT_KINDS.shopping_list.items(noted).map(i => i.name), ['Caderno 10 matérias']);
 
@@ -210,6 +212,118 @@ test('arrastar e soltar: item muda de grupo e de posição sem perder o id', () 
   assert.deepEqual(applyShoppingList(config, 'item-realocar', { item_id: 'i_a', group_id: 'g9', posicao: '0' }), { error: 'Grupo de destino não encontrado.' });
 });
 
+
+const vitrine = (offers, title = 'Escolhas do nosso time', subtitle = '') => ({ title, subtitle, offers });
+const applyVitrine = (config, action, values) => {
+  const result = applyFeaturedOffers(config, action, values);
+  assert.ok(result && 'config' in result, `esperava sucesso, veio ${JSON.stringify(result)}`);
+  return result.config;
+};
+
+test('vitrine: config antiga ou inválida vira vitrine vazia e descarta oferta sem publicação', () => {
+  for (const bad of ['{quebrado', '', null, '[1,2]', '{"title":42,"offers":"nenhuma"}']) {
+    assert.deepEqual(parseFeaturedOffers(bad), { title: '', subtitle: '', offers: [] }, `entrada: ${String(bad)}`);
+  }
+  const parsed = parseFeaturedOffers(JSON.stringify({
+    title: '  Escolhas  do nosso time ', subtitle: 'Separados à mão',
+    offers: [
+      { id: 'o_8aq1zp', product_id: '118c4fce', name: 'Mochila de rodinhas reforçada', note: 'Cabe caderno universitário e notebook' },
+      { id: 'o_sem_pub' },                       // sem product_id: o site não teria o que mostrar
+      { product_id: '118c4fce', name: 'Repetida' }, // mesmo produto duas vezes
+      { product_id: 'outro' },                   // sem id: ganha um
+      { id: 'id inválido!', product_id: 'terceiro' },
+      'lixo',
+    ],
+  }));
+  assert.equal(parsed.title, 'Escolhas do nosso time');
+  assert.equal(parsed.subtitle, 'Separados à mão');
+  assert.deepEqual(parsed.offers.map(o => o.product_id), ['118c4fce', 'outro', 'terceiro']);
+  assert.deepEqual(parsed.offers[0], { id: 'o_8aq1zp', product_id: '118c4fce', name: 'Mochila de rodinhas reforçada', note: 'Cabe caderno universitário e notebook' });
+  assert.match(parsed.offers[1].id, /^o_[0-9a-z]+$/, 'oferta sem id ganha um id novo');
+  assert.match(parsed.offers[2].id, /^o_/, 'id fora do formato é substituído');
+  // Config com mais de 12 ofertas é cortada na leitura, nunca derruba a página.
+  const demais = parseFeaturedOffers(JSON.stringify({ title: 'T', offers: Array.from({ length: 20 }, (_, n) => ({ product_id: `p${n}` })) }));
+  assert.equal(demais.offers.length, FEATURED_OFFERS_MAX);
+  // Textos longos são cortados nos limites do contrato.
+  const cortado = parseFeaturedOffers({ title: 'T'.repeat(200), subtitle: 'S'.repeat(300), offers: [{ product_id: 'p', name: 'N'.repeat(200), note: 'M'.repeat(200) }] });
+  assert.deepEqual([cortado.title.length, cortado.subtitle.length, cortado.offers[0].name.length, cortado.offers[0].note.length], [80, 160, 120, 80]);
+});
+
+test('vitrine: só grava o que tem valor e a ida e volta preserva tudo', () => {
+  const config = vitrine([
+    { id: 'o_1', product_id: 'p1', name: 'Mochila', note: 'Cabe notebook' },
+    { id: 'o_2', product_id: 'p2', name: '', note: '' },
+  ]);
+  const json = JSON.parse(serializeFeaturedOffers(config));
+  assert.deepEqual(json, { title: 'Escolhas do nosso time', offers: [{ id: 'o_1', product_id: 'p1', name: 'Mochila', note: 'Cabe notebook' }, { id: 'o_2', product_id: 'p2' }] });
+  assert.equal(json.subtitle, undefined, 'subtítulo vazio fica fora do JSON');
+  assert.deepEqual(parseFeaturedOffers(serializeFeaturedOffers(config)), config);
+  assert.equal(JSON.parse(serializeFeaturedOffers(vitrine([], 'T', 'Sub'))).subtitle, 'Sub');
+});
+
+test('vitrine: reordenar, renomear e mudar o motivo nunca mudam o id da oferta', () => {
+  const config = vitrine([
+    { id: 'o_a', product_id: 'p1', name: 'A', note: 'motivo A' },
+    { id: 'o_b', product_id: 'p2', name: 'B', note: '' },
+    { id: 'o_c', product_id: 'p3', name: '', note: '' },
+  ]);
+  const ids = cfg => cfg.offers.map(o => o.id);
+
+  assert.deepEqual(ids(applyVitrine(config, 'vitrine-oferta-mover', { offer_id: 'o_c', direcao: '-1' })), ['o_a', 'o_c', 'o_b']);
+  assert.deepEqual(ids(applyVitrine(config, 'vitrine-oferta-realocar', { offer_id: 'o_a', posicao: '2' })), ['o_b', 'o_c', 'o_a']);
+  assert.deepEqual(ids(applyVitrine(config, 'vitrine-oferta-realocar', { offer_id: 'o_c', posicao: '0' })), ['o_c', 'o_a', 'o_b']);
+  // Posição ausente, grande demais ou negativa não derruba a vitrine.
+  assert.deepEqual(ids(applyVitrine(config, 'vitrine-oferta-realocar', { offer_id: 'o_a' })), ['o_b', 'o_c', 'o_a']);
+  assert.deepEqual(ids(applyVitrine(config, 'vitrine-oferta-realocar', { offer_id: 'o_a', posicao: '99' })), ['o_b', 'o_c', 'o_a']);
+  assert.deepEqual(ids(applyVitrine(config, 'vitrine-oferta-realocar', { offer_id: 'o_a', posicao: '-3' })), ['o_a', 'o_b', 'o_c']);
+
+  const renomeada = applyVitrine(config, 'vitrine-oferta-salvar', { offer_id: 'o_a', name: 'Mochila nova', note: 'Outro motivo' });
+  assert.deepEqual(renomeada.offers[0], { id: 'o_a', product_id: 'p1', name: 'Mochila nova', note: 'Outro motivo' });
+  assert.deepEqual(ids(renomeada), ids(config));
+  // Apagar o nome curto é válido: o site volta a usar o nome do produto.
+  assert.equal(applyVitrine(config, 'vitrine-oferta-salvar', { offer_id: 'o_a', name: '', note: '' }).offers[0].name, '');
+
+  assert.deepEqual(ids(applyVitrine(config, 'vitrine-oferta-remover', { offer_id: 'o_b' })), ['o_a', 'o_c']);
+  for (const action of ['vitrine-oferta-salvar', 'vitrine-oferta-mover', 'vitrine-oferta-realocar', 'vitrine-oferta-remover']) {
+    assert.deepEqual(applyFeaturedOffers(config, action, { offer_id: 'o_x', name: 'x' }), { error: 'Oferta não encontrada.' }, action);
+  }
+  assert.equal(applyFeaturedOffers(config, 'item-mover', { item_id: 'i_1' }), null, 'ação de outro tipo não é desta vitrine');
+});
+
+test('vitrine: título obrigatório, publicação única e teto de 12', () => {
+  const blank = COMPONENT_KINDS.featured_offers.blank();
+  assert.deepEqual(blank, { title: '', subtitle: '', offers: [] });
+
+  const comTitulo = applyVitrine(blank, 'vitrine-salvar', { title: '  Escolhas do nosso time  ', subtitle: ' Produtos que separamos à mão ' });
+  assert.equal(comTitulo.title, 'Escolhas do nosso time');
+  assert.equal(comTitulo.subtitle, 'Produtos que separamos à mão');
+  assert.deepEqual(applyFeaturedOffers(comTitulo, 'vitrine-salvar', { title: '   ' }), { error: 'Dê um título à vitrine (ex.: "Escolhas do nosso time").' });
+  assert.equal(applyVitrine(comTitulo, 'vitrine-salvar', { title: 'Outro' }).subtitle, '', 'subtítulo some quando o campo vem vazio');
+
+  const uma = applyVitrine(comTitulo, 'vitrine-oferta-adicionar', { product_id: 'p1', note: 'Cabe caderno universitário' });
+  assert.deepEqual(uma.offers.map(o => [o.product_id, o.name, o.note]), [['p1', '', 'Cabe caderno universitário']]);
+  assert.match(uma.offers[0].id, /^o_[0-9a-z]+$/);
+  assert.deepEqual(applyFeaturedOffers(uma, 'vitrine-oferta-adicionar', { product_id: 'p1' }), { error: 'Esta publicação já está na vitrine.' });
+  assert.deepEqual(applyFeaturedOffers(uma, 'vitrine-oferta-adicionar', { product_id: ' ' }), { error: 'Escolha uma publicação na busca ou informe o endereço /promocao/<slug>.' });
+
+  // Teto de 12, tanto uma a uma quanto na seleção múltipla.
+  let cheia = comTitulo;
+  for (let n = 0; n < FEATURED_OFFERS_MAX; n++) cheia = applyVitrine(cheia, 'vitrine-oferta-adicionar', { product_id: `p${n}` });
+  assert.equal(cheia.offers.length, FEATURED_OFFERS_MAX);
+  assert.deepEqual(applyFeaturedOffers(cheia, 'vitrine-oferta-adicionar', { product_id: 'extra' }), { error: 'A vitrine aceita no máximo 12 ofertas.' });
+  assert.equal(new Set(cheia.offers.map(o => o.id)).size, FEATURED_OFFERS_MAX, 'ids não se repetem');
+
+  const emLote = addOffersToFeatured(uma, [{ product_id: 'p1', name: 'Já está' }, { product_id: 'p2', name: 'Nova' }]);
+  assert.deepEqual([emLote.added, emLote.skipped], [1, 1]);
+  assert.deepEqual(emLote.config.offers.map(o => o.product_id), ['p1', 'p2']);
+  assert.equal(emLote.config.offers[0].id, uma.offers[0].id, 'a oferta que já estava mantém o id');
+  assert.deepEqual(addOffersToFeatured(cheia, [{ product_id: 'extra', name: 'Extra' }]), { error: 'A vitrine aceita no máximo 12 ofertas; remova alguma antes de adicionar outras.' });
+
+  // O contrato do tipo conta as ofertas como itens da página (publicar exige ao menos um).
+  assert.deepEqual(COMPONENT_KINDS.featured_offers.items(uma).map(i => [i.product_id, i.quantity]), [['p1', 1]]);
+  assert.equal(publishProblems({ title: 'T', slug: 'volta', description: 'x', items: COMPONENT_KINDS.featured_offers.items(uma).length }).length, 0);
+  assert.equal(COMPONENT_KINDS.featured_offers.parse(COMPONENT_KINDS.featured_offers.serialize(uma)).offers[0].id, uma.offers[0].id);
+});
 
 test('imagens: topo largo o bastante e og exatamente 1200×630', async () => {
   assert.equal(checkSpecialMedia('hero', jpeg(1600, 600)).ok, true);

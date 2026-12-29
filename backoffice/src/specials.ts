@@ -128,8 +128,10 @@ export type SpecialGroup = { id: string; name: string; items: SpecialItem[] };
 export type ShoppingListConfig = { note: string; groups: SpecialGroup[] };
 
 const ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
-/** Id curto e estável de grupo/item. Gerado uma vez: renomear, reordenar ou trocar a publicação nunca o muda. */
-export function newId(prefix: 'g' | 'i', taken: Set<string> = new Set()): string {
+/** g = grupo, i = item da lista de compras, o = oferta de uma vitrine. */
+export type IdPrefix = 'g' | 'i' | 'o';
+/** Id curto e estável de grupo/item/oferta. Gerado uma vez: renomear, reordenar ou trocar a publicação nunca o muda. */
+export function newId(prefix: IdPrefix, taken: Set<string> = new Set()): string {
   for (let attempt = 0; ; attempt++) {
     const bytes = crypto.getRandomValues(new Uint8Array(5));
     const id = prefix + '_' + Array.from(bytes, b => b.toString(36).padStart(2, '0')).join('').slice(0, 6);
@@ -137,7 +139,7 @@ export function newId(prefix: 'g' | 'i', taken: Set<string> = new Set()): string
     if (attempt > 50) { const fallback = `${prefix}_${Date.now().toString(36)}${attempt}`; taken.add(fallback); return fallback; }
   }
 }
-const keepId = (value: unknown, prefix: 'g' | 'i', taken: Set<string>): string => {
+const keepId = (value: unknown, prefix: IdPrefix, taken: Set<string>): string => {
   const id = typeof value === 'string' ? value.trim() : '';
   if (id && ID_RE.test(id) && !taken.has(id)) { taken.add(id); return id; }
   return newId(prefix, taken);
@@ -323,6 +325,106 @@ const replaceItem = (groups: SpecialGroup[], groupIndex: number, itemId: string,
   return next;
 };
 
+/* -------------------------------------------------- ofertas selecionadas */
+
+export const FEATURED_TITLE_MAX = 80, FEATURED_SUBTITLE_MAX = 160, FEATURED_OFFER_NAME_MAX = 120, FEATURED_NOTE_MAX = 80, FEATURED_OFFERS_MAX = 12;
+/** Uma oferta escolhida à mão. `name` vazio = o site usa o nome do produto; `note` é o motivo da escolha. */
+export type FeaturedOffer = { id: string; product_id: string; name: string; note: string };
+export type FeaturedOffersConfig = { title: string; subtitle: string; offers: FeaturedOffer[] };
+
+/** Mesma garantia de `parseShoppingList`: config quebrada nunca lança, vira vitrine vazia. */
+export function parseFeaturedOffers(raw: unknown): FeaturedOffersConfig {
+  const source = typeof raw === 'string' ? safeJson(raw) : raw;
+  const obj = source && typeof source === 'object' && !Array.isArray(source) ? source as Record<string, unknown> : {};
+  const taken = new Set<string>(), seen = new Set<string>(), offers: FeaturedOffer[] = [];
+  for (const rawOffer of Array.isArray(obj.offers) ? obj.offers : []) {
+    if (!rawOffer || typeof rawOffer !== 'object' || Array.isArray(rawOffer)) continue;
+    if (offers.length >= FEATURED_OFFERS_MAX) break;
+    const offer = rawOffer as Record<string, unknown>;
+    const productId = typeof offer.product_id === 'string' ? offer.product_id.trim().slice(0, 120) : '';
+    // Sem publicação não há o que mostrar; repetida, o site exibiria o mesmo produto duas vezes.
+    if (!productId || seen.has(productId)) continue;
+    seen.add(productId);
+    offers.push({ id: keepId(offer.id, 'o', taken), product_id: productId, name: text(offer.name, FEATURED_OFFER_NAME_MAX), note: text(offer.note, FEATURED_NOTE_MAX) });
+  }
+  return { title: text(obj.title, FEATURED_TITLE_MAX), subtitle: text(obj.subtitle, FEATURED_SUBTITLE_MAX), offers };
+}
+
+export function serializeFeaturedOffers(config: FeaturedOffersConfig): string {
+  return JSON.stringify({
+    title: config.title,
+    ...(config.subtitle ? { subtitle: config.subtitle } : {}),
+    offers: config.offers.map(o => ({ id: o.id, product_id: o.product_id, ...(o.name ? { name: o.name } : {}), ...(o.note ? { note: o.note } : {}) })),
+  });
+}
+
+const featuredItem = (offer: FeaturedOffer): SpecialItem => ({ id: offer.id, name: offer.name, description: '', product_id: offer.product_id, quantity: 1 });
+
+/** Ações da vitrine. `values.product_id` já vem resolvido pelo servidor, como na lista de compras. */
+export function applyFeaturedOffers(config: FeaturedOffersConfig, action: string, values: Record<string, string>): ApplyResult {
+  const offerId = String(values.offer_id || '');
+  const index = config.offers.findIndex(offer => offer.id === offerId);
+  const direction: -1 | 1 = values.direcao === '-1' ? -1 : 1;
+
+  switch (action) {
+    case 'vitrine-salvar': {
+      const title = text(values.title, FEATURED_TITLE_MAX);
+      if (!title) return { error: 'Dê um título à vitrine (ex.: "Escolhas do nosso time").' };
+      return { config: { ...config, title, subtitle: text(values.subtitle, FEATURED_SUBTITLE_MAX) } };
+    }
+    case 'vitrine-oferta-salvar': {
+      if (index < 0) return { error: 'Oferta não encontrada.' };
+      const offers = config.offers.slice();
+      // Id e publicação preservados: só o texto muda.
+      offers[index] = { ...offers[index], name: text(values.name, FEATURED_OFFER_NAME_MAX), note: text(values.note, FEATURED_NOTE_MAX) };
+      return { config: { ...config, offers } };
+    }
+    case 'vitrine-oferta-mover':
+      if (index < 0) return { error: 'Oferta não encontrada.' };
+      return { config: { ...config, offers: moveById(config.offers, offerId, direction) } };
+    // Arrastar e soltar: sem grupos, a vitrine só reordena.
+    case 'vitrine-oferta-realocar': {
+      if (index < 0) return { error: 'Oferta não encontrada.' };
+      const offers = config.offers.filter(offer => offer.id !== offerId);
+      const asked = Number.parseInt(String(values.posicao ?? ''), 10);
+      const at = Number.isInteger(asked) ? Math.min(Math.max(asked, 0), offers.length) : offers.length;
+      offers.splice(at, 0, config.offers[index]);
+      return { config: { ...config, offers } };
+    }
+    case 'vitrine-oferta-remover':
+      if (index < 0) return { error: 'Oferta não encontrada.' };
+      return { config: { ...config, offers: config.offers.filter(offer => offer.id !== offerId) } };
+    case 'vitrine-oferta-adicionar': {
+      const productId = String(values.product_id || '').trim();
+      if (!productId) return { error: 'Escolha uma publicação na busca ou informe o endereço /promocao/<slug>.' };
+      if (config.offers.some(offer => offer.product_id === productId)) return { error: 'Esta publicação já está na vitrine.' };
+      if (config.offers.length >= FEATURED_OFFERS_MAX) return { error: `A vitrine aceita no máximo ${FEATURED_OFFERS_MAX} ofertas.` };
+      const taken = new Set(config.offers.map(offer => offer.id));
+      const offer: FeaturedOffer = { id: newId('o', taken), product_id: productId, name: text(values.name, FEATURED_OFFER_NAME_MAX), note: text(values.note, FEATURED_NOTE_MAX) };
+      return { config: { ...config, offers: [...config.offers, offer] } };
+    }
+    default:
+      return null;
+  }
+}
+
+/** Adiciona ofertas na ordem selecionada, sem repetir produto e sem passar do teto da vitrine. */
+export function addOffersToFeatured(config: FeaturedOffersConfig, offers: Pick<OfferRow, 'product_id' | 'name'>[]): { config: FeaturedOffersConfig; added: number; skipped: number } | { error: string } {
+  const existing = new Set(config.offers.map(offer => offer.product_id));
+  const taken = new Set(config.offers.map(offer => offer.id));
+  const next = [...config.offers]; let added = 0, skipped = 0;
+  for (const offer of offers) {
+    const productId = String(offer.product_id || '');
+    if (!productId) return { error: 'Uma publicação não tem dados suficientes para ser adicionada.' };
+    if (existing.has(productId)) { skipped++; continue; }
+    if (next.length >= FEATURED_OFFERS_MAX) return { error: `A vitrine aceita no máximo ${FEATURED_OFFERS_MAX} ofertas; remova alguma antes de adicionar outras.` };
+    existing.add(productId);
+    next.push({ id: newId('o', taken), product_id: productId, name: '', note: '' });
+    added++;
+  }
+  return { config: { ...config, offers: next }, added, skipped };
+}
+
 export const COMPONENT_KINDS: Record<string, ComponentKind> = {
   shopping_list: {
     label: 'Lista de compras',
@@ -333,6 +435,16 @@ export const COMPONENT_KINDS: Record<string, ComponentKind> = {
     items: config => (config as ShoppingListConfig).groups.flatMap(g => g.items),
     apply: (config, action, values) => applyShoppingList(config as ShoppingListConfig, action, values),
     render: (config, ctx) => renderShoppingList(config as ShoppingListConfig, ctx),
+  },
+  featured_offers: {
+    label: 'Ofertas selecionadas',
+    hint: `Vitrine com título próprio: até ${FEATURED_OFFERS_MAX} ofertas escolhidas à mão, cada uma com o motivo da escolha.`,
+    blank: () => ({ title: '', subtitle: '', offers: [] } satisfies FeaturedOffersConfig),
+    parse: raw => parseFeaturedOffers(raw),
+    serialize: config => serializeFeaturedOffers(config as FeaturedOffersConfig),
+    items: config => (config as FeaturedOffersConfig).offers.map(featuredItem),
+    apply: (config, action, values) => applyFeaturedOffers(config as FeaturedOffersConfig, action, values),
+    render: (config, ctx) => renderFeaturedOffers(config as FeaturedOffersConfig, ctx),
   },
 };
 export const componentKind = (type: string): ComponentKind | null => Object.prototype.hasOwnProperty.call(COMPONENT_KINDS, type) ? COMPONENT_KINDS[type] : null;
@@ -346,7 +458,8 @@ export function publishProblems(page: PublishInput): string[] {
   if (!String(page.title || '').trim()) problems.push('Informe o título (H1) da página.');
   if (!isValidSlug(String(page.slug || ''))) problems.push('Informe um endereço (slug) válido, como "volta-as-aulas".');
   if (!String(page.description || '').trim()) problems.push('Escreva a descrição do topo.');
-  if (!page.items) problems.push('Adicione ao menos 1 item em algum grupo.');
+  // "Item" aqui é item de lista de compras ou oferta de vitrine: uma página só com vitrine também publica.
+  if (!page.items) problems.push('Adicione ao menos 1 item ou oferta em algum componente.');
   return problems;
 }
 
@@ -508,7 +621,7 @@ details.sp-panel[open]>summary{margin-bottom:14px}
 .sp-thumb img{width:100%;height:100%;object-fit:contain}
 .sp-item-main{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .sp-item-main input[name=name]{flex:1 1 190px;min-width:0}
-.sp-item-main input[name=description]{flex:1 1 150px;min-width:0;font-weight:400;font-size:13px}
+.sp-item-main input[name=description],.sp-item-main input[name=note]{flex:1 1 150px;min-width:0;font-weight:400;font-size:13px}
 .sp-item-main input[name=quantity]{flex:0 0 68px;width:68px;text-align:center}
 .sp-qty-total{display:inline-block;margin-left:8px;color:#4b4459;font-size:13px}
 .sp-offer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:#6f687a;margin:8px 0 0}
@@ -634,14 +747,14 @@ function offerSummary(item: SpecialItem, offers: Map<string, OfferRow>, now: Dat
   };
 }
 
-function renderShoppingList(config: ShoppingListConfig, ctx: RenderContext): string {
-  const hidden = `<input type="hidden" name="component_id" value="${ctx.componentId}">`;
-  // Campo de busca de publicação (o JS transforma em lista de resultados; sem JS, aceita /promocao/<slug>).
-  const searchField = (label: string, placeholder: string) =>
-    `<span class="sp-search"><input type="text" name="promocao" placeholder="${esc(placeholder)}" aria-label="${esc(label)}" data-search-input autocomplete="off">
+// Campo de busca de publicação (o JS transforma em lista de resultados; sem JS, aceita /promocao/<slug>).
+const searchField = (label: string, placeholder: string) =>
+  `<span class="sp-search"><input type="text" name="promocao" placeholder="${esc(placeholder)}" aria-label="${esc(label)}" data-search-input autocomplete="off">
 <button type="button" class="sp-btn icon" data-search-go title="Buscar publicação" aria-label="Buscar publicação" hidden>${ICON.search}</button>
 <div class="sp-results" data-search-results hidden></div></span>`;
 
+function renderShoppingList(config: ShoppingListConfig, ctx: RenderContext): string {
+  const hidden = `<input type="hidden" name="component_id" value="${ctx.componentId}">`;
   const groups = config.groups.map((group, index) => {
     const items = group.items.map((item, itemIndex) => {
       const summary = offerSummary(item, ctx.offers, ctx.now);
@@ -707,6 +820,59 @@ ${groups || '<div class="sp-empty" style="margin-top:14px"><strong>Nenhum grupo 
 <form method="post" class="sp-tools" style="margin-top:14px">${hidden}<input type="hidden" name="acao" value="grupo-adicionar">
 <input type="text" name="name" maxlength="${GROUP_NAME_MAX}" placeholder="Nome do novo grupo" required aria-label="Nome do novo grupo" style="max-width:280px">
 <button class="sp-btn primary">${ICON.plus} Criar grupo</button></form>`;
+}
+
+function renderFeaturedOffers(config: FeaturedOffersConfig, ctx: RenderContext): string {
+  const hidden = `<input type="hidden" name="component_id" value="${ctx.componentId}">`;
+  // Um contêiner de drop por componente: o JS usa esse nome para saber que a oferta não mudou de lugar.
+  const dropGroup = `v${ctx.componentId}`;
+  const full = config.offers.length >= FEATURED_OFFERS_MAX;
+
+  const offers = config.offers.map((offer, index) => {
+    const summary = offerSummary(featuredItem(offer), ctx.offers, ctx.now);
+    const fields = `${hidden}<input type="hidden" name="offer_id" value="${esc(offer.id)}">`;
+    const label = offer.name || ctx.offers.get(offer.product_id)?.name || 'esta oferta';
+    return `<li class="sp-item${summary.alert ? ' alert' : ''}" data-item="${esc(offer.id)}" data-group="${dropGroup}">
+<span class="sp-thumb">${summary.picture ? `<img src="${esc(summary.picture)}" alt="" loading="lazy">` : ICON.image}</span>
+<div>
+<form method="post" class="sp-item-main" data-dirty-form>${fields}<input type="hidden" name="acao" value="vitrine-oferta-salvar">
+<input type="text" name="name" value="${esc(offer.name)}" maxlength="${FEATURED_OFFER_NAME_MAX}" placeholder="Nome curto (vazio usa o nome do produto)" aria-label="Nome curto da oferta">
+<input type="text" name="note" value="${esc(offer.note)}" maxlength="${FEATURED_NOTE_MAX}" placeholder="Motivo da escolha (opcional)" aria-label="Motivo da escolha">
+<button class="sp-btn sm" data-dirty-save>${ICON.check} Salvar</button></form>
+<p class="sp-offer">${summary.pill} ${summary.detail}</p>
+</div>
+<div class="sp-tools">
+<button type="button" class="sp-btn icon sp-grip" data-drag-handle title="Arrastar para reordenar" aria-label="Arrastar “${esc(label)}” para reordenar">${ICON.grip}</button>
+<form method="post">${fields}<input type="hidden" name="acao" value="vitrine-oferta-mover"><input type="hidden" name="direcao" value="-1">${iconButton(ICON.up, 'Subir oferta', index === 0 ? ' disabled' : '')}</form>
+<form method="post">${fields}<input type="hidden" name="acao" value="vitrine-oferta-mover"><input type="hidden" name="direcao" value="1">${iconButton(ICON.down, 'Descer oferta', index === config.offers.length - 1 ? ' disabled' : '')}</form>
+<form method="post" data-confirm="Remover “${esc(label)}” da vitrine?">${fields}<input type="hidden" name="acao" value="vitrine-oferta-remover"><button class="sp-btn icon danger" title="Excluir oferta" aria-label="Excluir oferta">${ICON.trash}</button></form>
+</div></li>`;
+  }).join('');
+
+  // Formulário único do arrastar e soltar: o JS preenche a posição e envia. Sem JS, as setas fazem o trabalho.
+  const dropForm = `<form method="post" hidden data-drop-form>${hidden}<input type="hidden" name="acao" value="vitrine-oferta-realocar">
+<input type="hidden" name="offer_id" value=""><input type="hidden" name="posicao" value=""></form>`;
+
+  return `${dropForm}<form method="post" class="sp-note" data-dirty-form>${hidden}<input type="hidden" name="acao" value="vitrine-salvar">
+<div style="flex:1;min-width:0">
+<label class="sp-field" style="margin:0 0 12px"><span>Título da vitrine</span>
+<input type="text" name="title" value="${esc(config.title)}" maxlength="${FEATURED_TITLE_MAX}" required placeholder="Escolhas do nosso time" aria-label="Título da vitrine"></label>
+<label class="sp-field" style="margin:0"><span>Subtítulo</span>
+<input type="text" name="subtitle" value="${esc(config.subtitle)}" maxlength="${FEATURED_SUBTITLE_MAX}" placeholder="Produtos que separamos à mão para esta lista" aria-label="Subtítulo da vitrine">
+<small>Opcional. Vazio = o site mostra só o título.</small></label>
+</div>
+<button class="sp-btn sm" data-dirty-save style="margin-top:26px">${ICON.check} Salvar</button></form>
+
+<div class="sp-section-head" style="margin:16px 0 8px"><h2 style="font-size:14px">Ofertas</h2>
+<span class="sp-pill flat">${config.offers.length} de ${FEATURED_OFFERS_MAX}</span></div>
+<ul class="sp-items" data-drop-group="${dropGroup}">${offers || '<li class="sp-item" data-empty style="grid-template-columns:1fr;color:#857e91;font-size:13px">Nenhuma oferta ainda. Busque e adicione as publicações desta vitrine.</li>'}</ul>
+<div class="sp-add-actions" data-picker-actions hidden><button type="button" class="sp-btn primary" data-open-picker data-page="${ctx.pageId}" data-component="${ctx.componentId}" data-group="" data-group-name="${esc(config.title || 'Ofertas selecionadas')}" data-existing="${esc(JSON.stringify(config.offers.map(offer => offer.product_id)))}"${full ? ' disabled' : ''}>${ICON.search} Buscar e adicionar publicações</button>
+<small>${full ? `A vitrine já tem ${FEATURED_OFFERS_MAX} ofertas: remova alguma para adicionar outras.` : 'Selecione uma ou várias ofertas.'}</small></div>
+<details class="sp-add" data-search="${ctx.pageId}"><summary>${ICON.plus} Adicionar uma publicação</summary>
+<form method="post" class="fields">${hidden}<input type="hidden" name="acao" value="vitrine-oferta-adicionar"><input type="hidden" name="product_id" value="" data-search-id>
+${searchField('Publicação da vitrine', 'Buscar por nome ou colar /promocao/<slug>')}
+<input type="text" name="note" maxlength="${FEATURED_NOTE_MAX}" placeholder="Motivo da escolha (opcional)" aria-label="Motivo da escolha">
+<button class="sp-btn primary"${full ? ' disabled' : ''}>${ICON.plus} Adicionar</button></form></details>`;
 }
 
 function imageField(kind: SpecialImage, current: string | null, enabled: boolean): string {
@@ -993,8 +1159,12 @@ async function resolveProduct(env: Env, values: Record<string, string>): Promise
 }
 
 /** Ações tratadas pelo tipo do componente (kind.apply) e as que antes precisam resolver uma publicação no catálogo. */
-const COMPONENT_ACTIONS: Record<string, true> = { 'itens-adicionar-publicacoes': true, nota: true, 'grupo-adicionar': true, 'grupo-renomear': true, 'grupo-mover': true, 'grupo-remover': true, 'item-adicionar': true, 'item-salvar': true, 'item-vincular': true, 'item-desvincular': true, 'item-mover': true, 'item-realocar': true, 'item-remover': true };
-const PRODUCT_ACTIONS: Record<string, true> = { 'item-adicionar': true, 'item-vincular': true };
+const COMPONENT_ACTIONS: Record<string, true> = {
+  'itens-adicionar-publicacoes': true, nota: true, 'grupo-adicionar': true, 'grupo-renomear': true, 'grupo-mover': true, 'grupo-remover': true,
+  'item-adicionar': true, 'item-salvar': true, 'item-vincular': true, 'item-desvincular': true, 'item-mover': true, 'item-realocar': true, 'item-remover': true,
+  'vitrine-salvar': true, 'vitrine-oferta-adicionar': true, 'vitrine-oferta-salvar': true, 'vitrine-oferta-mover': true, 'vitrine-oferta-realocar': true, 'vitrine-oferta-remover': true,
+};
+const PRODUCT_ACTIONS: Record<string, true> = { 'item-adicionar': true, 'item-vincular': true, 'vitrine-oferta-adicionar': true };
 
 async function componentAction(env: Env, page: PageRow, components: ComponentRow[], action: string, form: FormData, headers: Record<string, string>): Promise<Response> {
   const now = new Date().toISOString();
@@ -1035,17 +1205,20 @@ async function componentAction(env: Env, page: PageRow, components: ComponentRow
   const kind = componentKind(current.type);
   if (!kind) return fail(`Esta versão do Manager não sabe editar o componente "${current.type}".`);
   if (action === 'itens-adicionar-publicacoes') {
-    if (current.type !== 'shopping_list') return fail('Este componente não aceita publicações em grupo.');
+    if (current.type !== 'shopping_list' && current.type !== 'featured_offers') return fail('Este componente não aceita publicações.');
     let ids: unknown;
     try { ids = JSON.parse(String(form.get('product_ids') || '')); } catch { return fail('Seleção de publicações inválida.'); }
     if (!Array.isArray(ids) || !ids.length || ids.length > 50 || ids.some(id => typeof id !== 'string' || !id.trim() || id.length > 120)) return fail('Selecione entre 1 e 50 publicações válidas.');
     const uniqueIds = [...new Set(ids as string[])], resolved = await loadOffers(env, uniqueIds);
     if (resolved.size !== uniqueIds.length) return fail('Uma publicação não está mais disponível. Atualize a busca e tente novamente.', 409);
-    const result = addOffersToGroup(parseShoppingList(current.config), String(form.get('group_id') || ''), uniqueIds.map(id => resolved.get(id)!));
+    const chosen = uniqueIds.map(id => resolved.get(id)!);
+    const result = current.type === 'featured_offers'
+      ? addOffersToFeatured(parseFeaturedOffers(current.config), chosen)
+      : addOffersToGroup(parseShoppingList(current.config), String(form.get('group_id') || ''), chosen);
     if ('error' in result) return fail(result.error);
     if (result.added) {
       const changed = await env.CATALOG_DB.batch([
-        env.CATALOG_DB.prepare('UPDATE special_components SET config=?,updated_at=? WHERE id=? AND page_id=? AND config=?').bind(serializeShoppingList(result.config), now, current.id, page.id, current.config),
+        env.CATALOG_DB.prepare('UPDATE special_components SET config=?,updated_at=? WHERE id=? AND page_id=? AND config=?').bind(kind.serialize(result.config), now, current.id, page.id, current.config),
         env.CATALOG_DB.prepare('UPDATE special_pages SET updated_at=? WHERE id=?').bind(now, page.id),
       ]);
       if (!changed[0].meta.changes) return fail('A lista foi alterada em outra sessão. Atualize a página e tente novamente.', 409);
@@ -1126,7 +1299,7 @@ export async function specials(request: Request, env: Env, headers: Record<strin
     if (request.method === 'GET') {
       const bulk = /^\d{1,2}$/.test(url.searchParams.get('adicionados') || '') ? Number(url.searchParams.get('adicionados')) : null;
       const skipped = /^\d{1,2}$/.test(url.searchParams.get('existentes') || '') ? Number(url.searchParams.get('existentes')) : 0;
-      const success = bulk !== null ? `${bulk} ${bulk === 1 ? 'publicação adicionada' : 'publicações adicionadas'}${skipped ? `; ${skipped} já ${skipped === 1 ? 'estava' : 'estavam'} no grupo` : ''}.` : url.searchParams.has('salvo') ? 'Página salva.' : url.searchParams.has('publicado') ? 'Página publicada.' : url.searchParams.has('rascunho') ? 'A página voltou para rascunho e saiu do ar.' : undefined;
+      const success = bulk !== null ? `${bulk} ${bulk === 1 ? 'publicação adicionada' : 'publicações adicionadas'}${skipped ? `; ${skipped} já ${skipped === 1 ? 'estava' : 'estavam'} na lista` : ''}.` : url.searchParams.has('salvo') ? 'Página salva.' : url.searchParams.has('publicado') ? 'Página publicada.' : url.searchParams.has('rascunho') ? 'A página voltou para rascunho e saiu do ar.' : undefined;
       return await renderEditor(env, page, components, { success }, headers);
     }
     if (request.method !== 'POST') return new Response('Método não permitido', { status: 405, headers });
