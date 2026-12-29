@@ -4,6 +4,7 @@ import {
   applyShoppingList, checkSpecialMedia, isValidSlug, moveById, normalizeSlug, offerState, parsePromotionSlug,
   parseQuantity, parseShoppingList, publishProblems, serializeShoppingList, specialKeyFromUrl, specialMediaKey, specialMediaUrl,
   applyFeaturedOffers, addOffersToFeatured, parseFeaturedOffers, serializeFeaturedOffers,
+  featuredLayoutWarning, FEATURED_LAYOUTS,
   COMPONENT_KINDS, EXPIRE_AFTER_MS, FEATURED_OFFERS_MAX, OG_HEIGHT, OG_WIDTH, STALE_AFTER_MS,
 } from '../src/specials.ts';
 
@@ -213,7 +214,7 @@ test('arrastar e soltar: item muda de grupo e de posição sem perder o id', () 
 });
 
 
-const vitrine = (offers, title = 'Escolhas do nosso time', subtitle = '') => ({ title, subtitle, offers });
+const vitrine = (offers, title = 'Escolhas do nosso time', subtitle = '', layout = 'cards') => ({ title, subtitle, layout, offers });
 const applyVitrine = (config, action, values) => {
   const result = applyFeaturedOffers(config, action, values);
   assert.ok(result && 'config' in result, `esperava sucesso, veio ${JSON.stringify(result)}`);
@@ -222,7 +223,7 @@ const applyVitrine = (config, action, values) => {
 
 test('vitrine: config antiga ou inválida vira vitrine vazia e descarta oferta sem publicação', () => {
   for (const bad of ['{quebrado', '', null, '[1,2]', '{"title":42,"offers":"nenhuma"}']) {
-    assert.deepEqual(parseFeaturedOffers(bad), { title: '', subtitle: '', offers: [] }, `entrada: ${String(bad)}`);
+    assert.deepEqual(parseFeaturedOffers(bad), { title: '', subtitle: '', layout: 'cards', offers: [] }, `entrada: ${String(bad)}`);
   }
   const parsed = parseFeaturedOffers(JSON.stringify({
     title: '  Escolhas  do nosso time ', subtitle: 'Separados à mão',
@@ -261,6 +262,45 @@ test('vitrine: só grava o que tem valor e a ida e volta preserva tudo', () => {
   assert.equal(JSON.parse(serializeFeaturedOffers(vitrine([], 'T', 'Sub'))).subtitle, 'Sub');
 });
 
+test('vitrine: diagramação ausente, desconhecida, salva e preservada pelas outras ações', () => {
+  // Vitrine gravada antes da diagramação existir, e valor que esta versão não conhece: viram "cards".
+  assert.equal(parseFeaturedOffers('{"title":"T","offers":[]}').layout, 'cards');
+  for (const bad of ['carrossel', '', 42, null, ['grid']])
+    assert.equal(parseFeaturedOffers({ title: 'T', layout: bad, offers: [] }).layout, 'cards', `layout: ${String(bad)}`);
+  for (const option of FEATURED_LAYOUTS) assert.equal(parseFeaturedOffers({ title: 'T', layout: option.id, offers: [] }).layout, option.id);
+
+  // "cards" é o padrão e fica fora do JSON; as outras são gravadas e voltam iguais.
+  assert.equal(JSON.parse(serializeFeaturedOffers(vitrine([], 'T'))).layout, undefined);
+  const grade = vitrine([{ id: 'o_1', product_id: 'p1', name: '', note: '' }], 'T', '', 'grid');
+  assert.equal(JSON.parse(serializeFeaturedOffers(grade)).layout, 'grid');
+  assert.deepEqual(parseFeaturedOffers(serializeFeaturedOffers(grade)), grade);
+
+  // Salvar o cabeçalho troca a diagramação; sem o campo, ela fica como está.
+  const comLayout = applyVitrine(grade, 'vitrine-salvar', { title: 'T', layout: 'ranking' });
+  assert.equal(comLayout.layout, 'ranking');
+  assert.deepEqual(comLayout.offers, grade.offers, 'trocar a diagramação não mexe nas ofertas');
+  assert.equal(applyVitrine(grade, 'vitrine-salvar', { title: 'T' }).layout, 'grid', 'campo ausente mantém');
+  assert.equal(applyVitrine(grade, 'vitrine-salvar', { title: 'T', layout: 'inventado' }).layout, 'cards');
+
+  // Adicionar, mover e remover oferta não encostam na diagramação.
+  const tres = ['p1', 'p2', 'p3'].reduce((cfg, product_id) => applyVitrine(cfg, 'vitrine-oferta-adicionar', { product_id }), vitrine([], 'T', '', 'band'));
+  assert.equal(tres.layout, 'band');
+  assert.equal(applyVitrine(tres, 'vitrine-oferta-mover', { offer_id: tres.offers[0].id, direcao: '1' }).layout, 'band');
+  assert.equal(applyVitrine(tres, 'vitrine-oferta-realocar', { offer_id: tres.offers[2].id, posicao: '0' }).layout, 'band');
+  assert.equal(applyVitrine(tres, 'vitrine-oferta-remover', { offer_id: tres.offers[1].id }).layout, 'band');
+  assert.equal(addOffersToFeatured(tres, [{ product_id: 'p9', name: 'Nova' }]).config.layout, 'band');
+});
+
+test('vitrine: aviso de quantidade fora da faixa de cada diagramação', () => {
+  assert.equal(featuredLayoutWarning('cards', 3), '');
+  assert.equal(featuredLayoutWarning('grid', 0), '', 'vitrine vazia ainda não tem o que avisar');
+  assert.match(featuredLayoutWarning('cards', 9), /2 a 6 ofertas; esta vitrine tem 9/);
+  assert.match(featuredLayoutWarning('grid', 2), /4 a 12 ofertas; esta vitrine tem 2/);
+  assert.match(featuredLayoutWarning('single', 4), /mostra só a primeira oferta válida; as outras 3/);
+  assert.equal(featuredLayoutWarning('single', 1), '');
+  assert.equal(featuredLayoutWarning('band', 5), '');
+});
+
 test('vitrine: reordenar, renomear e mudar o motivo nunca mudam o id da oferta', () => {
   const config = vitrine([
     { id: 'o_a', product_id: 'p1', name: 'A', note: 'motivo A' },
@@ -292,7 +332,7 @@ test('vitrine: reordenar, renomear e mudar o motivo nunca mudam o id da oferta',
 
 test('vitrine: título obrigatório, publicação única e teto de 12', () => {
   const blank = COMPONENT_KINDS.featured_offers.blank();
-  assert.deepEqual(blank, { title: '', subtitle: '', offers: [] });
+  assert.deepEqual(blank, { title: '', subtitle: '', layout: 'cards', offers: [] });
 
   const comTitulo = applyVitrine(blank, 'vitrine-salvar', { title: '  Escolhas do nosso time  ', subtitle: ' Produtos que separamos à mão ' });
   assert.equal(comTitulo.title, 'Escolhas do nosso time');

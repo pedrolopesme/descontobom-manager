@@ -330,7 +330,36 @@ const replaceItem = (groups: SpecialGroup[], groupIndex: number, itemId: string,
 export const FEATURED_TITLE_MAX = 80, FEATURED_SUBTITLE_MAX = 160, FEATURED_OFFER_NAME_MAX = 120, FEATURED_NOTE_MAX = 80, FEATURED_OFFERS_MAX = 12;
 /** Uma oferta escolhida à mão. `name` vazio = o site usa o nome do produto; `note` é o motivo da escolha. */
 export type FeaturedOffer = { id: string; product_id: string; name: string; note: string };
-export type FeaturedOffersConfig = { title: string; subtitle: string; offers: FeaturedOffer[] };
+export type FeaturedLayout = 'cards' | 'highlight' | 'grid' | 'ranking' | 'single' | 'band';
+export type FeaturedOffersConfig = { title: string; subtitle: string; layout: FeaturedLayout; offers: FeaturedOffer[] };
+
+/**
+ * Diagramações da vitrine, na ordem do seletor. `ideal` é a faixa de ofertas em que o desenho
+ * funciona: fora dela o editor avisa, mas nunca impede de salvar — quem edita manda.
+ * Trocar a diagramação não mexe nas ofertas, na ordem nem nos motivos: é só a forma.
+ */
+export const FEATURED_LAYOUTS: { id: FeaturedLayout; label: string; when: string; ideal: [number, number] }[] = [
+  { id: 'cards', label: 'Cards', when: 'Uso geral', ideal: [2, 6] },
+  { id: 'highlight', label: 'Destaque', when: 'Uma principal e outras de apoio', ideal: [3, 4] },
+  { id: 'grid', label: 'Grade', when: 'Muitas ofertas com foto grande', ideal: [4, 12] },
+  { id: 'ranking', label: 'Ranking', when: 'Quando a ordem importa', ideal: [3, 10] },
+  { id: 'single', label: 'Oferta única', when: 'Um achado', ideal: [1, 1] },
+  { id: 'band', label: 'Faixa colorida', when: 'Fundo na cor da página', ideal: [3, 8] },
+];
+export const DEFAULT_FEATURED_LAYOUT: FeaturedLayout = 'cards';
+export const featuredLayout = (value: unknown): FeaturedLayout =>
+  FEATURED_LAYOUTS.some(l => l.id === value) ? value as FeaturedLayout : DEFAULT_FEATURED_LAYOUT;
+
+/** Aviso de quantidade fora da faixa ideal da diagramação, ou '' quando está tudo certo. */
+export function featuredLayoutWarning(layout: FeaturedLayout, count: number): string {
+  const chosen = FEATURED_LAYOUTS.find(l => l.id === layout);
+  if (!chosen || !count) return '';
+  const [min, max] = chosen.ideal;
+  if (layout === 'single' && count > 1) return `"Oferta única" mostra só a primeira oferta válida; as outras ${count - 1} ficam de fora no site.`;
+  if (count < min) return `"${chosen.label}" fica melhor com ${min} a ${max} ofertas; esta vitrine tem ${count}.`;
+  if (count > max) return `"${chosen.label}" fica melhor com ${min} a ${max} ofertas; esta vitrine tem ${count}.`;
+  return '';
+}
 
 /** Mesma garantia de `parseShoppingList`: config quebrada nunca lança, vira vitrine vazia. */
 export function parseFeaturedOffers(raw: unknown): FeaturedOffersConfig {
@@ -347,13 +376,15 @@ export function parseFeaturedOffers(raw: unknown): FeaturedOffersConfig {
     seen.add(productId);
     offers.push({ id: keepId(offer.id, 'o', taken), product_id: productId, name: text(offer.name, FEATURED_OFFER_NAME_MAX), note: text(offer.note, FEATURED_NOTE_MAX) });
   }
-  return { title: text(obj.title, FEATURED_TITLE_MAX), subtitle: text(obj.subtitle, FEATURED_SUBTITLE_MAX), offers };
+  // Vitrine antiga (sem `layout`) e valor desconhecido caem em "cards": nada muda no que já está no ar.
+  return { title: text(obj.title, FEATURED_TITLE_MAX), subtitle: text(obj.subtitle, FEATURED_SUBTITLE_MAX), layout: featuredLayout(obj.layout), offers };
 }
 
 export function serializeFeaturedOffers(config: FeaturedOffersConfig): string {
   return JSON.stringify({
     title: config.title,
     ...(config.subtitle ? { subtitle: config.subtitle } : {}),
+    ...(config.layout && config.layout !== DEFAULT_FEATURED_LAYOUT ? { layout: config.layout } : {}),
     offers: config.offers.map(o => ({ id: o.id, product_id: o.product_id, ...(o.name ? { name: o.name } : {}), ...(o.note ? { note: o.note } : {}) })),
   });
 }
@@ -370,7 +401,9 @@ export function applyFeaturedOffers(config: FeaturedOffersConfig, action: string
     case 'vitrine-salvar': {
       const title = text(values.title, FEATURED_TITLE_MAX);
       if (!title) return { error: 'Dê um título à vitrine (ex.: "Escolhas do nosso time").' };
-      return { config: { ...config, title, subtitle: text(values.subtitle, FEATURED_SUBTITLE_MAX) } };
+      // Campo ausente no formulário mantém a diagramação atual; desconhecida vira "cards".
+      const layout = values.layout === undefined ? config.layout : featuredLayout(values.layout);
+      return { config: { ...config, title, subtitle: text(values.subtitle, FEATURED_SUBTITLE_MAX), layout } };
     }
     case 'vitrine-oferta-salvar': {
       if (index < 0) return { error: 'Oferta não encontrada.' };
@@ -439,7 +472,7 @@ export const COMPONENT_KINDS: Record<string, ComponentKind> = {
   featured_offers: {
     label: 'Ofertas selecionadas',
     hint: `Vitrine com título próprio: até ${FEATURED_OFFERS_MAX} ofertas escolhidas à mão, cada uma com o motivo da escolha.`,
-    blank: () => ({ title: '', subtitle: '', offers: [] } satisfies FeaturedOffersConfig),
+    blank: () => ({ title: '', subtitle: '', layout: DEFAULT_FEATURED_LAYOUT, offers: [] } satisfies FeaturedOffersConfig),
     parse: raw => parseFeaturedOffers(raw),
     serialize: config => serializeFeaturedOffers(config as FeaturedOffersConfig),
     items: config => (config as FeaturedOffersConfig).offers.map(featuredItem),
@@ -660,6 +693,16 @@ details.sp-panel[open]>summary{margin-bottom:14px}
 .sp-selected{display:flex;gap:6px;flex-wrap:wrap;padding:0 24px 12px;max-height:112px;overflow:auto}.sp-selected button.sp-chip{display:inline-flex;align-items:center;gap:6px;border:0;background:#f0e9fc;color:#5f28aa;padding:6px 10px;border-radius:99px;font-size:12px;cursor:pointer}.sp-selected button:hover{background:#e8dcfa}
 .sp-picker-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:15px 24px;border-top:1px solid var(--line);background:#fcfbfe}.sp-picker-foot span{font-size:12px;color:#746c81}.sp-picker-foot .sp-tools{flex-wrap:wrap}
 @media(max-width:600px){.sp-picker-head,.sp-picker-search,.sp-picker-foot{padding-left:16px;padding-right:16px}.sp-picker-body{padding-left:16px;padding-right:16px}.sp-selected{padding-left:16px;padding-right:16px}.sp-picker-foot{align-items:flex-start;flex-direction:column}}
+/* --- seletor de diagramação da vitrine: miniatura, nome e quando usar --- */
+.sp-layouts{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:8px;border:0;padding:0;margin:14px 0 0}
+.sp-layouts legend{font:600 12px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#6f687a;padding:0;margin-bottom:6px}
+.sp-layout{display:block;border:1px solid var(--line);border-radius:12px;padding:9px;background:#fff;cursor:pointer}
+.sp-layout:hover{border-color:#c6b4e8;background:#fcfbfe}
+.sp-layout:has(input:checked){border-color:#7131d8;background:#faf7ff;box-shadow:inset 0 0 0 1px #7131d8}
+.sp-layout:has(input:focus-visible){outline:2px solid #7131d8;outline-offset:2px}
+.sp-layout svg{display:block;width:100%;height:44px;border-radius:7px;background:#f4f2fa}
+.sp-layout strong{display:block;margin-top:7px;font-size:13px;color:var(--ink)}
+.sp-layout small{display:block;color:#857e91;font-size:11.5px;line-height:1.35}
 /* --- avisos e vazios --- */
 .sp-alert{border-radius:12px;padding:14px 16px;margin-bottom:16px;font-size:13px;border:1px solid}
 .sp-alert.error{background:#fef4f3;border-color:#f0cbc8;color:#8f1d13}
@@ -829,6 +872,31 @@ ${groups || '<div class="sp-empty" style="margin-top:14px"><strong>Nenhum grupo 
 <button class="sp-btn primary">${ICON.plus} Criar grupo</button></form>`;
 }
 
+/** Miniaturas do seletor: o desenho de cada diagramação em blocos, sem texto nenhum. */
+const LAYOUT_THUMB: Record<FeaturedLayout, string> = {
+  cards: '<rect x="6" y="8" width="26" height="28" rx="4"/><rect x="37" y="8" width="26" height="28" rx="4"/><rect x="68" y="8" width="26" height="28" rx="4"/>',
+  highlight: '<rect x="6" y="8" width="40" height="28" rx="4"/><rect x="51" y="8" width="43" height="7" rx="3"/><rect x="51" y="18" width="43" height="7" rx="3"/><rect x="51" y="29" width="43" height="7" rx="3"/>',
+  grid: '<rect x="6" y="8" width="20" height="12" rx="3"/><rect x="30" y="8" width="20" height="12" rx="3"/><rect x="54" y="8" width="20" height="12" rx="3"/><rect x="78" y="8" width="16" height="12" rx="3"/><rect x="6" y="24" width="20" height="12" rx="3"/><rect x="30" y="24" width="20" height="12" rx="3"/><rect x="54" y="24" width="20" height="12" rx="3"/><rect x="78" y="24" width="16" height="12" rx="3"/>',
+  ranking: '<rect x="6" y="7" width="6" height="9" rx="2"/><rect x="16" y="7" width="78" height="9" rx="3"/><rect x="6" y="19" width="6" height="9" rx="2"/><rect x="16" y="19" width="78" height="9" rx="3"/><rect x="6" y="31" width="6" height="7" rx="2"/><rect x="16" y="31" width="78" height="7" rx="3"/>',
+  single: '<rect x="6" y="8" width="40" height="28" rx="4"/><rect x="51" y="12" width="43" height="7" rx="3"/><rect x="51" y="23" width="28" height="7" rx="3"/>',
+  band: '<rect x="2" y="4" width="96" height="36" rx="6" fill="#7131d8"/><rect x="8" y="12" width="22" height="6" rx="3" fill="#ffffff"/><rect x="8" y="22" width="16" height="5" rx="2.5" fill="#d9c8f7"/><rect x="36" y="10" width="18" height="24" rx="3" fill="#ffffff"/><rect x="58" y="10" width="18" height="24" rx="3" fill="#ffffff"/><rect x="80" y="10" width="14" height="24" rx="3" fill="#ffffff"/>',
+};
+
+/** Seletor de diagramação: seis opções em radio, com miniatura, nome e quando usar. */
+function layoutPicker(config: FeaturedOffersConfig): string {
+  const warning = featuredLayoutWarning(config.layout, config.offers.length);
+  const options = FEATURED_LAYOUTS.map(option => {
+    const [min, max] = option.ideal;
+    const range = min === max ? `${min} oferta` : `${min} a ${max} ofertas`;
+    const on = option.id === config.layout;
+    return `<label class="sp-layout"><input type="radio" class="sp-sr" name="layout" value="${option.id}"${on ? ' checked' : ''}>
+<svg viewBox="0 0 100 44" aria-hidden="true" fill="#c9bbe8">${LAYOUT_THUMB[option.id]}</svg>
+<strong>${esc(option.label)}</strong><small>${esc(option.when)} · ${range}</small></label>`;
+  }).join('');
+  return `<fieldset class="sp-layouts"><legend>Diagramação</legend>${options}</fieldset>
+${warning ? `<p class="sp-alert warn" style="margin:10px 0 0">${esc(warning)}</p>` : ''}`;
+}
+
 function renderFeaturedOffers(config: FeaturedOffersConfig, ctx: RenderContext): string {
   const hidden = `<input type="hidden" name="component_id" value="${ctx.componentId}">`;
   // Um contêiner de drop por componente: o JS usa esse nome para saber que a oferta não mudou de lugar.
@@ -867,6 +935,7 @@ function renderFeaturedOffers(config: FeaturedOffersConfig, ctx: RenderContext):
 <label class="sp-field" style="margin:0"><span>Subtítulo</span>
 <input type="text" name="subtitle" value="${esc(config.subtitle)}" maxlength="${FEATURED_SUBTITLE_MAX}" placeholder="Produtos que separamos à mão para esta lista" aria-label="Subtítulo da vitrine">
 <small>Opcional. Vazio = o site mostra só o título.</small></label>
+${layoutPicker(config)}
 </div>
 <button class="sp-btn sm" data-dirty-save style="margin-top:26px">${ICON.check} Salvar</button></form>
 

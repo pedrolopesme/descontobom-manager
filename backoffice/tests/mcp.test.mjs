@@ -28,6 +28,54 @@ test('atualização parcial preserva campos, limpa opcionais e detecta conflito'
 test('upload validado envia imagem para R2 e grava caminho, dimensões e alt',async()=>{const {env,files,catalog}=setup();const page=await createSpecial(env,args);const result=await uploadSpecialImage(env,{page_id:page.page_id,kind:'hero',content:png(1200,700),alt:'Mochila'});assert.equal(result.width,1200);assert.equal(result.height,700);assert.equal(result.size,33);assert.match(result.url,/^\/midia\/especiais\//);assert.equal(files.size,1);const row=catalog.prepare('SELECT hero_image_url,hero_image_alt FROM special_pages').get();assert.equal(row.hero_image_url,result.url);assert.equal(row.hero_image_alt,'Mochila');const og=await uploadSpecialImage(env,{page_id:page.page_id,kind:'og',content:png(1200,630)});assert.equal(og.width,1200);assert.equal(og.height,630)});
 test('upload rejeita tipo falso, dimensão errada, base64 inválido e excesso',async()=>{const {env,files}=setup();const page=await createSpecial(env,args);const send=input=>uploadSpecialImage(env,{page_id:page.page_id,kind:'hero',...input});await assert.rejects(send({content:Buffer.from('isto não é imagem').toString('base64')}),/JPG|PNG|WebP/);await assert.rejects(send({content:png(400,100)}),/1000/);await assert.rejects(send({content:'não é base64!'}),/base64/);await assert.rejects(send({content:'data:image/png;base64,AAAA'}),/base64/);await assert.rejects(send({content:png(1200,700,512001)}),/500 KB/);await assert.rejects(uploadSpecialImage(env,{page_id:page.page_id,kind:'og',content:png(1200,629)}),/1200×630/);assert.equal(files.size,0)});
 test('salva item sem oferta e edita preservando ID; vazio desvincula',async()=>{const {env}=setup();const page=await createSpecial(env,args);const created=await saveSpecialItem(env,{page_id:page.page_id,group_name:'Papelaria',name:'Régua',description:''});assert.equal(created.product_id,null);const edited=await saveSpecialItem(env,{page_id:page.page_id,group_name:'Papelaria',name:'Régua 30 cm',description:'Transparente',item_id:created.item_id,publication:'caneta-456'});assert.equal(edited.item_id,created.item_id);assert.equal(edited.product_id,'p2');const removed=await saveSpecialItem(env,{page_id:page.page_id,group_name:'Papelaria',name:'Régua 30 cm',description:'',item_id:created.item_id,publication:''});assert.equal(removed.item_id,created.item_id);assert.equal(removed.product_id,null)});
+test('vitrine por MCP: diagramação ao criar, troca sem tocar nas ofertas e valor inválido',async()=>{
+ const {env,catalog}=setup();
+ const page=await createSpecial(env,args), pageId=page.page_id;
+ // Sem layout, a vitrine nasce em "cards" e o padrão nem vai para o JSON.
+ const padrao=await saveFeaturedOffers(env,{page_id:pageId,title:'Escolhas',offers:[{publication:'caderno-123'}]});
+ assert.equal(padrao.layout,'cards');
+ assert.equal(JSON.parse(catalog.prepare('SELECT config FROM special_components WHERE id=?').get(padrao.component_id).config).layout,undefined);
+
+ // Criar já com diagramação, e o aviso de quantidade fora da faixa ideal.
+ const grade=await saveFeaturedOffers(env,{page_id:pageId,title:'Grade',layout:'grid',offers:[{publication:'caderno-123'},{publication:'caneta-456'}]});
+ assert.equal(grade.layout,'grid');
+ assert.match(grade.warning,/4 a 12 ofertas/);
+ assert.match(padrao.warning,/2 a 6 ofertas; esta vitrine tem 1/,'cards com 1 oferta está fora da faixa ideal');
+
+ // Editar só a diagramação: ofertas, ids, ordem, título e subtítulo ficam como estavam.
+ const antes=await getSpecial(env,{page_id:pageId});
+ const vitrineAntes=antes.components.find(c=>c.component_id===grade.component_id);
+ const trocada=await saveFeaturedOffers(env,{page_id:pageId,component_id:grade.component_id,layout:'ranking'});
+ assert.equal(trocada.layout,'ranking');
+ assert.equal(trocada.title,'Grade');
+ assert.deepEqual(trocada.offers.map(o=>[o.id,o.product_id,o.note]),vitrineAntes.offers.map(o=>[o.id,o.product_id,o.note]));
+ assert.equal(trocada.created,false);
+
+ // Trocar as ofertas sem enviar layout não apaga a diagramação.
+ const novasOfertas=await saveFeaturedOffers(env,{page_id:pageId,component_id:grade.component_id,offers:[{publication:'caneta-456',note:'Só esta'}]});
+ assert.equal(novasOfertas.layout,'ranking');
+ assert.deepEqual(novasOfertas.offers.map(o=>o.product_id),['p2']);
+ assert.equal(novasOfertas.offers[0].id,vitrineAntes.offers.find(o=>o.product_id==='p2').id,'oferta que continua mantém o id');
+ assert.equal(JSON.parse(catalog.prepare('SELECT config FROM special_components WHERE id=?').get(grade.component_id).config).layout,'ranking');
+
+ // Subtítulo: ausente mantém, vazio limpa.
+ await saveFeaturedOffers(env,{page_id:pageId,component_id:grade.component_id,subtitle:'Separados à mão'});
+ assert.equal((await saveFeaturedOffers(env,{page_id:pageId,component_id:grade.component_id,layout:'band'})).subtitle,'Separados à mão');
+ assert.equal((await saveFeaturedOffers(env,{page_id:pageId,component_id:grade.component_id,subtitle:''})).subtitle,'');
+
+ // Valor inválido não grava nada, e a mensagem lista as opções.
+ await assert.rejects(saveFeaturedOffers(env,{page_id:pageId,component_id:grade.component_id,layout:'carrossel'}),/cards, highlight, grid, ranking, single, band/);
+ assert.equal(JSON.parse(catalog.prepare('SELECT config FROM special_components WHERE id=?').get(grade.component_id).config).layout,'band');
+ // Criar sem título ou sem ofertas continua recusado.
+ await assert.rejects(saveFeaturedOffers(env,{page_id:pageId,layout:'grid',offers:[{publication:'caderno-123'}]}),/title/i);
+ await assert.rejects(saveFeaturedOffers(env,{page_id:pageId,title:'Sem ofertas'}),/1 a 12 ofertas/);
+
+ // A diagramação também volta na consulta da página.
+ const depois=await getSpecial(env,{page_id:pageId});
+ assert.equal(depois.components.find(c=>c.component_id===grade.component_id).layout,'band');
+ assert.equal(depois.components.find(c=>c.component_id===padrao.component_id).layout,'cards');
+});
+
 test('remoção de componente exige confirmação, renumera e recusa alvo de outra página',async()=>{
  const {env,catalog}=setup();
  const page=await createSpecial(env,args), pageId=page.page_id;

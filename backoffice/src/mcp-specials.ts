@@ -1,4 +1,4 @@
-import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, parseFeaturedOffers, serializeFeaturedOffers, publishProblems, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, QUANTITY_MAX, QUANTITY_MIN, FEATURED_TITLE_MAX, FEATURED_SUBTITLE_MAX, FEATURED_OFFER_NAME_MAX, FEATURED_NOTE_MAX, FEATURED_OFFERS_MAX, type SpecialGroup, type FeaturedOffer } from './specials.ts';
+import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, parseFeaturedOffers, serializeFeaturedOffers, publishProblems, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, QUANTITY_MAX, QUANTITY_MIN, FEATURED_TITLE_MAX, FEATURED_SUBTITLE_MAX, FEATURED_OFFER_NAME_MAX, FEATURED_NOTE_MAX, FEATURED_OFFERS_MAX, FEATURED_LAYOUTS, DEFAULT_FEATURED_LAYOUT, featuredLayoutWarning, type SpecialGroup, type FeaturedOffer } from './specials.ts';
 
 interface Env { CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket }
 export class SpecialValidationError extends Error {}
@@ -157,29 +157,19 @@ export async function getSpecial(env:Env,input:unknown):Promise<Obj> {
   return {...page,...pageLinks(page),note:listsWithOffers[0]?.note||'',groups:listsWithOffers.flatMap(l=>l.groups.map(g=>({...g,component_id:l.component_id}))),components:all};
 }
 
-/** Cria ou substitui uma vitrine de ofertas selecionadas. Sem component_id cria; com ele, reescreve a vitrine inteira. */
+/**
+ * Cria ou edita uma vitrine de ofertas selecionadas. Sem component_id cria (title e offers são
+ * obrigatórios); com component_id edita a vitrine existente, e o campo que não vier fica como está
+ * — `{page_id, component_id, layout}` troca só a diagramação. `subtitle: ""` limpa o subtítulo, e
+ * `offers`, quando vem, substitui a lista inteira.
+ */
 export async function saveFeaturedOffers(env:Env,input:unknown):Promise<Obj> {
   const a=object(input);
   if(a.page_id==null) throw new SpecialValidationError('page_id é obrigatório.');
   const page=await getPage(env,{page_id:a.page_id});
   if(a.expected_updated_at!==undefined && (typeof a.expected_updated_at!=='string' || a.expected_updated_at!==page.updated_at)) throw new SpecialValidationError('A página foi alterada desde expected_updated_at. Consulte-a novamente antes de salvar.');
-  const title=field(a,'title',FEATURED_TITLE_MAX,true), subtitle=field(a,'subtitle',FEATURED_SUBTITLE_MAX);
-  if(!Array.isArray(a.offers) || !a.offers.length) throw new SpecialValidationError(`Informe de 1 a ${FEATURED_OFFERS_MAX} ofertas.`);
-  if(a.offers.length>FEATURED_OFFERS_MAX) throw new SpecialValidationError(`A vitrine aceita no máximo ${FEATURED_OFFERS_MAX} ofertas; vieram ${a.offers.length}.`);
 
-  // Todas as publicações são conferidas antes de qualquer gravação: um slug errado não deixa a vitrine pela metade.
-  const wanted:{product_id:string;name:string;note:string}[]=[], missing:string[]=[];
-  for(const raw of a.offers) {
-    const o=object(raw), name=field(o,'name',FEATURED_OFFER_NAME_MAX), note=field(o,'note',FEATURED_NOTE_MAX);
-    let slug=''; try { slug=offerSlug(o.publication); } catch { slug=''; }
-    const found=slug?await lookupOffer(env.CATALOG_DB,slug):null;
-    if(!found) { missing.push(slug || (typeof o.publication==='string' && o.publication.trim() ? o.publication.trim().slice(0,120) : '(publicação vazia)')); continue; }
-    wanted.push({product_id:String(found.product_id),name,note});
-  }
-  if(missing.length) throw new SpecialValidationError(`Nada foi gravado. ${missing.length===1?'Publicação não encontrada':'Publicações não encontradas'}: ${missing.join(', ')}.`);
-  const repeated=[...new Set(wanted.filter((o,i)=>wanted.findIndex(x=>x.product_id===o.product_id)!==i).map(o=>o.product_id))];
-  if(repeated.length) throw new SpecialValidationError(`Nada foi gravado. A mesma publicação aparece mais de uma vez na vitrine: ${repeated.join(', ')}.`);
-
+  // O componente vem primeiro: é ele que diz se isto é uma criação (tudo obrigatório) ou uma edição.
   const rows=await components(env,page.id);
   let current:Component|null=null;
   if(a.component_id!=null) {
@@ -191,6 +181,37 @@ export async function saveFeaturedOffers(env:Env,input:unknown):Promise<Obj> {
     if(found.type!=='featured_offers') throw new SpecialValidationError(`O componente ${componentId} é do tipo "${found.type}"; esta ferramenta só edita componentes de ofertas selecionadas.`);
     current=found;
   }
+  const previous=current?parseFeaturedOffers(current.config):null;
+
+  const title=Object.hasOwn(a,'title') || !previous ? field(a,'title',FEATURED_TITLE_MAX,true) : previous.title;
+  const subtitle=Object.hasOwn(a,'subtitle') || !previous ? field(a,'subtitle',FEATURED_SUBTITLE_MAX) : previous.subtitle;
+  // Diagramação desconhecida é recusada em vez de virar "cards" em silêncio: quem pediu "carrossel"
+  // merece saber que ele não existe. Omitida mantém a atual, e numa vitrine nova vale "cards".
+  let layout=previous?previous.layout:DEFAULT_FEATURED_LAYOUT;
+  if(a.layout!==undefined) {
+    const asked=FEATURED_LAYOUTS.find(option=>option.id===a.layout);
+    if(!asked) throw new SpecialValidationError(`Nada foi gravado. layout deve ser um destes: ${FEATURED_LAYOUTS.map(option=>option.id).join(', ')}.`);
+    layout=asked.id;
+  }
+
+  const keepOffers=previous && a.offers===undefined;
+  if(!keepOffers) {
+    if(!Array.isArray(a.offers) || !a.offers.length) throw new SpecialValidationError(`Informe de 1 a ${FEATURED_OFFERS_MAX} ofertas.`);
+    if(a.offers.length>FEATURED_OFFERS_MAX) throw new SpecialValidationError(`A vitrine aceita no máximo ${FEATURED_OFFERS_MAX} ofertas; vieram ${a.offers.length}.`);
+  }
+
+  // Todas as publicações são conferidas antes de qualquer gravação: um slug errado não deixa a vitrine pela metade.
+  const wanted:{product_id:string;name:string;note:string}[]=[], missing:string[]=[];
+  for(const raw of keepOffers?[]:(a.offers as unknown[])) {
+    const o=object(raw), name=field(o,'name',FEATURED_OFFER_NAME_MAX), note=field(o,'note',FEATURED_NOTE_MAX);
+    let slug=''; try { slug=offerSlug(o.publication); } catch { slug=''; }
+    const found=slug?await lookupOffer(env.CATALOG_DB,slug):null;
+    if(!found) { missing.push(slug || (typeof o.publication==='string' && o.publication.trim() ? o.publication.trim().slice(0,120) : '(publicação vazia)')); continue; }
+    wanted.push({product_id:String(found.product_id),name,note});
+  }
+  if(missing.length) throw new SpecialValidationError(`Nada foi gravado. ${missing.length===1?'Publicação não encontrada':'Publicações não encontradas'}: ${missing.join(', ')}.`);
+  const repeated=[...new Set(wanted.filter((o,i)=>wanted.findIndex(x=>x.product_id===o.product_id)!==i).map(o=>o.product_id))];
+  if(repeated.length) throw new SpecialValidationError(`Nada foi gravado. A mesma publicação aparece mais de uma vez na vitrine: ${repeated.join(', ')}.`);
   const others=rows.filter(row=>row.id!==current?.id);
   let position:number|null=null;
   if(a.position!=null) {
@@ -200,11 +221,12 @@ export async function saveFeaturedOffers(env:Env,input:unknown):Promise<Obj> {
   const at=position ?? (current?Math.max(0,rows.findIndex(row=>row.id===current!.id)):others.length);
 
   // Ids preservados pelo product_id: reordenar, renomear ou trocar o motivo não muda a identidade da oferta.
-  const previous=current?parseFeaturedOffers(current.config):null;
   const byProduct=new Map((previous?.offers||[]).map(o=>[o.product_id,o.id]));
   const taken=new Set((previous?.offers||[]).map(o=>o.id));
-  const offers:FeaturedOffer[]=wanted.map(o=>({id:byProduct.get(o.product_id) ?? newId('o',taken),product_id:o.product_id,name:o.name,note:o.note}));
-  const config=serializeFeaturedOffers({title,subtitle,offers});
+  const offers:FeaturedOffer[]=keepOffers
+    ? previous!.offers
+    : wanted.map(o=>({id:byProduct.get(o.product_id) ?? newId('o',taken),product_id:o.product_id,name:o.name,note:o.note}));
+  const config=serializeFeaturedOffers({title,subtitle,layout,offers});
 
   // Toda gravação depende de a página continuar na versão lida: nada se aplica se outra edição entrou no meio.
   const now=nextUpdatedAt(page.updated_at), fresh='EXISTS(SELECT 1 FROM special_pages WHERE id=? AND updated_at=?)';
@@ -221,7 +243,9 @@ export async function saveFeaturedOffers(env:Env,input:unknown):Promise<Obj> {
   const componentId=current?current.id:Number(results[writeIndex].meta.last_row_id);
 
   const catalog=await loadOffers(env,offers.map(o=>o.product_id));
-  return {page_id:page.id,component_id:componentId,position:at,type:'featured_offers',title,subtitle,created:!current,updated_at:now,
+  const warning=featuredLayoutWarning(layout,offers.length);
+  return {page_id:page.id,component_id:componentId,position:at,type:'featured_offers',title,subtitle,layout,created:!current,updated_at:now,
+    ...(warning?{warning}:{warning:null}),
     offers:offers.map(o=>{
       const offer=catalog.get(o.product_id);
       return {id:o.id,product_id:o.product_id,name:o.name,note:o.note,
