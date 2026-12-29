@@ -4,9 +4,10 @@ import {
   applyShoppingList, checkSpecialMedia, isValidSlug, moveById, normalizeSlug, offerState, parsePromotionSlug,
   parseQuantity, parseShoppingList, publishProblems, serializeShoppingList, specialKeyFromUrl, specialMediaKey, specialMediaUrl,
   applyFeaturedOffers, addOffersToFeatured, parseFeaturedOffers, serializeFeaturedOffers,
-  featuredLayoutWarning, FEATURED_LAYOUTS,
+  featuredLayoutWarning, FEATURED_LAYOUTS, parseDynamic, readDynamicFields, pageItemCount,
   COMPONENT_KINDS, EXPIRE_AFTER_MS, FEATURED_OFFERS_MAX, OG_HEIGHT, OG_WIDTH, STALE_AFTER_MS,
 } from '../src/specials.ts';
+import { serializeDynamicOffers, hasDynamicFilter, dynamicCostWarning } from '../src/dynamic-offers.ts';
 
 const png = (w, h, extra = 0) => { const b = new Uint8Array(33 + extra); b.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]); new DataView(b.buffer).setUint32(16, w); new DataView(b.buffer).setUint32(20, h); return b; };
 const jpeg = (w, h) => new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 17, 8, h >> 8, h & 255, w >> 8, w & 255, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0, 0]);
@@ -379,4 +380,60 @@ test('imagens: topo largo o bastante e og exatamente 1200×630', async () => {
   assert.match(specialMediaUrl(key), /^\/midia\/especiais\//);
   assert.equal(specialKeyFromUrl(specialMediaUrl(key)), key);
   assert.equal(specialKeyFromUrl('https://outro.site/x.png'), null);
+});
+
+// ---- Componente "Ofertas dinâmicas" ----
+
+const dinamica = (over = {}) => ({ title: 'Mais ofertas', subtitle: '', layout: 'grid', limit: 8, sort: 'recent', filter: { term: '', tags: [], tags_mode: 'any', category: '' }, ...over });
+
+test('dinâmicas: leitura e gravação da config, com padrões por diagramação', () => {
+  // Config vazia, quebrada ou sem filtro nunca lança: vira um componente sem filtro.
+  for (const bad of ['{quebrado', '', null, '[1,2]', '{"filter":42}']) {
+    const config = parseDynamic(bad);
+    assert.equal(hasDynamicFilter(config.filter), false, `entrada: ${String(bad)}`);
+    assert.deepEqual([config.layout, config.limit, config.sort], ['grid', 8, 'recent']);
+  }
+  assert.deepEqual(COMPONENT_KINDS.dynamic_offers.blank(), dinamica({ title: '' }));
+  assert.deepEqual(COMPONENT_KINDS.dynamic_offers.items(dinamica()), [], 'não tem itens próprios');
+
+  // Ida e volta preserva tudo, e só o que tem valor é gravado.
+  const config = dinamica({ sort: 'discount', limit: 4, layout: 'cards', filter: { term: 'mochila', tags: ['escolar'], tags_mode: 'all', category: 'papelaria' } });
+  const json = JSON.parse(serializeDynamicOffers(config));
+  assert.deepEqual(json.filter, { term: 'mochila', tags: ['escolar'], tags_mode: 'all', category: 'papelaria' });
+  assert.deepEqual(parseDynamic(serializeDynamicOffers(config)), config);
+  assert.equal(JSON.parse(serializeDynamicOffers(dinamica({ filter: { term: 'x', tags: [], tags_mode: 'any', category: '' } }))).filter.tags, undefined, 'filtro vazio fica fora do JSON');
+  // Limites: teto de 12, e "oferta única" vale sempre 1.
+  assert.equal(parseDynamic(JSON.stringify(dinamica({ limit: 50, filter: { term: 'mochila' } }))).limit, 12);
+  assert.equal(parseDynamic(JSON.stringify(dinamica({ layout: 'single', limit: 7, filter: { term: 'mochila' } }))).limit, 1);
+});
+
+test('dinâmicas: o formulário recusa o que não dá para salvar', () => {
+  const blank = COMPONENT_KINDS.dynamic_offers.blank();
+  assert.match(readDynamicFields(blank, { title: '  ' }).error, /título/);
+  assert.match(readDynamicFields(blank, { title: 'T' }).error, /ao menos um filtro/);
+  assert.match(readDynamicFields(blank, { title: 'T', term: 'a' }).error, /2 a 30/);
+  assert.match(readDynamicFields(blank, { title: 'T', tags: 'Tag Inválida!' }).error, /slug de tag/);
+  assert.match(readDynamicFields(blank, { title: 'T', tags: 'a,b,c,d,e,f' }).error, /no máximo 5/);
+
+  const ok = readDynamicFields(blank, { title: 'Mais ofertas', term: 'mochila', tags: 'escolar, infantil', tags_mode: 'all', category: 'papelaria', sort: 'price', limit: '5', layout: 'ranking' });
+  assert.deepEqual(ok.filter, { term: 'mochila', tags: ['escolar', 'infantil'], tags_mode: 'all', category: 'papelaria' });
+  assert.deepEqual([ok.sort, ok.limit, ok.layout], ['price', 5, 'ranking']);
+  // Campo ausente mantém o que já estava; diagramação desconhecida também.
+  const mantido = readDynamicFields(ok, { title: 'Mais ofertas', tags: 'escolar, infantil', term: 'mochila', category: 'papelaria', layout: 'carrossel' });
+  assert.deepEqual([mantido.sort, mantido.limit, mantido.layout], ['price', 5, 'ranking']);
+  // Apagar os três filtros é recusado.
+  assert.match(readDynamicFields(ok, { title: 'Mais ofertas', term: '', tags: '', category: '' }).error, /ao menos um filtro/);
+});
+
+test('dinâmicas: contam para publicar e avisam quando o filtro sai caro', () => {
+  const comFiltro = { id: 1, page_id: 1, type: 'dynamic_offers', position: 0, config: serializeDynamicOffers(dinamica({ filter: { term: 'mochila', tags: [], tags_mode: 'any', category: '' } })) };
+  const semFiltro = { ...comFiltro, id: 2, config: '{"title":"T"}' };
+  assert.equal(pageItemCount([comFiltro]), 1, 'um componente dinâmico com filtro já basta para publicar');
+  assert.equal(pageItemCount([semFiltro]), 0);
+  assert.equal(publishProblems({ title: 'T', slug: 'volta', description: 'x', items: pageItemCount([comFiltro]) }).length, 0);
+
+  const tags = [{ id: 1, slug: 'frete-gratis', total: 28965 }];
+  assert.equal(dynamicCostWarning(dinamica({ sort: 'recent' }), { tags, categoryId: null }), '', 'por data é barato');
+  assert.match(dynamicCostWarning(dinamica({ sort: 'discount' }), { tags, categoryId: null }), /28965 produtos/);
+  assert.equal(dynamicCostWarning(dinamica({ sort: 'discount' }), { tags: [{ id: 2, slug: 'nicho', total: 40 }], categoryId: null }), '', 'tag pequena não é cara');
 });

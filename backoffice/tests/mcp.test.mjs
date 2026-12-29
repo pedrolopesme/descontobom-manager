@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {mcpEndpoint,mcpKeyPage} from '../src/mcp.ts';
 import {specials} from '../src/specials.ts';
 import {specialsEditorScript} from '../src/specials-editor.ts';
-import {createSpecial,addSpecialOffer,getSpecial,updateSpecial,uploadSpecialImage,saveSpecialItem,saveFeaturedOffers,removeSpecialComponent,publishSpecialPage,searchSpecialOffers} from '../src/mcp-specials.ts';
+import {createSpecial,addSpecialOffer,getSpecial,updateSpecial,uploadSpecialImage,saveSpecialItem,saveFeaturedOffers,saveDynamicOffers,findTaxonomy,removeSpecialComponent,publishSpecialPage,searchSpecialOffers} from '../src/mcp-specials.ts';
 import {searchCatalogPublications} from '../src/mcp-publications.ts';
 function d1(db){return {prepare(sql){return {sql,args:[],bind(...args){this.args=args;return this},async first(){return db.prepare(this.sql).get(...this.args)||null},async all(){return {results:db.prepare(this.sql).all(...this.args)}},async run(){const r=db.prepare(this.sql).run(...this.args);return {meta:{changes:r.changes,last_row_id:r.lastInsertRowid}}}}},async batch(statements){db.exec('BEGIN');try {const result=[];for(const s of statements)result.push(await s.run());db.exec('COMMIT');return result}catch(e){db.exec('ROLLBACK');throw e}}}}
 function setup(){const settings=new DatabaseSync(':memory:');settings.exec('CREATE TABLE app_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)');const catalog=new DatabaseSync(':memory:');catalog.exec(readFileSync(new URL('../migrations/0008_special_pages.sql',import.meta.url),'utf8'));catalog.exec("CREATE TABLE products(id TEXT PRIMARY KEY,name TEXT,deleted_at TEXT);CREATE TABLE publishings(id INTEGER PRIMARY KEY,deleted_at TEXT);CREATE TABLE catalog_latest(product_id TEXT,publishing_id INTEGER,slug TEXT);INSERT INTO products VALUES('p1','Caderno universitário',NULL),('p2','Caneta azul',NULL);INSERT INTO publishings VALUES(1,NULL),(2,NULL);INSERT INTO catalog_latest VALUES('p1',1,'caderno-123'),('p2',2,'caneta-456')");catalog.exec("ALTER TABLE products ADD COLUMN picture TEXT;ALTER TABLE products ADD COLUMN discounted_price REAL;ALTER TABLE products ADD COLUMN full_price REAL;ALTER TABLE publishings ADD COLUMN offer_status TEXT;ALTER TABLE publishings ADD COLUMN expired_at TEXT;ALTER TABLE publishings ADD COLUMN last_checked_at TEXT;ALTER TABLE catalog_latest ADD COLUMN offer_status TEXT;ALTER TABLE catalog_latest ADD COLUMN publish_on TEXT;ALTER TABLE catalog_latest ADD COLUMN store_id INTEGER;CREATE TABLE stores(id INTEGER PRIMARY KEY,name TEXT);INSERT INTO stores VALUES(1,'Amazon');UPDATE catalog_latest SET store_id=1,publish_on='2026-12-20T00:00:00Z',offer_status='active';UPDATE products SET discounted_price=20,full_price=30");catalog.exec("CREATE VIRTUAL TABLE products_fts USING fts5(name,tokenize='unicode61 remove_diacritics 2');INSERT INTO products_fts(rowid,name) SELECT rowid,name FROM products;");const files=new Map();const bucket={async put(k,v,o){files.set(k,{bytes:v,options:o})},async delete(k){files.delete(k)}};return {settings,catalog,files,env:{DB:d1(settings),CATALOG_DB:d1(catalog),CATEGORY_MEDIA:bucket}}}
@@ -16,9 +16,9 @@ async function key(env){const body=new URLSearchParams({action:'generate'});cons
 test('cria página personalizada em rascunho e vincula produto à lista',async()=>{const {env,catalog}=setup();const r=await createSpecial(env,args);assert.equal(r.status,'draft');assert.match(r.preview_url,/previa=/);const page=catalog.prepare('SELECT * FROM special_pages').get();assert.equal(page.slug,'volta-as-aulas');assert.equal(page.label,'Especial');assert.equal(page.background_color,'#F0E1FF');const c=JSON.parse(catalog.prepare('SELECT config FROM special_components').get().config);assert.equal(c.groups[0].items[0].product_id,'p1')});
 test('publicação explícita exige itens e valida dados antes de gravar',async()=>{const {env,catalog}=setup();await assert.rejects(createSpecial(env,{...args,publish:true,groups:[{name:'A',items:[]}]}));await assert.rejects(createSpecial(env,{...args,background_color:'red'}));await assert.rejects(createSpecial(env,{...args,groups:[{name:'A',items:[{name:'X',publication:'https://outro.com/promocao/caderno-123'}]}]}));assert.equal(catalog.prepare('SELECT COUNT(*) n FROM special_pages').get().n,0);const result=await createSpecial(env,{...args,publish:true});assert.equal(result.status,'published')});
 test('adiciona oferta, evita repetição e cria grupo quando necessário',async()=>{const {env,catalog}=setup();const page=await createSpecial(env,args);const result=await addSpecialOffer(env,{page_id:page.page_id,group_name:'Canetas',publication:'caneta-456'});assert.equal(result.already_present,false);const repeat=await addSpecialOffer(env,{page_id:page.page_id,group_name:'canetas',publication:'caneta-456'});assert.equal(repeat.already_present,true);const config=JSON.parse(catalog.prepare('SELECT config FROM special_components').get().config);assert.equal(config.groups.length,2);assert.equal(config.groups[1].items.length,1);assert.equal(config.groups[1].items[0].product_id,'p2')});
-test('MCP exige chave, negocia protocolo e expõe as ferramentas',async()=>{const {env,settings}=setup();const token=await key(env);assert.notEqual(settings.prepare('SELECT value FROM app_settings').get().value,token);assert.equal((await send(env,'dbmcp_'+'0'.repeat(64),{jsonrpc:'2.0',id:1,method:'tools/list'})).status,401);let r=await send(env,token,{jsonrpc:'2.0',id:2,method:'initialize',params:{protocolVersion:'2025-11-25'}});assert.equal((await r.json()).result.protocolVersion,'2025-11-25');r=await send(env,token,{jsonrpc:'2.0',id:3,method:'tools/list'});assert.equal((await r.json()).result.tools.length,11);assert.equal((await send(env,token,{jsonrpc:'2.0',method:'notifications/initialized'})).status,202);assert.equal((await send(env,token,{jsonrpc:'2.0',id:4,method:'ping'},{Origin:'https://malicioso.example'})).status,403)});
+test('MCP exige chave, negocia protocolo e expõe as ferramentas',async()=>{const {env,settings}=setup();const token=await key(env);assert.notEqual(settings.prepare('SELECT value FROM app_settings').get().value,token);assert.equal((await send(env,'dbmcp_'+'0'.repeat(64),{jsonrpc:'2.0',id:1,method:'tools/list'})).status,401);let r=await send(env,token,{jsonrpc:'2.0',id:2,method:'initialize',params:{protocolVersion:'2025-11-25'}});assert.equal((await r.json()).result.protocolVersion,'2025-11-25');r=await send(env,token,{jsonrpc:'2.0',id:3,method:'tools/list'});assert.equal((await r.json()).result.tools.length,13);assert.equal((await send(env,token,{jsonrpc:'2.0',method:'notifications/initialized'})).status,202);assert.equal((await send(env,token,{jsonrpc:'2.0',id:4,method:'ping'},{Origin:'https://malicioso.example'})).status,403)});
 test('MCP executa as ferramentas e revogar impede chamadas',async()=>{const {env}=setup();const token=await key(env);let r=await send(env,token,{jsonrpc:'2.0',id:5,method:'tools/call',params:{name:'criar_pagina_especial',arguments:args}});let out=await r.json();assert.equal(out.result.structuredContent.status,'draft');const id=out.result.structuredContent.page_id;r=await send(env,token,{jsonrpc:'2.0',id:6,method:'tools/call',params:{name:'adicionar_publicacao_pagina_especial',arguments:{page_id:id,group_name:'Papelaria',publication:'caneta-456'}}});out=await r.json();assert.equal(out.result.structuredContent.product_id,'p2');const body=new URLSearchParams({action:'revoke'});await mcpKeyPage(new Request('https://manager.descontobom.com/integracoes/mcp',{method:'POST',headers:{Origin:'https://manager.descontobom.com','Content-Type':'application/x-www-form-urlencoded'},body}),env,{});assert.equal((await send(env,token,{jsonrpc:'2.0',id:7,method:'ping'})).status,401)});
-test('MCP atual descobre servidor e valida cabeçalhos espelhados',async()=>{const {env}=setup();const token=await key(env);const meta={'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientInfo':{name:'test',version:'1'},'io.modelcontextprotocol/clientCapabilities':{}};const headers={'MCP-Protocol-Version':'2026-07-28','Mcp-Method':'server/discover'};let r=await send(env,token,{jsonrpc:'2.0',id:8,method:'server/discover',params:{_meta:meta}},headers);assert.equal((await r.json()).result.resultType,'complete');r=await send(env,token,{jsonrpc:'2.0',id:9,method:'tools/list',params:{_meta:meta}},headers);assert.equal(r.status,400);assert.equal((await r.json()).error.code,-32020);r=await send(env,token,{jsonrpc:'2.0',id:10,method:'tools/list',params:{_meta:meta}},{...headers,'Mcp-Method':'tools/list'});assert.equal((await r.json()).result.tools.length,11)});
+test('MCP atual descobre servidor e valida cabeçalhos espelhados',async()=>{const {env}=setup();const token=await key(env);const meta={'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientInfo':{name:'test',version:'1'},'io.modelcontextprotocol/clientCapabilities':{}};const headers={'MCP-Protocol-Version':'2026-07-28','Mcp-Method':'server/discover'};let r=await send(env,token,{jsonrpc:'2.0',id:8,method:'server/discover',params:{_meta:meta}},headers);assert.equal((await r.json()).result.resultType,'complete');r=await send(env,token,{jsonrpc:'2.0',id:9,method:'tools/list',params:{_meta:meta}},headers);assert.equal(r.status,400);assert.equal((await r.json()).error.code,-32020);r=await send(env,token,{jsonrpc:'2.0',id:10,method:'tools/list',params:{_meta:meta}},{...headers,'Mcp-Method':'tools/list'});assert.equal((await r.json()).result.tools.length,13)});
 test('alteração concorrente não é sobrescrita ao adicionar oferta',async()=>{const {env,catalog}=setup();const page=await createSpecial(env,args);const original=env.CATALOG_DB.batch.bind(env.CATALOG_DB);env.CATALOG_DB.batch=async statements=>{catalog.prepare('UPDATE special_components SET config=?').run('{"note":"mudança concorrente","groups":[]}');return original(statements)};await assert.rejects(addSpecialOffer(env,{page_id:page.page_id,group_name:'Papelaria',publication:'caneta-456'}),/alterada simultaneamente/);assert.match(catalog.prepare('SELECT config FROM special_components').get().config,/mudança concorrente/)});
 test('rotação de chave invalida a anterior e só aceita formulários de mesma origem',async()=>{const {env}=setup();const old=await key(env);const next=await key(env);assert.notEqual(old,next);assert.equal((await send(env,old,{jsonrpc:'2.0',id:1,method:'ping'})).status,401);assert.equal((await send(env,next,{jsonrpc:'2.0',id:2,method:'ping'})).status,200);const body=new URLSearchParams({action:'revoke'});const bad=await mcpKeyPage(new Request('https://manager.descontobom.com/integracoes/mcp',{method:'POST',headers:{Origin:'https://outro.example','Content-Type':'application/x-www-form-urlencoded'},body}),env,{});assert.equal(bad.status,403);assert.equal((await send(env,next,{jsonrpc:'2.0',id:3,method:'ping'})).status,200)});
 
@@ -115,6 +115,98 @@ test('publica e despublica uma página que já existe, com as conferências do e
  await assert.rejects(publishSpecialPage(env,{page_id:pageId,status:'publicada'}),/published ou draft/);
  await assert.rejects(publishSpecialPage(env,{page_id:9999,status:'draft'}),/não encontrada/);
  await assert.rejects(publishSpecialPage(env,{page_id:pageId,status:'draft',expected_updated_at:'2020-01-01T00:00:00.000Z'}),/expected_updated_at/);
+});
+
+
+// Tags e categorias para o componente dinâmico (a base de `setup` não tem taxonomia).
+function dynamicSetup(){
+ const x=setup(), db=x.catalog;
+ db.exec(`CREATE TABLE tags(id INTEGER PRIMARY KEY,slug TEXT UNIQUE,name TEXT,deleted_at TEXT);
+ CREATE TABLE catalog_tag_counts(tag_id INTEGER PRIMARY KEY,total_products INTEGER);
+ CREATE TABLE product_tags(product_id TEXT,tag_id INTEGER,PRIMARY KEY(product_id,tag_id));
+ CREATE INDEX idx_product_tags_tag ON product_tags(tag_id,product_id);
+ CREATE TABLE categories(id INTEGER PRIMARY KEY,slug TEXT UNIQUE,name TEXT,deleted_at TEXT);
+ CREATE TABLE product_categories(product_id TEXT,category_id INTEGER,PRIMARY KEY(product_id,category_id));
+ INSERT INTO tags VALUES(1,'escolar','Escolar',NULL),(2,'infantil','Infantil',NULL);
+ INSERT INTO catalog_tag_counts VALUES(1,40),(2,900);
+ INSERT INTO product_tags VALUES('p1',1),('p2',1),('p2',2);
+ ALTER TABLE products ADD COLUMN discount_percentage REAL;
+ UPDATE products SET discount_percentage=0.3;
+ INSERT INTO categories VALUES(10,'papelaria','Papelaria',NULL);
+ INSERT INTO product_categories VALUES('p1',10),('p2',10);`);
+ return x;
+}
+
+test('ofertas dinâmicas por MCP: criar, editar, limpar filtro e remover',async()=>{
+ const {env,catalog}=dynamicSetup();
+ const page=await createSpecial(env,args), pageId=page.page_id;
+
+ // Criar exige título e ao menos um filtro.
+ await assert.rejects(saveDynamicOffers(env,{page_id:pageId,title:'Sem filtro'}),/ao menos um filtro/);
+ await assert.rejects(saveDynamicOffers(env,{page_id:pageId,term:'caderno'}),/título/);
+ // Slug inexistente não grava nada.
+ await assert.rejects(saveDynamicOffers(env,{page_id:pageId,title:'T',tags:['nao-existe']}),/Tag não encontrada: nao-existe/);
+ await assert.rejects(saveDynamicOffers(env,{page_id:pageId,title:'T',category:'nao-existe'}),/Categoria não encontrada/);
+ await assert.rejects(saveDynamicOffers(env,{page_id:pageId,title:'T',term:'caderno',layout:'carrossel'}),/cards, highlight, grid, ranking, single, band/);
+ await assert.rejects(saveDynamicOffers(env,{page_id:pageId,title:'T',term:'caderno',sort:'aleatorio'}),/recent, discount, price/);
+ await assert.rejects(saveDynamicOffers(env,{page_id:pageId,title:'T',term:'caderno',limit:99}),/1 a 12/);
+ assert.equal(catalog.prepare("SELECT COUNT(*) n FROM special_components WHERE type='dynamic_offers'").get().n,0);
+
+ const criado=await saveDynamicOffers(env,{page_id:pageId,title:'Mais ofertas',subtitle:'Atualizadas ao longo do dia',term:'caderno',tags:['escolar'],category:'papelaria',sort:'discount',limit:4,layout:'cards'});
+ assert.equal(criado.created,true);
+ assert.deepEqual(criado.filter,{term:'caderno',tags:['escolar'],tags_mode:'any',category:'papelaria'});
+ assert.equal(criado.limit,4);
+ assert.match(criado.filter_description,/termo "caderno"/);
+
+ // Editar só a diagramação mantém o resto.
+ const trocado=await saveDynamicOffers(env,{page_id:pageId,component_id:criado.component_id,layout:'ranking'});
+ assert.equal(trocado.layout,'ranking');
+ assert.deepEqual(trocado.filter,criado.filter);
+ assert.equal(trocado.title,'Mais ofertas');
+ assert.equal(trocado.created,false);
+
+ // Limpar um filtro de cada vez; limpar todos é recusado.
+ const semTermo=await saveDynamicOffers(env,{page_id:pageId,component_id:criado.component_id,term:''});
+ assert.equal(semTermo.filter.term,'');
+ assert.deepEqual(semTermo.filter.tags,['escolar']);
+ const semTags=await saveDynamicOffers(env,{page_id:pageId,component_id:criado.component_id,tags:[]});
+ assert.deepEqual(semTags.filter.tags,[]);
+ await assert.rejects(saveDynamicOffers(env,{page_id:pageId,component_id:criado.component_id,category:''}),/ao menos um filtro/);
+ assert.equal(JSON.parse(catalog.prepare('SELECT config FROM special_components WHERE id=?').get(criado.component_id).config).filter.category,'papelaria');
+
+ // Edição concorrente e componente de outro tipo.
+ await assert.rejects(saveDynamicOffers(env,{page_id:pageId,component_id:criado.component_id,term:'caneta',expected_updated_at:'2020-01-01T00:00:00.000Z'}),/expected_updated_at/);
+ const lista=(await getSpecial(env,{page_id:pageId})).components.find(c=>c.type==='shopping_list');
+ await assert.rejects(saveDynamicOffers(env,{page_id:pageId,component_id:lista.component_id,term:'caneta'}),/é do tipo "shopping_list"/);
+
+ // obter_pagina_especial devolve a config, sem consultar ofertas.
+ const detalhe=(await getSpecial(env,{page_id:pageId})).components.find(c=>c.type==='dynamic_offers');
+ assert.equal(detalhe.sort,'discount');
+ assert.equal(detalhe.filter.category,'papelaria');
+
+ // Remover exige force, porque guarda configuração.
+ await assert.rejects(removeSpecialComponent(env,{page_id:pageId,component_id:criado.component_id}),/filtro configurado/);
+ const removido=await removeSpecialComponent(env,{page_id:pageId,component_id:criado.component_id,force:true});
+ assert.equal(removido.removed.type,'dynamic_offers');
+ assert.equal(catalog.prepare("SELECT COUNT(*) n FROM special_components WHERE type='dynamic_offers'").get().n,0);
+});
+
+test('página só com ofertas dinâmicas publica, e buscar_tags_categorias acha o slug',async()=>{
+ const {env,catalog}=dynamicSetup();
+ const page=await createSpecial(env,args), pageId=page.page_id;
+ catalog.prepare("DELETE FROM special_components WHERE page_id=?").run(pageId);
+ await assert.rejects(publishSpecialPage(env,{page_id:pageId,status:'published'}),/Adicione ao menos 1 item/);
+ await saveDynamicOffers(env,{page_id:pageId,title:'Mais ofertas',tags:['escolar']});
+ const publicada=await publishSpecialPage(env,{page_id:pageId,status:'published'});
+ assert.equal(publicada.status,'published');
+ assert.equal(publicada.items,1);
+
+ const tags=await findTaxonomy(env,{q:'escol',type:'tag'});
+ assert.equal(tags.results[0].slug,'escolar');
+ assert.equal(tags.results[0].type,'tag');
+ const ambos=await findTaxonomy(env,{q:'papel'});
+ assert.ok(ambos.results.some(r=>r.type==='category' && r.slug==='papelaria'));
+ await assert.rejects(findTaxonomy(env,{q:'x',type:'cor'}),/tag, category ou both/);
 });
 
 test('remoção de componente exige confirmação, renumera e recusa alvo de outra página',async()=>{

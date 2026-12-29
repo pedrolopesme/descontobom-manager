@@ -6,6 +6,11 @@ import { adminify } from './admin.ts';
 import { sniff, type Sniffed } from './category-media.ts';
 import { fileSlug } from './store-media.ts';
 import { publicationMatch } from './publication-search.ts';
+import {
+  dynamicCostWarning, parseDynamicOffers, serializeDynamicOffers, hasDynamicFilter, describeDynamicFilter, limitForLayout, searchDynamicOffers, resolveDynamicFilter, searchTaxonomy,
+  DEFAULT_LIMIT_BY_LAYOUT, DEFAULT_DYNAMIC_LAYOUT, DYNAMIC_SORTS, DYNAMIC_TAGS_MODES, DYNAMIC_TITLE_MAX, DYNAMIC_SUBTITLE_MAX, DYNAMIC_TERM_MIN, DYNAMIC_TERM_MAX,
+  MAX_DYNAMIC_TAGS, MAX_DYNAMIC_LIMIT, type DynamicOffersConfig, type DynamicSort, type DynamicTagsMode,
+} from './dynamic-offers.ts';
 
 interface Env { CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket }
 
@@ -458,6 +463,56 @@ export function addOffersToFeatured(config: FeaturedOffersConfig, offers: Pick<O
   return { config: { ...config, offers: next }, added, skipped };
 }
 
+/* -------------------------------------------------- ofertas dinâmicas */
+
+const FEATURED_LAYOUT_IDS = FEATURED_LAYOUTS.map(option => option.id);
+export const parseDynamic = (raw: unknown) => parseDynamicOffers(raw, FEATURED_LAYOUT_IDS);
+
+/**
+ * Lê o filtro de um formulário do editor (ou de um pedido do MCP já normalizado). Devolve o erro
+ * de texto em vez de lançar: quem chama decide se mostra na tela ou devolve ao assistente.
+ * A existência das tags e da categoria é conferida à parte (`resolveDynamicFilter`), porque depende
+ * do banco; aqui só o formato.
+ */
+export function readDynamicFields(config: DynamicOffersConfig, values: Record<string, string>): DynamicOffersConfig | { error: string } {
+  const title = text(values.title, DYNAMIC_TITLE_MAX);
+  if (!title) return { error: 'Dê um título ao componente (ex.: "Mais ofertas de volta às aulas").' };
+  const term = text(values.term, DYNAMIC_TERM_MAX);
+  if (term && term.length < DYNAMIC_TERM_MIN) return { error: `O termo deve ter de ${DYNAMIC_TERM_MIN} a ${DYNAMIC_TERM_MAX} caracteres.` };
+  const tags: string[] = [];
+  for (const raw of String(values.tags || '').split(/[,\s]+/)) {
+    const tag = raw.trim().toLowerCase();
+    if (!tag) continue;
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(tag)) return { error: `"${tag}" não parece um slug de tag (use letras, números e hífens).` };
+    if (!tags.includes(tag)) tags.push(tag);
+  }
+  if (tags.length > MAX_DYNAMIC_TAGS) return { error: `Escolha no máximo ${MAX_DYNAMIC_TAGS} tags.` };
+  const category = text(values.category, 80).toLowerCase();
+  if (category && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(category)) return { error: 'Categoria inválida.' };
+  const layout = FEATURED_LAYOUT_IDS.includes(values.layout as FeaturedLayout) ? values.layout : config.layout;
+  const next: DynamicOffersConfig = {
+    title,
+    subtitle: text(values.subtitle, DYNAMIC_SUBTITLE_MAX),
+    layout,
+    limit: limitForLayout(layout, values.limit === undefined || values.limit === '' ? config.limit : Number(values.limit)),
+    sort: DYNAMIC_SORTS.some(option => option.id === values.sort) ? values.sort as DynamicSort : config.sort,
+    filter: {
+      term,
+      tags,
+      tags_mode: DYNAMIC_TAGS_MODES.some(option => option.id === values.tags_mode) ? values.tags_mode as DynamicTagsMode : 'any',
+      category,
+    },
+  };
+  if (!hasDynamicFilter(next.filter)) return { error: 'Informe ao menos um filtro: termo, tags ou categoria.' };
+  return next;
+}
+
+export function applyDynamicOffers(config: DynamicOffersConfig, action: string, values: Record<string, string>): ApplyResult {
+  if (action !== 'dinamica-salvar') return null;
+  const next = readDynamicFields(config, values);
+  return 'error' in next ? { error: next.error } : { config: next };
+}
+
 export const COMPONENT_KINDS: Record<string, ComponentKind> = {
   shopping_list: {
     label: 'Lista de compras',
@@ -478,6 +533,17 @@ export const COMPONENT_KINDS: Record<string, ComponentKind> = {
     items: config => (config as FeaturedOffersConfig).offers.map(featuredItem),
     apply: (config, action, values) => applyFeaturedOffers(config as FeaturedOffersConfig, action, values),
     render: (config, ctx) => renderFeaturedOffers(config as FeaturedOffersConfig, ctx),
+  },
+  dynamic_offers: {
+    label: 'Ofertas dinâmicas',
+    hint: 'Ofertas que entram e saem sozinhas, por termo, tags ou categoria.',
+    blank: () => ({ title: '', subtitle: '', layout: DEFAULT_DYNAMIC_LAYOUT, limit: DEFAULT_LIMIT_BY_LAYOUT[DEFAULT_DYNAMIC_LAYOUT], sort: 'recent', filter: { term: '', tags: [], tags_mode: 'any', category: '' } } satisfies DynamicOffersConfig),
+    parse: raw => parseDynamic(raw),
+    serialize: config => serializeDynamicOffers(config as DynamicOffersConfig),
+    // Não tem itens próprios: o conteúdo é o resultado do filtro, lido a cada montagem da página.
+    items: () => [],
+    apply: (config, action, values) => applyDynamicOffers(config as DynamicOffersConfig, action, values),
+    render: (config, ctx) => renderDynamicOffers(config as DynamicOffersConfig, ctx),
   },
 };
 export const componentKind = (type: string): ComponentKind | null => Object.prototype.hasOwnProperty.call(COMPONENT_KINDS, type) ? COMPONENT_KINDS[type] : null;
@@ -524,6 +590,13 @@ export const componentItems = (row: ComponentRow): SpecialItem[] => {
   const kind = componentKind(row.type);
   return kind ? kind.items(kind.parse(row.config)) : [];
 };
+
+/**
+ * O que a página tem para mostrar, na contagem que decide se dá para publicar. O componente
+ * dinâmico não tem itens próprios — ele vale como um conteúdo só, desde que o filtro exista.
+ */
+export const pageItemCount = (rows: ComponentRow[]): number =>
+  rows.reduce((total, row) => total + (row.type === 'dynamic_offers' ? (hasDynamicFilter(parseDynamic(row.config).filter) ? 1 : 0) : componentItems(row).length), 0);
 const missingOffers = (items: SpecialItem[], offers: Map<string, OfferRow>, now: Date) =>
   items.filter(item => !item.product_id || !offers.has(item.product_id) || offerState(offers.get(item.product_id)!, now) === 'expired').length;
 
@@ -703,6 +776,28 @@ details.sp-panel[open]>summary{margin-bottom:14px}
 .sp-diag svg{display:block;width:100%;height:44px;border-radius:7px;background:#f4f2fa}
 .sp-diag strong{display:block;margin-top:7px;font-size:13px;color:var(--ink)}
 .sp-diag small{display:block;color:#857e91;font-size:11.5px;line-height:1.35}
+/* --- componente dinâmico: filtro, etiquetas e prévia --- */
+.sp-dyn{padding:16px 18px 18px}
+.sp-dyn .sp-field{margin:0 0 12px}
+.sp-filter{border:1px solid var(--line);border-radius:12px;padding:14px 14px 4px;margin:4px 0 14px;background:#fcfbfe}
+.sp-filter legend{font:700 13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);padding:0 6px}
+.sp-row{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start}
+.sp-modes{display:inline-flex;gap:12px;margin-left:4px;vertical-align:middle}
+/* o admin desenha todo input como bloco de largura cheia; aqui o radio volta a ser um radio */
+.sp-radio input[type=radio]{width:14px;height:14px;min-width:14px;display:inline-block;flex:none;margin:0;padding:0}
+.sp-radio{display:inline-flex;align-items:center;gap:4px;cursor:pointer}
+.sp-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+.sp-chips:empty{display:none}
+.sp-chip{display:inline-flex;align-items:center;gap:6px;background:#f3eaff;color:#5b25af;border-radius:999px;padding:4px 6px 4px 11px;font:600 12px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+/* classe dobrada: o seletor global do admin pinta todo botão de roxo e tem mais peso que uma classe só */
+.sp-chip .sp-x.sp-x{border:0;background:#0000;color:#5b25af;cursor:pointer;font:700 15px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:0 2px;min-width:0}
+.sp-chip .sp-x.sp-x:hover{color:#2b1a55}
+.sp-preview{margin-top:14px;border:1px solid var(--line);border-radius:12px;padding:12px;background:#fff}
+.sp-preview ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+.sp-preview li{display:flex;gap:9px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:8px}
+.sp-preview img{width:44px;height:44px;object-fit:contain;border-radius:7px;background:#f4f2fa;flex:none}
+.sp-preview strong{display:block;font-size:12.5px;line-height:1.3;color:var(--ink)}
+.sp-preview small{color:#857e91;font-size:11.5px}
 /* --- avisos e vazios --- */
 .sp-alert{border-radius:12px;padding:14px 16px;margin-bottom:16px;font-size:13px;border:1px solid}
 .sp-alert.error{background:#fef4f3;border-color:#f0cbc8;color:#8f1d13}
@@ -882,14 +977,18 @@ const LAYOUT_THUMB: Record<FeaturedLayout, string> = {
   band: '<rect x="2" y="4" width="96" height="36" rx="6" fill="#7131d8"/><rect x="8" y="12" width="22" height="6" rx="3" fill="#ffffff"/><rect x="8" y="22" width="16" height="5" rx="2.5" fill="#d9c8f7"/><rect x="36" y="10" width="18" height="24" rx="3" fill="#ffffff"/><rect x="58" y="10" width="18" height="24" rx="3" fill="#ffffff"/><rect x="80" y="10" width="14" height="24" rx="3" fill="#ffffff"/>',
 };
 
-/** Seletor de diagramação: seis opções em radio, com miniatura, nome e quando usar. */
-function layoutPicker(config: FeaturedOffersConfig): string {
-  const warning = featuredLayoutWarning(config.layout, config.offers.length);
+/**
+ * Seletor de diagramação: seis opções em radio, com miniatura, nome e quando usar.
+ * `count` é quantas ofertas a vitrine tem (ou vai pedir, no componente dinâmico): é o que decide o
+ * aviso de quantidade. `suggest` liga a sugestão de quantidade ao trocar de diagramação.
+ */
+function layoutPicker(layout: string, count: number, suggest = false): string {
+  const warning = featuredLayoutWarning(layout as FeaturedLayout, count);
   const options = FEATURED_LAYOUTS.map(option => {
     const [min, max] = option.ideal;
     const range = min === max ? `${min} oferta` : `${min} a ${max} ofertas`;
-    const on = option.id === config.layout;
-    return `<label class="sp-diag"><input type="radio" class="sp-sr" name="layout" value="${option.id}"${on ? ' checked' : ''}>
+    const on = option.id === layout;
+    return `<label class="sp-diag"><input type="radio" class="sp-sr" name="layout" value="${option.id}"${on ? ' checked' : ''}${suggest ? ` data-suggest-limit="${DEFAULT_LIMIT_BY_LAYOUT[option.id] ?? 8}"` : ''}>
 <svg viewBox="0 0 100 44" aria-hidden="true" fill="#c9bbe8">${LAYOUT_THUMB[option.id]}</svg>
 <strong>${esc(option.label)}</strong><small>${esc(option.when)} · ${range}</small></label>`;
   }).join('');
@@ -935,7 +1034,7 @@ function renderFeaturedOffers(config: FeaturedOffersConfig, ctx: RenderContext):
 <label class="sp-field" style="margin:0"><span>Subtítulo</span>
 <input type="text" name="subtitle" value="${esc(config.subtitle)}" maxlength="${FEATURED_SUBTITLE_MAX}" placeholder="Produtos que separamos à mão para esta lista" aria-label="Subtítulo da vitrine">
 <small>Opcional. Vazio = o site mostra só o título.</small></label>
-${layoutPicker(config)}
+${layoutPicker(config.layout, config.offers.length)}
 </div>
 <button class="sp-btn sm" data-dirty-save style="margin-top:26px">${ICON.check} Salvar</button></form>
 
@@ -949,6 +1048,58 @@ ${layoutPicker(config)}
 ${searchField('Publicação da vitrine', 'Buscar por nome ou colar /promocao/<slug>')}
 <input type="text" name="note" maxlength="${FEATURED_NOTE_MAX}" placeholder="Motivo da escolha (opcional)" aria-label="Motivo da escolha">
 <button class="sp-btn primary"${full ? ' disabled' : ''}>${ICON.plus} Adicionar</button></form></details>`;
+}
+
+/**
+ * Editor do componente dinâmico: um formulário só (título, subtítulo, filtro, ordenação,
+ * quantidade e diagramação) e a prévia do que entraria agora.
+ * Sem JS tudo funciona: as tags são um campo de texto com slugs separados por vírgula, e a prévia
+ * é o único recurso que exige JS — o resto é formulário comum.
+ */
+function renderDynamicOffers(config: DynamicOffersConfig, ctx: RenderContext): string {
+  const hidden = `<input type="hidden" name="component_id" value="${ctx.componentId}">`;
+  const filter = config.filter;
+  const sorts = DYNAMIC_SORTS.map(option => `<option value="${option.id}"${option.id === config.sort ? ' selected' : ''}>${esc(option.label)}</option>`).join('');
+  const modes = DYNAMIC_TAGS_MODES.map(option => `<label class="sp-radio"><input type="radio" name="tags_mode" value="${option.id}"${option.id === filter.tags_mode ? ' checked' : ''}> ${esc(option.label)}</label>`).join('');
+  const chips = filter.tags.map(tag => `<span class="sp-chip" data-tag="${esc(tag)}">${esc(tag)}<button type="button" class="sp-x" data-tag-remove aria-label="Remover a tag ${esc(tag)}">×</button></span>`).join('');
+
+  return `<form method="post" class="sp-dyn" data-dirty-form data-dynamic="${ctx.componentId}">${hidden}<input type="hidden" name="acao" value="dinamica-salvar">
+<label class="sp-field"><span>Título</span>
+<input type="text" name="title" value="${esc(config.title)}" maxlength="${DYNAMIC_TITLE_MAX}" required placeholder="Mais ofertas de volta às aulas" aria-label="Título do componente"></label>
+<label class="sp-field"><span>Subtítulo</span>
+<input type="text" name="subtitle" value="${esc(config.subtitle)}" maxlength="${DYNAMIC_SUBTITLE_MAX}" placeholder="Atualizadas ao longo do dia" aria-label="Subtítulo do componente">
+<small>Opcional. Vazio = o site mostra só o título.</small></label>
+
+<fieldset class="sp-filter"><legend>Filtro</legend>
+<p class="sp-help" style="margin:0 0 10px">Os campos preenchidos se somam: uma oferta precisa atender a todos eles.</p>
+<label class="sp-field"><span>Termo</span>
+<input type="text" name="term" value="${esc(filter.term)}" maxlength="${DYNAMIC_TERM_MAX}" placeholder="mochila" aria-label="Termo da busca">
+<small>De ${DYNAMIC_TERM_MIN} a ${DYNAMIC_TERM_MAX} caracteres, como na busca do site.</small></label>
+<div class="sp-field" data-tags><span>Tags</span>
+<div class="sp-chips" data-tag-chips>${chips}</div>
+<span class="sp-search"><input type="text" placeholder="Buscar tag pelo nome" aria-label="Buscar tag" data-tag-input autocomplete="off">
+<div class="sp-results" data-tag-results hidden></div></span>
+<input type="text" name="tags" value="${esc(filter.tags.join(', '))}" maxlength="420" aria-label="Tags, separadas por vírgula" data-tag-value>
+<small>Até ${MAX_DYNAMIC_TAGS} tags, separadas por vírgula. Combinar: <span class="sp-modes">${modes}</span></small></div>
+<label class="sp-field"><span>Categoria</span>
+<input type="text" name="category" value="${esc(filter.category)}" maxlength="80" placeholder="papelaria" aria-label="Slug da categoria" list="sp-categorias-${ctx.componentId}" data-category-input>
+<datalist id="sp-categorias-${ctx.componentId}" data-category-list></datalist>
+<small>Slug da categoria, como aparece em /categorias/&lt;slug&gt;.</small></label>
+</fieldset>
+
+<div class="sp-row">
+<label class="sp-field" style="flex:1"><span>Ordenação</span><select name="sort" aria-label="Ordenação das ofertas">${sorts}</select></label>
+<label class="sp-field" style="width:150px"><span>Quantidade</span>
+<input type="number" name="limit" value="${config.limit}" min="1" max="${MAX_DYNAMIC_LIMIT}" step="1" aria-label="Quantas ofertas mostrar" data-limit></label>
+</div>
+${layoutPicker(config.layout, config.limit, true)}
+
+<div class="sp-tools" style="margin-top:14px">
+<button class="sp-btn primary" data-dirty-save>${ICON.check} Salvar</button>
+<button type="button" class="sp-btn" data-dynamic-preview data-page="${ctx.pageId}">${ICON.eye} Ver prévia</button>
+<small class="sp-help">A prévia mostra o que entraria agora. No site, ofertas que já aparecem em outro componente da página não se repetem aqui.</small>
+</div>
+<div class="sp-preview" data-dynamic-results hidden></div></form>`;
 }
 
 function imageField(kind: SpecialImage, current: string | null, enabled: boolean): string {
@@ -1239,6 +1390,7 @@ const COMPONENT_ACTIONS: Record<string, true> = {
   'itens-adicionar-publicacoes': true, nota: true, 'grupo-adicionar': true, 'grupo-renomear': true, 'grupo-mover': true, 'grupo-remover': true,
   'item-adicionar': true, 'item-salvar': true, 'item-vincular': true, 'item-desvincular': true, 'item-mover': true, 'item-realocar': true, 'item-remover': true,
   'vitrine-salvar': true, 'vitrine-oferta-adicionar': true, 'vitrine-oferta-salvar': true, 'vitrine-oferta-mover': true, 'vitrine-oferta-realocar': true, 'vitrine-oferta-remover': true,
+  'dinamica-salvar': true,
 };
 const PRODUCT_ACTIONS: Record<string, true> = { 'item-adicionar': true, 'item-vincular': true, 'vitrine-oferta-adicionar': true };
 
@@ -1307,6 +1459,13 @@ async function componentAction(env: Env, page: PageRow, components: ComponentRow
     const resolved = await resolveProduct(env, values);
     if ('error' in resolved) return fail(resolved.error);
   }
+  // Tag ou categoria que não existe não é gravada: o filtro apontaria para o vazio para sempre.
+  if (action === 'dinamica-salvar') {
+    const next = readDynamicFields(parseDynamic(current.config), values);
+    if ('error' in next) return fail(next.error);
+    const check = await resolveDynamicFilter(env, next.filter);
+    if ('error' in check) return fail(check.error);
+  }
   const result = kind.apply(kind.parse(current.config), action, values);
   if (!result) return fail('Ação desconhecida.');
   if ('error' in result) return fail(result.error);
@@ -1340,7 +1499,38 @@ export async function findSpecialPublications(env: Env, query: string, store = '
   return rows.slice(0,limit);
 }
 
+/** Tags e categorias para o autocompletar do componente dinâmico. */
+async function searchTaxonomyRoute(env: Env, url: URL): Promise<Response> {
+  const type = url.searchParams.get('tipo') === 'categoria' ? 'category' : 'tag';
+  const results = await searchTaxonomy(env, url.searchParams.get('q') || '', type, 12);
+  return Response.json({ results }, { headers: { 'Cache-Control': 'no-store' } });
+}
+
+/** Prévia do componente dinâmico: as mesmas regras do site, sem gravar nada. */
+async function previewDynamic(env: Env, url: URL): Promise<Response> {
+  const values: Record<string, string> = {};
+  for (const [key, value] of url.searchParams) values[key] = value;
+  const blank = COMPONENT_KINDS.dynamic_offers.blank() as DynamicOffersConfig;
+  const config = readDynamicFields({ ...blank, title: values.title || 'Prévia' }, { ...values, title: values.title || 'Prévia' });
+  if ('error' in config) return Response.json({ error: config.error }, { status: 400, headers: { 'Cache-Control': 'no-store' } });
+  const check = await resolveDynamicFilter(env, config.filter);
+  if ('error' in check) return Response.json({ error: check.error }, { status: 400, headers: { 'Cache-Control': 'no-store' } });
+  const now = new Date();
+  const rows = await searchDynamicOffers(env, config, check.resolved, now);
+  return Response.json({
+    filter: describeDynamicFilter(config.filter),
+    warning: dynamicCostWarning(config, check.resolved) || null,
+    results: rows.map(row => ({
+      product_id: String(row.product_id), name: row.name, slug: row.slug, picture: row.picture,
+      store: row.store_name, price: money(row.price), state: offerState(row, now), state_label: OFFER_STATE_LABEL[offerState(row, now)],
+    })),
+  }, { headers: { 'Cache-Control': 'no-store' } });
+}
+
 async function searchPublications(env: Env, url: URL): Promise<Response> {
+  const tipo = url.searchParams.get('tipo') || '';
+  if (tipo === 'tag' || tipo === 'categoria') return await searchTaxonomyRoute(env, url);
+  if (tipo === 'dinamica') return await previewDynamic(env, url);
   const query = (url.searchParams.get('q') || '').trim().slice(0, 500);
   const rows = await findSpecialPublications(env,query);
   const now = new Date();
@@ -1388,7 +1578,7 @@ export async function specials(request: Request, env: Env, headers: Record<strin
     if (action === 'salvar') return await savePage(env, page, components, form, headers);
     if (action === 'trocar-endereco') return await changeSlug(env, page, components, form, headers);
     if (action === 'publicar') {
-      const problems = publishProblems({ title: page.title, slug: page.slug, description: page.description, items: components.flatMap(componentItems).length });
+      const problems = publishProblems({ title: page.title, slug: page.slug, description: page.description, items: pageItemCount(components) });
       if (problems.length) return await renderEditor(env, page, components, { problems }, headers, 400);
       await env.CATALOG_DB.prepare("UPDATE special_pages SET status='published',published_at=COALESCE(published_at,?),updated_at=? WHERE id=?").bind(now, now, page.id).run();
       return redirect(`/especiais/${page.id}?publicado=1`);

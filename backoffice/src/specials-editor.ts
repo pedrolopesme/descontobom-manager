@@ -26,6 +26,102 @@ export const specialsEditorScript = String.raw`(() => {
   form.addEventListener('input', () => { save.disabled = false; });
  }
 
+ // --- Componente dinâmico: etiquetas, categoria, sugestão de quantidade e prévia ---
+ for (const form of all('[data-dynamic]')) {
+  const value = $('[data-tag-value]', form), chips = $('[data-tag-chips]', form), input = $('[data-tag-input]', form), results = $('[data-tag-results]', form);
+  const limit = $('[data-limit]', form), preview = $('[data-dynamic-results]', form), button = $('[data-dynamic-preview]', form);
+  const tags = () => value.value.split(/[,\s]+/).map(t => t.trim().toLowerCase()).filter(Boolean);
+  const MAX = 5;
+
+  // O campo de texto continua sendo a verdade (funciona sem JS); as etiquetas são a leitura dele.
+  const draw = () => {
+    if (!chips) return;
+    chips.innerHTML = tags().map(tag => '<span class="sp-chip" data-tag="' + tag + '">' + tag + '<button type="button" class="sp-x" data-tag-remove aria-label="Remover a tag ' + tag + '">×</button></span>').join('');
+  };
+  const write = list => { value.value = list.join(', '); value.dispatchEvent(new Event('input', { bubbles: true })); draw(); };
+  if (chips) chips.addEventListener('click', event => {
+    const remove = event.target.closest('[data-tag-remove]');
+    if (!remove) return;
+    write(tags().filter(tag => tag !== remove.parentElement.dataset.tag));
+  });
+  value.addEventListener('input', draw);
+  draw();
+
+  if (input && results) {
+    let timer;
+    const close = () => { results.hidden = true; results.innerHTML = ''; };
+    input.addEventListener('input', () => {
+      clearTimeout(timer);
+      const q = input.value.trim();
+      if (q.length < 2) return close();
+      timer = setTimeout(async () => {
+        try {
+          const response = await fetch('/especiais/' + button.dataset.page + '/buscar?tipo=tag&q=' + encodeURIComponent(q), { headers: { Accept: 'application/json' } });
+          const data = await response.json();
+          results.innerHTML = (data.results || []).map(tag => '<button type="button" data-pick="' + tag.slug + '">' + tag.name + ' <small>' + tag.slug + ' · ' + tag.total_products + '</small></button>').join('') || '<p>Nenhuma tag com esse nome.</p>';
+          results.hidden = false;
+        } catch { close(); }
+      }, 250);
+    });
+    results.addEventListener('click', event => {
+      const pick = event.target.closest('[data-pick]');
+      if (!pick) return;
+      const list = tags();
+      if (list.length >= MAX) { close(); return; }
+      if (!list.includes(pick.dataset.pick)) write([...list, pick.dataset.pick]);
+      input.value = ''; close();
+    });
+    input.addEventListener('blur', () => setTimeout(close, 180));
+  }
+
+  const categories = $('[data-category-list]', form), categoryInput = $('[data-category-input]', form);
+  if (categories && categoryInput) {
+    let loaded = false;
+    categoryInput.addEventListener('focus', async () => {
+      if (loaded) return;
+      loaded = true;
+      try {
+        const response = await fetch('/especiais/' + button.dataset.page + '/buscar?tipo=categoria&q=', { headers: { Accept: 'application/json' } });
+        const data = await response.json();
+        categories.innerHTML = (data.results || []).map(c => '<option value="' + c.slug + '">' + c.name + '</option>').join('');
+      } catch { loaded = false; }
+    });
+  }
+
+  // Trocar a diagramação sugere a quantidade dela, sem mexer num número escolhido à mão.
+  let touched = false;
+  if (limit) limit.addEventListener('input', () => { touched = true; });
+  for (const option of all('[data-suggest-limit]', form)) {
+    option.addEventListener('change', () => {
+      if (!limit || touched) return;
+      limit.value = option.dataset.suggestLimit;
+    });
+  }
+
+  if (button && preview) button.addEventListener('click', async () => {
+    const data = new FormData(form), query = new URLSearchParams({ tipo: 'dinamica' });
+    for (const key of ['title', 'term', 'tags', 'tags_mode', 'category', 'sort', 'limit', 'layout']) {
+      const field = data.get(key);
+      if (field) query.set(key, String(field));
+    }
+    button.disabled = true;
+    preview.hidden = false;
+    preview.innerHTML = '<p>Buscando…</p>';
+    try {
+      const response = await fetch('/especiais/' + button.dataset.page + '/buscar?' + query, { headers: { Accept: 'application/json' } });
+      const result = await response.json();
+      if (result.error) preview.innerHTML = '<p>' + result.error + '</p>';
+      else if (!result.results.length) preview.innerHTML = '<p><strong>Nenhuma oferta atende a este filtro agora.</strong> Dá para salvar mesmo assim: o componente some do site enquanto estiver vazio.</p>';
+      else preview.innerHTML = '<p><strong>' + result.results.length + ' ofertas entrariam agora</strong> · ' + result.filter + '</p>' + (result.warning ? '<p>' + result.warning + '</p>' : '') + '<ul>' + result.results.map(offer =>
+        '<li>' + (offer.picture ? '<img src="' + offer.picture + '" alt="" loading="lazy">' : '<span class="sp-thumb"></span>') +
+        '<span><strong>' + offer.name + '</strong><small>' + (offer.store || 'Sem loja') + ' · ' + offer.price + '</small></span></li>').join('') + '</ul>';
+    } catch {
+      preview.innerHTML = '<p>Não foi possível buscar a prévia agora.</p>';
+    }
+    button.disabled = false;
+  });
+ }
+
  // --- Alterações não salvas da página (o formulário #pagina recebe campos das duas colunas) ---
  const pageForm = $('[data-page-form]');
  if (pageForm) {

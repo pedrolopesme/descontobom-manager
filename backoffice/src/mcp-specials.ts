@@ -1,4 +1,6 @@
-import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, parseFeaturedOffers, serializeFeaturedOffers, publishProblems, componentItems, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, QUANTITY_MAX, QUANTITY_MIN, FEATURED_TITLE_MAX, FEATURED_SUBTITLE_MAX, FEATURED_OFFER_NAME_MAX, FEATURED_NOTE_MAX, FEATURED_OFFERS_MAX, FEATURED_LAYOUTS, DEFAULT_FEATURED_LAYOUT, featuredLayoutWarning, type SpecialGroup, type FeaturedOffer } from './specials.ts';
+import { parseDynamic, readDynamicFields, COMPONENT_KINDS } from './specials.ts';
+import { serializeDynamicOffers, describeDynamicFilter, dynamicCostWarning, resolveDynamicFilter, searchDynamicOffers, searchTaxonomy, DYNAMIC_SORTS, DYNAMIC_TAGS_MODES, MAX_DYNAMIC_TAGS, MAX_DYNAMIC_LIMIT, DYNAMIC_TERM_MIN, DYNAMIC_TERM_MAX, type DynamicOffersConfig } from './dynamic-offers.ts';
+import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, parseFeaturedOffers, serializeFeaturedOffers, publishProblems, pageItemCount, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, QUANTITY_MAX, QUANTITY_MIN, FEATURED_TITLE_MAX, FEATURED_SUBTITLE_MAX, FEATURED_OFFER_NAME_MAX, FEATURED_NOTE_MAX, FEATURED_OFFERS_MAX, FEATURED_LAYOUTS, DEFAULT_FEATURED_LAYOUT, featuredLayoutWarning, type SpecialGroup, type FeaturedOffer } from './specials.ts';
 
 interface Env { CATALOG_DB: D1Database; CATEGORY_MEDIA?: R2Bucket }
 export class SpecialValidationError extends Error {}
@@ -152,6 +154,12 @@ export async function getSpecial(env:Env,input:unknown):Promise<Obj> {
     if(list) return {type:row.type,...list};
     const showcase=showcases.find(s=>s.component_id===row.id);
     if(showcase) return {type:row.type,...showcase,offers:showcase.offers.map(o=>({...o,publication:publication(o.product_id)}))};
+    // Ofertas dinâmicas: devolve a config como está gravada, sem consultar o catálogo — quem quiser
+    // ver o que entraria agora usa salvar_ofertas_dinamicas_pagina_especial, que devolve a prévia.
+    if(row.type==='dynamic_offers') {
+      const config=parseDynamic(row.config);
+      return {component_id:row.id,position:row.position,type:row.type,...config,filter_description:describeDynamicFilter(config.filter)};
+    }
     return {component_id:row.id,position:row.position,type:row.type};
   });
   return {...page,...pageLinks(page),note:listsWithOffers[0]?.note||'',groups:listsWithOffers.flatMap(l=>l.groups.map(g=>({...g,component_id:l.component_id}))),components:all};
@@ -253,6 +261,107 @@ export async function saveFeaturedOffers(env:Env,input:unknown):Promise<Obj> {
     }),
     ...pageLinks(page)};
 }
+/* ------------------------------------------------ ofertas dinâmicas */
+
+/** Campo de texto que, vindo vazio, **limpa** aquele pedaço do filtro; ausente, mantém. */
+const patchText = (a: Obj, key: string, current: string, max: number) => (Object.hasOwn(a, key) ? field(a, key, max) : current);
+
+/**
+ * Cria ou edita um componente "Ofertas dinâmicas". Sem component_id cria (title e ao menos um
+ * filtro são obrigatórios); com component_id edita, e o campo que não vier fica como está —
+ * `term: ""`, `tags: []` e `category: ""` limpam aquele filtro, e ficar sem nenhum é recusado.
+ */
+export async function saveDynamicOffers(env:Env,input:unknown):Promise<Obj> {
+  const a=object(input);
+  if(a.page_id==null) throw new SpecialValidationError('page_id é obrigatório.');
+  const page=await getPage(env,{page_id:a.page_id});
+  if(a.expected_updated_at!==undefined && (typeof a.expected_updated_at!=='string' || a.expected_updated_at!==page.updated_at)) throw new SpecialValidationError('A página foi alterada desde expected_updated_at. Consulte-a novamente antes de salvar.');
+
+  const rows=await components(env,page.id);
+  let current:Component|null=null;
+  if(a.component_id!=null) {
+    const componentId=Number(a.component_id);
+    if(!Number.isSafeInteger(componentId) || componentId<1) throw new SpecialValidationError('component_id deve ser um identificador válido.');
+    const found=await env.CATALOG_DB.prepare('SELECT id,page_id,type,position,config FROM special_components WHERE id=?').bind(componentId).first<Component>();
+    if(!found) throw new SpecialValidationError(`Componente ${componentId} não encontrado.`);
+    if(found.page_id!==page.id) throw new SpecialValidationError(`O componente ${componentId} pertence à página ${found.page_id}, não à página ${page.id}.`);
+    if(found.type!=='dynamic_offers') throw new SpecialValidationError(`O componente ${componentId} é do tipo "${found.type}"; esta ferramenta só edita componentes de ofertas dinâmicas.`);
+    current=found;
+  }
+  const previous=current?parseDynamic(current.config):(COMPONENT_KINDS.dynamic_offers.blank() as DynamicOffersConfig);
+
+  const layout=a.layout===undefined?previous.layout:(()=>{
+    const asked=FEATURED_LAYOUTS.find(option=>option.id===a.layout);
+    if(!asked) throw new SpecialValidationError(`Nada foi gravado. layout deve ser um destes: ${FEATURED_LAYOUTS.map(option=>option.id).join(', ')}.`);
+    return asked.id;
+  })();
+  if(a.sort!==undefined && !DYNAMIC_SORTS.some(option=>option.id===a.sort)) throw new SpecialValidationError(`Nada foi gravado. sort deve ser um destes: ${DYNAMIC_SORTS.map(option=>option.id).join(', ')}.`);
+  if(a.tags_mode!==undefined && !DYNAMIC_TAGS_MODES.some(option=>option.id===a.tags_mode)) throw new SpecialValidationError('Nada foi gravado. tags_mode deve ser any ou all.');
+  if(a.limit!==undefined && (!Number.isInteger(a.limit) || (a.limit as number)<1 || (a.limit as number)>MAX_DYNAMIC_LIMIT)) throw new SpecialValidationError(`Nada foi gravado. limit deve ser um inteiro de 1 a ${MAX_DYNAMIC_LIMIT}.`);
+  if(a.tags!==undefined && (!Array.isArray(a.tags) || a.tags.length>MAX_DYNAMIC_TAGS || a.tags.some(tag=>typeof tag!=='string'))) throw new SpecialValidationError(`Nada foi gravado. tags deve ser uma lista de até ${MAX_DYNAMIC_TAGS} slugs.`);
+
+  // O mesmo leitor do editor: um formato só para a tela e para o assistente.
+  const values:Record<string,string>={
+    title:patchText(a,'title',previous.title,FEATURED_TITLE_MAX),
+    subtitle:patchText(a,'subtitle',previous.subtitle,FEATURED_SUBTITLE_MAX),
+    term:patchText(a,'term',previous.filter.term,120),
+    tags:(a.tags===undefined?previous.filter.tags:(a.tags as string[]).map(tag=>tag.trim().toLowerCase())).join(','),
+    tags_mode:a.tags_mode===undefined?previous.filter.tags_mode:String(a.tags_mode),
+    category:patchText(a,'category',previous.filter.category,80).toLowerCase(),
+    sort:a.sort===undefined?previous.sort:String(a.sort),
+    limit:String(a.limit===undefined?previous.limit:a.limit),
+    layout,
+  };
+  const config=readDynamicFields(previous,values);
+  if('error' in config) throw new SpecialValidationError(`Nada foi gravado. ${config.error}`);
+  const resolved=await resolveDynamicFilter(env,config.filter);
+  if('error' in resolved) throw new SpecialValidationError(`Nada foi gravado. ${resolved.error}`);
+
+  const others=rows.filter(row=>row.id!==current?.id);
+  let position:number|null=null;
+  if(a.position!=null) {
+    if(!Number.isInteger(a.position) || (a.position as number)<0 || (a.position as number)>others.length) throw new SpecialValidationError(`position deve ser um inteiro de 0 a ${others.length}.`);
+    position=a.position as number;
+  }
+  const at=position ?? (current?Math.max(0,rows.findIndex(row=>row.id===current!.id)):others.length);
+  const serialized=serializeDynamicOffers(config);
+
+  const now=nextUpdatedAt(page.updated_at), fresh='EXISTS(SELECT 1 FROM special_pages WHERE id=? AND updated_at=?)';
+  const statements=others.map((row,index)=>({row,target:index<at?index:index+1}))
+    .filter(({row,target})=>row.position!==target)
+    .map(({row,target})=>env.CATALOG_DB.prepare(`UPDATE special_components SET position=?,updated_at=? WHERE id=? AND page_id=? AND ${fresh}`).bind(target,now,row.id,page.id,page.id,page.updated_at));
+  const writeIndex=statements.length;
+  statements.push(current
+    ? env.CATALOG_DB.prepare(`UPDATE special_components SET config=?,position=?,updated_at=? WHERE id=? AND page_id=? AND config=? AND ${fresh}`).bind(serialized,at,now,current.id,page.id,current.config,page.id,page.updated_at)
+    : env.CATALOG_DB.prepare("INSERT INTO special_components(page_id,type,position,config,created_at,updated_at) SELECT id,'dynamic_offers',?,?,?,? FROM special_pages WHERE id=? AND updated_at=?").bind(at,serialized,now,now,page.id,page.updated_at));
+  statements.push(env.CATALOG_DB.prepare('UPDATE special_pages SET updated_at=? WHERE id=? AND updated_at=?').bind(now,page.id,page.updated_at));
+  const results=await env.CATALOG_DB.batch(statements);
+  if(!results[writeIndex].meta.changes || !results[results.length-1].meta.changes) throw new SpecialValidationError('A página foi alterada simultaneamente. Consulte-a novamente antes de salvar.');
+  const componentId=current?current.id:Number(results[writeIndex].meta.last_row_id);
+
+  // As ofertas que entrariam agora, sem descontar as que outro componente da página já mostra.
+  const nowDate=new Date();
+  const preview=await searchDynamicOffers(env,config,resolved.resolved,nowDate);
+  const warnings=[featuredLayoutWarning(config.layout as typeof FEATURED_LAYOUTS[number]['id'],config.limit),dynamicCostWarning(config,resolved.resolved)];
+  if(!preview.length) warnings.push('Nenhuma oferta atende a este filtro agora: o componente fica fora do site enquanto estiver vazio.');
+  return {page_id:page.id,component_id:componentId,position:at,type:'dynamic_offers',created:!current,updated_at:now,
+    ...config,filter_description:describeDynamicFilter(config.filter),
+    warning:warnings.filter(Boolean).join(' ') || null,
+    offers:preview.map(row=>({product_id:String(row.product_id),name:row.name,slug:row.slug,store:row.store_name,price:row.price,state:offerState(row,nowDate),url:`https://descontobom.com/promocao/${encodeURIComponent(row.slug)}`})),
+    ...pageLinks(page)};
+}
+
+/** Tags e categorias por nome ou slug: é assim que o assistente descobre os slugs certos. */
+export async function findTaxonomy(env:Env,input:unknown):Promise<Obj> {
+  const a=object(input);
+  const q=field(a,'q',80);
+  const type=a.type===undefined?'both':a.type;
+  if(type!=='tag' && type!=='category' && type!=='both') throw new SpecialValidationError('type deve ser tag, category ou both.');
+  const limit=a.limit===undefined?20:a.limit;
+  if(!Number.isInteger(limit) || (limit as number)<1 || (limit as number)>20) throw new SpecialValidationError('limit deve ser um número de 1 a 20.');
+  return {results:await searchTaxonomy(env,q,type,limit as number)};
+}
+
 /** O que há dentro de um componente, para a mensagem de confirmação e para a resposta. */
 function describeComponent(row:Component):{label:string;content:number|null;noun:[string,string];extra:Obj} {
   if(row.type==='shopping_list') {
@@ -262,6 +371,12 @@ function describeComponent(row:Component):{label:string;content:number|null;noun
   if(row.type==='featured_offers') {
     const showcase=parseFeaturedOffers(row.config);
     return {label:`vitrine "${showcase.title||'sem título'}"`,content:showcase.offers.length,noun:['oferta','ofertas'],extra:{title:showcase.title,offers:showcase.offers.length}};
+  }
+  if(row.type==='dynamic_offers') {
+    const config=parseDynamic(row.config);
+    // Não tem itens próprios, mas guarda configuração: remover é definitivo, então exige force.
+    return {label:`ofertas dinâmicas "${config.title||'sem título'}" (${describeDynamicFilter(config.filter)})`,content:null,noun:['filtro','filtros'],
+      extra:{title:config.title,layout:config.layout,limit:config.limit,sort:config.sort,filter:config.filter}};
   }
   // Tipo que esta versão não conhece: não dá para contar o conteúdo, então ele conta como "tem conteúdo".
   return {label:`componente "${row.type}"`,content:null,noun:['item','itens'],extra:{}};
@@ -287,7 +402,9 @@ export async function removeSpecialComponent(env:Env,input:unknown):Promise<Obj>
   }
   const described=describeComponent(current);
   if(described.content!==0 && a.force!==true) {
-    const what=described.content===null?'conteúdo que esta versão não sabe ler':`${described.content} ${described.noun[described.content===1?0:1]}`;
+    const what=described.content===null
+      ? (current.type==='dynamic_offers' ? 'um filtro configurado' : 'conteúdo que esta versão não sabe ler')
+      : `${described.content} ${described.noun[described.content===1?0:1]}`;
     throw new SpecialValidationError(`Nada foi removido. O componente ${componentId} (${described.label}) ainda tem ${what}, e remover é definitivo. Repita com force=true para remover mesmo assim.`);
   }
 
@@ -321,7 +438,7 @@ export async function publishSpecialPage(env:Env,input:unknown):Promise<Obj> {
   const page=await getPage(env,a);
   if(a.expected_updated_at!==undefined && (typeof a.expected_updated_at!=='string' || a.expected_updated_at!==page.updated_at)) throw new SpecialValidationError('A página foi alterada desde expected_updated_at. Consulte-a novamente antes de publicar.');
   const rows=await components(env,page.id);
-  const items=rows.flatMap(componentItems).length;
+  const items=pageItemCount(rows);
 
   const links=(status:string,updatedAt:string,publishedAt:string|null)=>({
     page_id:page.id,slug:page.slug,status,items,published_at:publishedAt,updated_at:updatedAt,
