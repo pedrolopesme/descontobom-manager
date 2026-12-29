@@ -680,6 +680,13 @@ const when = (iso: string | null) => { const date = iso ? new Date(String(iso).r
 const mediaSrc = (url: string | null) => (url ? (url.startsWith('/') ? SITE + url : url) : '');
 const previewLink = (slug: string, token: string) => `${SITE}/especiais/${encodeURIComponent(slug)}?previa=${encodeURIComponent(token)}`;
 const previewUrl = (page: PageRow) => previewLink(page.slug, page.preview_token);
+/**
+ * "Ver no site" com a marca da última gravação. A borda do site guarda o HTML das páginas especiais
+ * por 5 minutos, então, logo depois de salvar, o endereço limpo ainda devolve a versão anterior — o
+ * que já pareceu "o título não aparece". O `v` muda a cada gravação e some do endereço que se copia.
+ */
+const freshUrl = (page: { slug: string; updated_at: string }) =>
+  `${SITE}/especiais/${encodeURIComponent(page.slug)}?v=${Date.parse(page.updated_at) || Date.now()}`;
 const MISSING_MIGRATION_HTML = '<div class="page-heading"><div><div class="page-kicker">Site</div><h1>Especiais</h1></div></div><div class="sp-alert error"><strong>Falta aplicar a migração das páginas especiais.</strong>A migração <code>0008_special_pages.sql</code> roda no próximo deploy do Manager. Para aplicar agora: <code>npx wrangler d1 migrations apply descontobom-catalogo-mongo-2025 --remote</code> na pasta do backoffice.</div>';
 
 /** Ícones de 16px (stroke currentColor), para os botões não dependerem de glifos de texto. */
@@ -933,7 +940,7 @@ function editorPage(page: PageRow, components: ComponentRow[], offers: Map<strin
 <div class="sp-tools">
 <a class="sp-btn" href="${esc(previewUrl(page))}" target="_blank" rel="noopener">${ICON.eye} Prévia</a>
 ${published
-      ? `<a class="sp-btn" href="${publicUrl}" target="_blank" rel="noopener">${ICON.external} Ver no site</a><form method="post" data-confirm="Tirar a página do ar e voltar para rascunho?"><input type="hidden" name="acao" value="rascunho"><button class="sp-btn">Voltar para rascunho</button></form>`
+      ? `<a class="sp-btn" href="${esc(freshUrl(page))}" target="_blank" rel="noopener">${ICON.external} Ver no site</a><form method="post" data-confirm="Tirar a página do ar e voltar para rascunho?"><input type="hidden" name="acao" value="rascunho"><button class="sp-btn">Voltar para rascunho</button></form>`
       : '<form method="post"><input type="hidden" name="acao" value="publicar"><button class="sp-btn">Publicar</button></form>'}
 <button class="sp-btn primary" form="pagina">${ICON.check} Salvar alterações</button>
 </div></div>
@@ -1024,7 +1031,7 @@ async function listPage(env: Env, url: URL, headers: Record<string, string>): Pr
 <div class="sp-slug">/especiais/${esc(page.slug)}</div>
 <div class="sp-meta">${items.length} ${items.length === 1 ? 'item' : 'itens'}${broken ? ` <span class="sp-pill danger">${broken} sem oferta</span>` : items.length ? ' <span class="sp-pill live">ofertas em dia</span>' : ''}</div>
 <div class="sp-card-actions"><a class="sp-btn primary sm" href="/especiais/${page.id}">Editar</a>
-<a class="sp-btn sm" href="${published ? `${SITE}/especiais/${esc(page.slug)}` : esc(previewLink(page.slug, page.preview_token))}" target="_blank" rel="noopener">${published ? ICON.external : ICON.eye} ${published ? 'Ver no site' : 'Prévia'}</a></div>
+<a class="sp-btn sm" href="${esc(published ? freshUrl(page) : previewLink(page.slug, page.preview_token))}" target="_blank" rel="noopener">${published ? ICON.external : ICON.eye} ${published ? 'Ver no site' : 'Prévia'}</a></div>
 </div></article>`;
   }).join('');
 
