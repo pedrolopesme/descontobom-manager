@@ -98,7 +98,18 @@ vitrine. Os identificadores de grupo, item e oferta **nunca mudam** ao editar ou
 visitante por esses ids. Imagens (topo e Open Graph, 1200×630) vão para o R2 `CATEGORY_MEDIA` na pasta `especiais/`, servidas em
 `/midia/especiais/<arquivo>`.
 
-A migração `0008_special_pages.sql` (aplicada pelo deploy) cria `special_pages` e `special_components` no D1 do catálogo;
+O bloco **Na página Especiais**, na coluna lateral do editor, decide como a página entra na home `/especiais` do site:
+**Mostrar na página** (`listed`; desligado, a página continua no ar e no sitemap, só sai da lista), **Seção** (`list_section`:
+Colégios `school`, Datas e presentes `date`, Por tema `theme` — o padrão de quem não escolhe), **Em alta** (`list_rank`: 1 é o
+destaque, 2 e 3 completam o bloco "Em alta agora"; vazio fica de fora), **Nome curto** (`card_title`, até 40 caracteres, vazio
+usa o título) e **Linha de apoio** (`card_note`, até 40). A **imagem do card** (`card_image_url`) é quadrada, 480×480 e até 40 KB:
+o editor recorta no centro, reduz e converte para WebP no navegador antes de enviar, preservando fundo transparente. Uma prévia
+mostra o card como ele vai ficar. Duas páginas publicadas na mesma posição de "Em alta" rendem um aviso dizendo quem já ocupa o
+lugar, mas não impedem de salvar. A listagem mostra a seção e a posição de cada página.
+
+A migração `0008_special_pages.sql` (aplicada pelo deploy) cria `special_pages` e `special_components` no D1 do catálogo, e a
+`0009_special_pages_home.sql` acrescenta as colunas da home (`list_section`, `list_rank`, `card_title`, `card_note`,
+`card_image_url` e `listed`, que nasce em 1 para as páginas que já existiam);
 o formato do JSON de configuração está em `site/docs/SCHEMA.md`.
 
 ## Canais e agendamento de envios
@@ -131,7 +142,7 @@ Desativar uma extensão específica impede que seus próximos envios sejam reser
 
 Em **Integrações MCP** (`/integracoes/mcp`), dê um nome ao cliente, gere a chave e copie-a no momento da criação: o Manager guarda apenas o hash (tabela `mcp_api_keys`), e o texto não volta a ser exibido. Valem até 20 chaves ao mesmo tempo, uma por cliente; a tela lista nome, quando foi criada e o último uso (registrado no máximo a cada 5 minutos, para não escrever no D1 a cada requisição). Gerar uma chave não mexe nas outras, e revogar derruba só aquela. A conexão é `https://manager.descontobom.com/mcp` por Streamable HTTP, com `Authorization: Bearer <chave>`. Use um cliente MCP que aceite esse cabeçalho; a integração não implementa OAuth. São aceitas as versões 2025-03-26, 2025-06-18, 2025-11-25 e 2026-07-28.
 
-- `criar_pagina_especial`: recebe título, descrição, personalização, SEO, grupos e itens, incluindo opcionalmente URLs de publicações do site. Cria um rascunho com link de prévia; `publish: true` publica após as mesmas validações do editor. Imagens devem ser referências a arquivos já existentes em `/midia/especiais/`.
+- `criar_pagina_especial`: recebe título, descrição, personalização, SEO, grupos e itens, incluindo opcionalmente URLs de publicações do site, e os campos da home (`list_section`, `list_rank`, `card_title`, `card_note`, `listed`). Cria um rascunho com link de prévia; `publish: true` publica após as mesmas validações do editor. Imagens devem ser referências a arquivos já existentes em `/midia/especiais/`.
 - `adicionar_publicacao_pagina_especial`: recebe ID da página, nome do grupo e URL ou slug de uma publicação do DescontoBom. Cria o grupo se necessário e evita repetir o mesmo produto no grupo.
 
 Fora das páginas especiais:
@@ -145,8 +156,8 @@ A chave única anterior (`app_settings.mcp_api_key_sha256`) foi migrada pelo `sc
 A edição de páginas especiais também está disponível pelas ferramentas:
 
 - `obter_pagina_especial`: lista as páginas ou retorna dados, grupos, itens e ofertas por ID ou slug.
-- `atualizar_pagina_especial`: modifica parcialmente textos, nota, cor e SEO; `expected_updated_at` protege contra alterações concorrentes. Slug e status não são alterados — o status é trabalho de `publicar_pagina_especial`.
-- `enviar_imagem_especial`: envia `content` em base64, sem `data:`, para o topo (`hero`) ou Open Graph (`og`). Aplica os mesmos limites de formato e dimensões do editor; `alt` é aceito somente para `hero`.
+- `atualizar_pagina_especial`: modifica parcialmente textos, nota, cor, SEO e os campos da home (`list_section`, `list_rank`, `card_title`, `card_note`, `listed`); o campo que não vier fica como está e `list_rank: null` tira a página de "Em alta agora". Seção fora da lista, posição fora de 1–3 ou texto acima de 40 caracteres são recusados sem gravar nada. `expected_updated_at` protege contra alterações concorrentes. Slug e status não são alterados — o status é trabalho de `publicar_pagina_especial`.
+- `enviar_imagem_especial`: envia `content` em base64, sem `data:`, para o topo (`hero`), o Open Graph (`og`) ou o card da home (`card`, 480×480, até 40 KB, fundo transparente aceito). Aplica os mesmos limites de formato e dimensões do editor; `alt` é aceito somente para `hero`.
 - `salvar_item_pagina_especial`: cria ou edita um item; conserva `item_id` e permite vincular ou desvincular a publicação. Age apenas em listas de compras.
 - `salvar_ofertas_selecionadas_pagina_especial`: cria ou edita uma vitrine **Ofertas selecionadas**. Recebe `page_id`, `title`, `subtitle` opcional, `layout` opcional e `offers` (até 12 itens `{publication, name?, note?}`, sem repetir publicação). Sem `component_id` cria o componente no fim da página ou na `position` pedida, e `title` e `offers` são obrigatórios. Com `component_id` edita a vitrine existente: **o campo que não vier fica como está** — `{page_id, component_id, layout}` troca só a diagramação —, `subtitle` vazio limpa o subtítulo e `offers`, quando vem, substitui a lista inteira na ordem enviada, preservando o `id` das ofertas que continuam na vitrine. `layout` aceita `cards`, `highlight`, `grid`, `ranking`, `single` e `band`; valor fora da lista é recusado sem gravar nada. A resposta traz `layout` e um `warning` quando a quantidade foge da faixa ideal da diagramação. Se alguma publicação não existir, nada é gravado e a mensagem diz quais faltaram. `expected_updated_at` protege contra alterações concorrentes.
 - `salvar_ofertas_dinamicas_pagina_especial`: cria ou edita um componente **Ofertas dinâmicas** — em vez de ofertas escolhidas à mão, ele guarda um filtro (`term`, `tags` + `tags_mode`, `category`) e mostra o que atende a ele no momento em que a página é montada. Aceita ainda `sort` (`recent`, `discount`, `price`), `limit` (1 a 12), `layout` (os seis das ofertas selecionadas) e `position`. Sem `component_id` cria e exige `title` e ao menos um filtro; com `component_id` edita, e o campo ausente fica como está — `term: ""`, `tags: []` ou `category: ""` limpam aquele filtro, e ficar sem nenhum é recusado. Slug de tag ou categoria inexistente é recusado sem gravar, com sugestões parecidas. A resposta traz a config gravada, as ofertas que entrariam agora (sem descontar as que já aparecem em outro componente da página) e um `warning` quando não há nenhuma, quando a quantidade foge do ideal da diagramação ou quando o filtro sai caro para o banco.

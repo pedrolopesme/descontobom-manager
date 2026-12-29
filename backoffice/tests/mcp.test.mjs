@@ -8,7 +8,7 @@ import {specialsEditorScript} from '../src/specials-editor.ts';
 import {createSpecial,addSpecialOffer,getSpecial,updateSpecial,uploadSpecialImage,saveSpecialItem,saveFeaturedOffers,saveDynamicOffers,findTaxonomy,removeSpecialComponent,publishSpecialPage,searchSpecialOffers,queueOfferUrl} from '../src/mcp-specials.ts';
 import {searchCatalogPublications} from '../src/mcp-publications.ts';
 function d1(db){return {prepare(sql){return {sql,args:[],bind(...args){this.args=args;return this},async first(){return db.prepare(this.sql).get(...this.args)||null},async all(){return {results:db.prepare(this.sql).all(...this.args)}},async run(){const r=db.prepare(this.sql).run(...this.args);return {meta:{changes:r.changes,last_row_id:r.lastInsertRowid}}}}},async batch(statements){db.exec('BEGIN');try {const result=[];for(const s of statements)result.push(await s.run());db.exec('COMMIT');return result}catch(e){db.exec('ROLLBACK');throw e}}}}
-function setup(){const settings=new DatabaseSync(':memory:');settings.exec("CREATE TABLE app_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);CREATE TABLE mcp_api_keys(id TEXT PRIMARY KEY,name TEXT NOT NULL,key_hash TEXT NOT NULL UNIQUE,created_at TEXT NOT NULL,last_used TEXT);CREATE TABLE telegram_source_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id TEXT NOT NULL,message_id INTEGER NOT NULL,url TEXT NOT NULL,created_at TEXT NOT NULL,status TEXT NOT NULL,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,completed_at TEXT,UNIQUE(chat_id,message_id,url));CREATE UNIQUE INDEX active_url ON telegram_source_queue(url) WHERE status IN ('pending','leased')");const catalog=new DatabaseSync(':memory:');catalog.exec(readFileSync(new URL('../migrations/0008_special_pages.sql',import.meta.url),'utf8'));catalog.exec("CREATE TABLE products(id TEXT PRIMARY KEY,name TEXT,deleted_at TEXT);CREATE TABLE publishings(id INTEGER PRIMARY KEY,deleted_at TEXT);CREATE TABLE catalog_latest(product_id TEXT,publishing_id INTEGER,slug TEXT);INSERT INTO products VALUES('p1','Caderno universitário',NULL),('p2','Caneta azul',NULL);INSERT INTO publishings VALUES(1,NULL),(2,NULL);INSERT INTO catalog_latest VALUES('p1',1,'caderno-123'),('p2',2,'caneta-456')");catalog.exec("ALTER TABLE products ADD COLUMN picture TEXT;ALTER TABLE products ADD COLUMN discounted_price REAL;ALTER TABLE products ADD COLUMN full_price REAL;ALTER TABLE publishings ADD COLUMN offer_status TEXT;ALTER TABLE publishings ADD COLUMN expired_at TEXT;ALTER TABLE publishings ADD COLUMN last_checked_at TEXT;ALTER TABLE catalog_latest ADD COLUMN offer_status TEXT;ALTER TABLE catalog_latest ADD COLUMN publish_on TEXT;ALTER TABLE catalog_latest ADD COLUMN store_id INTEGER;CREATE TABLE stores(id INTEGER PRIMARY KEY,name TEXT);INSERT INTO stores VALUES(1,'Amazon');UPDATE catalog_latest SET store_id=1,publish_on='2026-12-20T00:00:00Z',offer_status='active';UPDATE products SET discounted_price=20,full_price=30");catalog.exec("CREATE VIRTUAL TABLE products_fts USING fts5(name,tokenize='unicode61 remove_diacritics 2');INSERT INTO products_fts(rowid,name) SELECT rowid,name FROM products;");const files=new Map();const bucket={async put(k,v,o){files.set(k,{bytes:v,options:o})},async delete(k){files.delete(k)}};return {settings,catalog,files,env:{DB:d1(settings),CATALOG_DB:d1(catalog),CATEGORY_MEDIA:bucket}}}
+function setup(){const settings=new DatabaseSync(':memory:');settings.exec("CREATE TABLE app_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);CREATE TABLE mcp_api_keys(id TEXT PRIMARY KEY,name TEXT NOT NULL,key_hash TEXT NOT NULL UNIQUE,created_at TEXT NOT NULL,last_used TEXT);CREATE TABLE telegram_source_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id TEXT NOT NULL,message_id INTEGER NOT NULL,url TEXT NOT NULL,created_at TEXT NOT NULL,status TEXT NOT NULL,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,completed_at TEXT,UNIQUE(chat_id,message_id,url));CREATE UNIQUE INDEX active_url ON telegram_source_queue(url) WHERE status IN ('pending','leased')");const catalog=new DatabaseSync(':memory:');for(const migration of ['0008_special_pages.sql','0009_special_pages_home.sql'])catalog.exec(readFileSync(new URL('../migrations/'+migration,import.meta.url),'utf8'));catalog.exec("CREATE TABLE products(id TEXT PRIMARY KEY,name TEXT,deleted_at TEXT);CREATE TABLE publishings(id INTEGER PRIMARY KEY,deleted_at TEXT);CREATE TABLE catalog_latest(product_id TEXT,publishing_id INTEGER,slug TEXT);INSERT INTO products VALUES('p1','Caderno universitário',NULL),('p2','Caneta azul',NULL);INSERT INTO publishings VALUES(1,NULL),(2,NULL);INSERT INTO catalog_latest VALUES('p1',1,'caderno-123'),('p2',2,'caneta-456')");catalog.exec("ALTER TABLE products ADD COLUMN picture TEXT;ALTER TABLE products ADD COLUMN discounted_price REAL;ALTER TABLE products ADD COLUMN full_price REAL;ALTER TABLE publishings ADD COLUMN offer_status TEXT;ALTER TABLE publishings ADD COLUMN expired_at TEXT;ALTER TABLE publishings ADD COLUMN last_checked_at TEXT;ALTER TABLE catalog_latest ADD COLUMN offer_status TEXT;ALTER TABLE catalog_latest ADD COLUMN publish_on TEXT;ALTER TABLE catalog_latest ADD COLUMN store_id INTEGER;CREATE TABLE stores(id INTEGER PRIMARY KEY,name TEXT);INSERT INTO stores VALUES(1,'Amazon');UPDATE catalog_latest SET store_id=1,publish_on='2026-12-20T00:00:00Z',offer_status='active';UPDATE products SET discounted_price=20,full_price=30");catalog.exec("CREATE VIRTUAL TABLE products_fts USING fts5(name,tokenize='unicode61 remove_diacritics 2');INSERT INTO products_fts(rowid,name) SELECT rowid,name FROM products;");const files=new Map();const bucket={async put(k,v,o){files.set(k,{bytes:v,options:o})},async delete(k){files.delete(k)}};return {settings,catalog,files,env:{DB:d1(settings),CATALOG_DB:d1(catalog),CATEGORY_MEDIA:bucket}}}
 const args={title:'Volta às Aulas',description:'Ofertas para preparar o ano.',label:'Especial',background_color:'#F0E1FF',seo_title:'Volta às aulas',groups:[{name:'Papelaria',items:[{name:'Caderno',publication:'https://descontobom.com/promocao/caderno-123'}]}]};
 const send=(env,token,msg,extra={})=>mcpEndpoint(new Request('https://manager.descontobom.com/mcp',{method:'POST',headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json',...extra},body:JSON.stringify(msg)}),env);
 const keyForm=(env,body)=>mcpKeyPage(new Request('https://manager.descontobom.com/integracoes/mcp',{method:'POST',headers:{Origin:'https://manager.descontobom.com','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(body)}),env,{'Cache-Control':'no-store'});
@@ -407,4 +407,108 @@ test('paginação inclui publicações com data nula após as demais',async()=>{
  assert.equal(first.results[0].product_id,'p2');assert.ok(first.next_cursor);
  const next=await searchCatalogPublications(env,{limit:1,cursor:first.next_cursor});
  assert.equal(next.results[0].product_id,'p1');assert.equal(next.next_cursor,null);
+});
+
+// --- Home /especiais: seção, "Em alta agora" e card ---
+
+// Espalhado num objeto comum: node:sqlite devolve linhas sem protótipo, que deepEqual recusa.
+const homeRow=(catalog,id)=>({...catalog.prepare('SELECT label,list_section,list_rank,card_title,card_note,card_image_url,listed FROM special_pages WHERE id=?').get(id)});
+
+test('cria página com os campos da home e devolve todos eles na consulta',async()=>{
+ const {env,catalog}=setup();
+ const page=await createSpecial(env,{...args,list_section:'school',list_rank:1,card_title:'Colégio Santo Agostinho',card_note:'1º ao 6º ano'});
+ assert.deepEqual(homeRow(catalog,page.page_id),{label:'Especial',list_section:'school',list_rank:1,card_title:'Colégio Santo Agostinho',card_note:'1º ao 6º ano',card_image_url:null,listed:1});
+ // Sem os campos, a página nasce listada, sem posição em "Em alta" e sem seção (o site lê como "Por tema").
+ const simples=await createSpecial(env,{...args,slug:'sem-home'});
+ assert.deepEqual(homeRow(catalog,simples.page_id),{label:'Especial',list_section:null,list_rank:null,card_title:null,card_note:null,card_image_url:null,listed:1});
+ const detalhe=await getSpecial(env,{page_id:page.page_id});
+ assert.deepEqual([detalhe.list_section,detalhe.list_rank,detalhe.card_title,detalhe.card_note,detalhe.card_image_url,detalhe.listed],['school',1,'Colégio Santo Agostinho','1º ao 6º ano',null,1]);
+});
+
+test('editar um campo da home mantém os outros; list_rank null tira de "Em alta"',async()=>{
+ const {env,catalog}=setup();
+ const page=await createSpecial(env,{...args,list_section:'school',list_rank:2,card_title:'Colégio',card_note:'1º ao 6º ano'});
+ await updateSpecial(env,{page_id:page.page_id,card_note:'1º ao 9º ano'});
+ assert.deepEqual(homeRow(catalog,page.page_id),{label:'Especial',list_section:'school',list_rank:2,card_title:'Colégio',card_note:'1º ao 9º ano',card_image_url:null,listed:1});
+ // Texto vazio limpa só aquele campo.
+ await updateSpecial(env,{page_id:page.page_id,card_note:''});
+ assert.equal(homeRow(catalog,page.page_id).card_note,null);
+ assert.equal(homeRow(catalog,page.page_id).card_title,'Colégio');
+ // null sai de "Em alta agora" sem mexer na seção; listed 0 tira a página da home.
+ await updateSpecial(env,{page_id:page.page_id,list_rank:null});
+ assert.deepEqual([homeRow(catalog,page.page_id).list_rank,homeRow(catalog,page.page_id).list_section],[null,'school']);
+ await updateSpecial(env,{page_id:page.page_id,listed:0,list_section:'date'});
+ assert.deepEqual([homeRow(catalog,page.page_id).listed,homeRow(catalog,page.page_id).list_section],[0,'date']);
+ await updateSpecial(env,{page_id:page.page_id,listed:1});
+ assert.equal(homeRow(catalog,page.page_id).listed,1);
+});
+
+test('valor inválido da home é recusado com as opções e não grava nada',async()=>{
+ const {env,catalog}=setup();
+ const page=await createSpecial(env,{...args,list_section:'theme',list_rank:3,card_title:'Volta'});
+ const antes=homeRow(catalog,page.page_id);
+ const recusa=async(campos,mensagem)=>{
+  // `label` acompanha cada tentativa: se algo fosse gravado, ele apareceria no banco.
+  await assert.rejects(updateSpecial(env,{page_id:page.page_id,label:'Não deve entrar',...campos}),mensagem);
+  assert.deepEqual(homeRow(catalog,page.page_id),antes);
+ };
+ await recusa({list_section:'colegios'},/school \(Colégios\), date \(Datas e presentes\), theme \(Por tema\)/);
+ await recusa({list_section:null},/list_section/);
+ await recusa({list_rank:0},/1 \(destaque\), 2 ou 3/);
+ await recusa({list_rank:4},/1 \(destaque\), 2 ou 3/);
+ await recusa({list_rank:'1'},/list_rank/);
+ await recusa({listed:2},/listed deve ser 1/);
+ await recusa({listed:true},/listed deve ser 1/);
+ await recusa({card_title:'x'.repeat(41)},/card_title deve ter no máximo 40/);
+ await recusa({card_note:'y'.repeat(41)},/card_note deve ter no máximo 40/);
+ // Na criação é igual: nada é gravado.
+ await assert.rejects(createSpecial(env,{...args,slug:'outra',list_section:'escola'}),/school \(Colégios\)/);
+ await assert.rejects(createSpecial(env,{...args,slug:'outra',list_rank:9}),/1 \(destaque\), 2 ou 3/);
+ assert.equal(catalog.prepare('SELECT COUNT(*) n FROM special_pages').get().n,1);
+});
+
+test('imagem do card vai para o R2 e grava card_image_url',async()=>{
+ const {env,catalog,files}=setup();
+ const page=await createSpecial(env,args);
+ const card=await uploadSpecialImage(env,{page_id:page.page_id,kind:'card',content:png(480,480)});
+ assert.deepEqual([card.kind,card.width,card.height],['card',480,480]);
+ assert.match(card.url,/^\/midia\/especiais\/.+-card-[0-9a-f]+\.png$/);
+ assert.equal(homeRow(catalog,page.page_id).card_image_url,card.url);
+ assert.equal(files.size,1);
+ // As mesmas conferências do editor, e alt continua só para hero.
+ await assert.rejects(uploadSpecialImage(env,{page_id:page.page_id,kind:'card',content:png(300,300)}),/480×480/);
+ await assert.rejects(uploadSpecialImage(env,{page_id:page.page_id,kind:'card',content:png(480,480,41*1024)}),/40 KB/);
+ await assert.rejects(uploadSpecialImage(env,{page_id:page.page_id,kind:'card',content:png(480,480),alt:'Mochila'}),/alt/);
+ await assert.rejects(uploadSpecialImage(env,{page_id:page.page_id,kind:'capa',content:png(480,480)}),/hero, og, card/);
+ assert.equal(files.size,1);
+});
+
+test('editor salva os campos da home e avisa quando a posição em "Em alta" já é de outra página',async()=>{
+ const {env,catalog}=setup();
+ const natal=await createSpecial(env,{...args,slug:'natal',title:'Natal',publish:true,list_rank:1,card_title:'Natal sem susto'});
+ const escola=await createSpecial(env,{...args,slug:'volta',title:'Volta'});
+ const form=new URLSearchParams({acao:'salvar',title:'Volta às aulas',slug:'volta',description:'Lista do ano',list_section:'school',list_rank:'1',card_title:'Colégio Santo Agostinho',card_note:'1º ao 6º ano',listed:'1'});
+ const salvo=await specials(new Request(`https://manager.descontobom.com/especiais/${escola.page_id}`,{method:'POST',headers:{Origin:'https://manager.descontobom.com','Content-Type':'application/x-www-form-urlencoded'},body:form}),env,{});
+ // A posição repetida é aviso, não erro: a gravação acontece.
+ assert.equal(salvo.status,303);
+ assert.deepEqual(homeRow(catalog,escola.page_id),{label:null,list_section:'school',list_rank:1,card_title:'Colégio Santo Agostinho',card_note:'1º ao 6º ano',card_image_url:null,listed:1});
+
+ const editor=await (await specials(new Request(`https://manager.descontobom.com/especiais/${escola.page_id}`),env,{})).text();
+ assert.match(editor,/já é de “Natal sem susto”/);
+ assert.match(editor,/Na página Especiais/);
+ assert.match(editor,/Prévia do card/);
+ // A página que ocupa a posição não vê aviso nenhum (ela é a dona do lugar).
+ const dona=await (await specials(new Request(`https://manager.descontobom.com/especiais/${natal.page_id}`),env,{})).text();
+ assert.doesNotMatch(dona,/já é de/);
+
+ // Sem marcar "Mostrar na página", a página sai da home e some da disputa por "Em alta".
+ form.delete('listed');
+ await specials(new Request(`https://manager.descontobom.com/especiais/${escola.page_id}`,{method:'POST',headers:{Origin:'https://manager.descontobom.com','Content-Type':'application/x-www-form-urlencoded'},body:form}),env,{});
+ assert.equal(homeRow(catalog,escola.page_id).listed,0);
+
+ // A listagem mostra a seção e quem está em "Em alta".
+ const lista=await (await specials(new Request('https://manager.descontobom.com/especiais'),env,{})).text();
+ assert.match(lista,/Fora da página Especiais/);
+ assert.match(lista,/Em alta · Destaque/);
+ assert.match(lista,/Por tema/);
 });

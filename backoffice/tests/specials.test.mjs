@@ -6,6 +6,7 @@ import {
   applyFeaturedOffers, addOffersToFeatured, parseFeaturedOffers, serializeFeaturedOffers,
   featuredLayoutWarning, FEATURED_LAYOUTS, parseDynamic, readDynamicFields, pageItemCount,
   COMPONENT_KINDS, EXPIRE_AFTER_MS, FEATURED_OFFERS_MAX, OG_HEIGHT, OG_WIDTH, STALE_AFTER_MS,
+  listSection, sectionLabel, parseListRank, rankConflict, cardName, CARD_SIZE,
 } from '../src/specials.ts';
 import { serializeDynamicOffers, hasDynamicFilter, dynamicCostWarning } from '../src/dynamic-offers.ts';
 
@@ -423,6 +424,51 @@ test('dinâmicas: o formulário recusa o que não dá para salvar', () => {
   assert.deepEqual([mantido.sort, mantido.limit, mantido.layout], ['price', 5, 'ranking']);
   // Apagar os três filtros é recusado.
   assert.match(readDynamicFields(ok, { title: 'Mais ofertas', term: '', tags: '', category: '' }).error, /ao menos um filtro/);
+});
+
+test('home /especiais: seção conhecida, posição de 1 a 3 e nome do card', () => {
+  assert.equal(listSection('school'), 'school');
+  assert.equal(listSection('date'), 'date');
+  // Vazio, nulo ou valor antigo nunca tira a página da home: cai em "Por tema".
+  assert.equal(listSection(''), 'theme');
+  assert.equal(listSection(null), 'theme');
+  assert.equal(listSection('colegios'), 'theme');
+  assert.equal(sectionLabel('school'), 'Colégios');
+  assert.equal(sectionLabel('qualquer coisa'), 'Por tema');
+
+  assert.equal(parseListRank(1), 1);
+  assert.equal(parseListRank('3'), 3);
+  assert.equal(parseListRank(0), null);
+  assert.equal(parseListRank(4), null);
+  assert.equal(parseListRank(1.5), null);
+  assert.equal(parseListRank(''), null);
+  assert.equal(parseListRank(null), null);
+  assert.equal(parseListRank('não'), null);
+
+  assert.equal(cardName({ card_title: 'Colégio Santo Agostinho', title: 'Lista de material 2027' }), 'Colégio Santo Agostinho');
+  assert.equal(cardName({ card_title: '   ', title: 'Lista de material 2027' }), 'Lista de material 2027');
+  assert.equal(cardName({ card_title: null, title: null }), '');
+});
+
+test('"Em alta agora": a posição já ocupada vira aviso, nunca impedimento', () => {
+  const vizinhas = [
+    { id: 2, title: 'Natal 2027', card_title: 'Natal sem susto', list_rank: 1 },
+    { id: 3, title: 'Dia das Mães', card_title: null, list_rank: 3 },
+  ];
+  assert.equal(cardName(rankConflict(1, vizinhas)), 'Natal sem susto');
+  assert.equal(cardName(rankConflict(3, vizinhas)), 'Dia das Mães');
+  assert.equal(rankConflict(2, vizinhas), null, 'posição livre');
+  assert.equal(rankConflict(null, vizinhas), null, 'fora de "Em alta" não disputa nada');
+  assert.equal(rankConflict(1, []), null);
+});
+
+test('imagem do card: quadrado de 480 px, até 40 KB, PNG com transparência ou JPG', () => {
+  assert.equal(checkSpecialMedia('card', png(CARD_SIZE, CARD_SIZE)).ok, true);
+  assert.equal(checkSpecialMedia('card', jpeg(CARD_SIZE, CARD_SIZE)).ok, true);
+  assert.match(checkSpecialMedia('card', png(300, 300)).error, /480×480 px \(esta tem 300×300\)/);
+  assert.match(checkSpecialMedia('card', png(CARD_SIZE, 240)).error, /480×480/);
+  assert.match(checkSpecialMedia('card', png(CARD_SIZE, CARD_SIZE, 41 * 1024)).error, /40 KB/);
+  assert.match(checkSpecialMedia('card', new Uint8Array([1, 2, 3])).error, /JPG, PNG ou WebP/);
 });
 
 test('dinâmicas: contam para publicar e avisam quando o filtro sai caro', () => {

@@ -85,13 +85,16 @@ export const SPECIAL_MEDIA_PREFIX = '/midia/especiais/';
 export const SPECIAL_BUCKET_DIR = 'especiais/';
 export const OG_WIDTH = 1200, OG_HEIGHT = 630;
 export const HERO_MIN_WIDTH = 1000;
+/** Lado do quadrado da imagem do card da home; o envio pelo editor já chega reduzido a esse tamanho. */
+export const CARD_SIZE = 480;
 export const SPECIAL_LIMITS = {
   hero: { maxBytes: 500 * 1024, types: ['image/jpeg', 'image/png', 'image/webp'], label: 'A imagem do topo' },
   og: { maxBytes: 300 * 1024, types: ['image/jpeg', 'image/png', 'image/webp'], label: 'A imagem de compartilhamento' },
+  card: { maxBytes: 40 * 1024, types: ['image/jpeg', 'image/png', 'image/webp'], label: 'A imagem do card' },
 } as const;
 export type SpecialImage = keyof typeof SPECIAL_LIMITS;
-export const SPECIAL_IMAGES: SpecialImage[] = ['hero', 'og'];
-const IMAGE_COLUMN: Record<SpecialImage, 'hero_image_url' | 'og_image'> = { hero: 'hero_image_url', og: 'og_image' };
+export const SPECIAL_IMAGES: SpecialImage[] = ['hero', 'og', 'card'];
+export const IMAGE_COLUMN: Record<SpecialImage, 'hero_image_url' | 'og_image' | 'card_image_url'> = { hero: 'hero_image_url', og: 'og_image', card: 'card_image_url' };
 
 /** Devolve o arquivo reconhecido ou a mensagem de erro para mostrar ao editor. */
 export function checkSpecialMedia(kind: SpecialImage, bytes: Uint8Array): { ok: true; file: Sniffed } | { ok: false; error: string } {
@@ -103,8 +106,48 @@ export function checkSpecialMedia(kind: SpecialImage, bytes: Uint8Array): { ok: 
     return { ok: false, error: `A imagem de compartilhamento deve ter exatamente ${OG_WIDTH}×${OG_HEIGHT} px (esta tem ${file.width}×${file.height}).` };
   }
   if (kind === 'hero' && file.width < HERO_MIN_WIDTH) return { ok: false, error: `A imagem do topo deve ter pelo menos ${HERO_MIN_WIDTH} px de largura.` };
+  if (kind === 'card' && (file.width !== CARD_SIZE || file.height !== CARD_SIZE)) {
+    return { ok: false, error: `A imagem do card deve ter exatamente ${CARD_SIZE}×${CARD_SIZE} px (esta tem ${file.width}×${file.height}).` };
+  }
   return { ok: true, file };
 }
+
+/* ------------------------------------------- home das páginas especiais */
+
+// A home /especiais lista as páginas publicadas agrupadas por seção e abre com "Em alta agora".
+// Estes campos (colunas da migração 0009) são tudo o que o site precisa para montar cada card.
+export const LIST_SECTIONS = [
+  { id: 'school', label: 'Colégios', hint: 'Lista de material de uma escola.' },
+  { id: 'date', label: 'Datas e presentes', hint: 'Natal, Dia das Mães, Black Friday.' },
+  { id: 'theme', label: 'Por tema', hint: 'Assuntos sem data marcada.' },
+] as const;
+export type ListSection = typeof LIST_SECTIONS[number]['id'];
+export const DEFAULT_LIST_SECTION: ListSection = 'theme';
+/** Seção vazia, antiga ou desconhecida cai em "Por tema": a página nunca some da home por causa disso. */
+export const listSection = (value: unknown): ListSection =>
+  LIST_SECTIONS.some(section => section.id === value) ? value as ListSection : DEFAULT_LIST_SECTION;
+export const sectionLabel = (value: unknown): string => LIST_SECTIONS.find(section => section.id === listSection(value))!.label;
+
+export const CARD_TITLE_MAX = 40, CARD_NOTE_MAX = 40;
+export const LIST_RANK_MAX = 3;
+export const LIST_RANK_LABEL: Record<number, string> = { 1: 'Destaque', 2: '2º lugar', 3: '3º lugar' };
+/** 1, 2 ou 3 entram em "Em alta agora" (1 é o destaque). Vazio, zero ou fora da faixa ficam de fora. */
+export function parseListRank(value: unknown): number | null {
+  const number = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value.trim()) : NaN;
+  return Number.isInteger(number) && number >= 1 && number <= LIST_RANK_MAX ? number : null;
+}
+export type RankNeighbor = { id: number; title: string; card_title: string | null; list_rank: number | null };
+/**
+ * Outra página publicada que já ocupa esta posição de "Em alta agora". Serve só de aviso: duas
+ * páginas na mesma posição não é erro — quem edita decide a ordem —, então nunca impede de salvar.
+ */
+export function rankConflict(rank: number | null, neighbors: RankNeighbor[]): RankNeighbor | null {
+  if (rank == null) return null;
+  return neighbors.find(neighbor => neighbor.list_rank === rank) ?? null;
+}
+/** Nome que vai no card: o nome curto quando existe, senão o título da página. */
+export const cardName = (page: { card_title?: string | null; title?: string | null }): string =>
+  String(page.card_title ?? '').trim() || String(page.title ?? '').trim();
 
 /** Chave no R2: o hash do conteúdo entra no nome, então a URL muda quando a imagem muda e pode ser cacheada para sempre. */
 export async function specialMediaKey(slug: string, kind: SpecialImage, bytes: Uint8Array, ext: string): Promise<string> {
@@ -568,9 +611,10 @@ export type PageRow = {
   id: number; slug: string; status: string; label: string | null; title: string; description: string | null; notice: string | null;
   hero_image_url: string | null; hero_image_alt: string | null; background_color: string | null; seo_title: string | null; seo_description: string | null;
   og_title: string | null; og_description: string | null; og_image: string | null; preview_token: string; published_at: string | null; created_at: string; updated_at: string;
+  list_section: string | null; list_rank: number | null; card_title: string | null; card_note: string | null; card_image_url: string | null; listed: number;
 };
 export type ComponentRow = { id: number; page_id: number; type: string; position: number; config: string };
-export const PAGE_COLUMNS = 'id,slug,status,label,title,description,notice,hero_image_url,hero_image_alt,background_color,seo_title,seo_description,og_title,og_description,og_image,preview_token,published_at,created_at,updated_at';
+export const PAGE_COLUMNS = 'id,slug,status,label,title,description,notice,hero_image_url,hero_image_alt,background_color,seo_title,seo_description,og_title,og_description,og_image,preview_token,published_at,created_at,updated_at,list_section,list_rank,card_title,card_note,card_image_url,listed';
 // Preço, nome e foto vêm de `products` (como em dispatch.ts e como o site mostra na página da oferta);
 // de `publishings` saem só o estado e as datas da publicação atual apontada por catalog_latest.
 const OFFER_SELECT = `SELECT cl.publish_on AS publish_on,cl.product_id AS product_id,cl.slug AS slug,p.name AS name,COALESCE(p.picture,'') AS picture,p.discounted_price AS price,COALESCE(p.full_price,0) AS full_price,s.name AS store_name,COALESCE(cl.offer_status,pb.offer_status) AS offer_status,pb.expired_at AS expired_at,COALESCE(pb.last_checked_at,cl.publish_on) AS last_checked_at FROM catalog_latest cl JOIN publishings pb ON pb.id=cl.publishing_id JOIN products p ON p.id=cl.product_id LEFT JOIN stores s ON s.id=cl.store_id WHERE p.deleted_at IS NULL`;
@@ -687,6 +731,14 @@ details.sp-panel[open]>summary{margin-bottom:14px}
 .sp-media input[type=file]{font-size:12px;padding:8px;background:#fcfbfe;border-style:dashed}
 .sp-remove{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:#857e91;margin-top:8px}
 .sp-remove input{width:auto}
+/* --- bloco "Na página Especiais": liga/desliga e prévia do card, no desenho dos cards da listagem --- */
+.sp-check{display:flex;align-items:center;gap:8px;margin:0 0 6px;font-size:13px;font-weight:700;color:#5f576d;cursor:pointer}
+.sp-check input{width:auto;margin:0;accent-color:#7131d8}
+.sp-card-preview{max-width:212px;margin-top:6px}
+.sp-card-preview .sp-cover,.sp-card-preview .sp-cover img{height:118px}
+.sp-card-preview .sp-cover img{object-fit:contain}
+.sp-card-preview .body{padding:11px 13px 13px;gap:5px}
+.sp-card-preview h3{font-size:14px}
 /* --- componentes --- */
 .sp-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:26px 0 12px}
 .sp-section-head h2{margin:0;font-size:16px}
@@ -1102,21 +1154,63 @@ ${layoutPicker(config.layout, config.limit, true)}
 <div class="sp-preview" data-dynamic-results hidden></div></form>`;
 }
 
+const IMAGE_LABEL: Record<SpecialImage, string> = { hero: 'Imagem do topo', og: 'Imagem de compartilhamento (og:image)', card: 'Imagem do card' };
+const imageHint = (kind: SpecialImage): string => {
+  const kb = SPECIAL_LIMITS[kind].maxBytes / 1024;
+  if (kind === 'hero') return `JPG, PNG ou WebP, pelo menos ${HERO_MIN_WIDTH} px de largura, até ${kb} KB.`;
+  if (kind === 'og') return `JPG, PNG ou WebP com exatamente ${OG_WIDTH}×${OG_HEIGHT} px, até ${kb} KB. É o que aparece ao compartilhar o link.`;
+  // O navegador recorta, reduz e converte para WebP antes de enviar, então aqui vale qualquer foto grande.
+  return `WebP, PNG ou JPG; o editor recorta no quadrado, reduz para ${CARD_SIZE}×${CARD_SIZE} e converte para WebP (até ${kb} KB), preservando fundo transparente.`;
+};
 function imageField(kind: SpecialImage, current: string | null, enabled: boolean): string {
   const rule = SPECIAL_LIMITS[kind];
-  const hero = kind === 'hero';
-  const hint = hero
-    ? `JPG, PNG ou WebP, pelo menos ${HERO_MIN_WIDTH} px de largura, até ${rule.maxBytes / 1024} KB.`
-    : `JPG, PNG ou WebP com exatamente ${OG_WIDTH}×${OG_HEIGHT} px, até ${rule.maxBytes / 1024} KB. É o que aparece ao compartilhar o link.`;
-  return `<div class="sp-field"><span>${hero ? 'Imagem do topo' : 'Imagem de compartilhamento (og:image)'}</span>
+  const label = IMAGE_LABEL[kind];
+  return `<div class="sp-field"><span>${label}</span>
 <div class="sp-media">${current ? `<img class="preview" src="${esc(mediaSrc(current))}" alt="Imagem atual">` : `<span class="preview" style="display:grid;place-items:center;color:#c3b4e4">${ICON.image}</span>`}
-<div class="drop"><input form="pagina" type="file" name="${kind}" accept="${rule.types.join(',')}"${enabled ? '' : ' disabled'} aria-label="${hero ? 'Imagem do topo' : 'Imagem de compartilhamento'}">
-${current ? `<label class="sp-remove"><input form="pagina" type="checkbox" name="remover_${kind}" value="1"> Remover a imagem atual</label>` : ''}
-<small class="sp-help">${hint}${enabled ? '' : ' Uploads indisponíveis: o bucket de mídia ainda não está ligado a este Manager.'}</small></div></div></div>`;
+<div class="drop"><input form="pagina" type="file" name="${kind}" accept="${rule.types.join(',')}"${enabled ? '' : ' disabled'} aria-label="${esc(label)}"${kind === 'card' ? ' data-card-file' : ''}>
+${current ? `<label class="sp-remove"><input form="pagina" type="checkbox" name="remover_${kind}" value="1"${kind === 'card' ? ' data-card-remove' : ''}> Remover a imagem atual</label>` : ''}
+<small class="sp-help"${kind === 'card' ? ' data-card-message' : ''}>${imageHint(kind)}${enabled ? '' : ' Uploads indisponíveis: o bucket de mídia ainda não está ligado a este Manager.'}</small></div></div></div>`;
+}
+
+/**
+ * Bloco "Na página Especiais": onde a página entra na home /especiais e como fica o card dela.
+ * Fica na coluna lateral logo abaixo de "Publicação" porque é a mesma decisão — o que vai ao ar e
+ * onde —, e a prévia do card reaproveita o desenho dos cards da listagem.
+ */
+function homePanel(page: PageRow, uploads: boolean, neighbors: RankNeighbor[]): string {
+  const section = listSection(page.list_section), rank = parseListRank(page.list_rank);
+  const taken = rankConflict(rank, neighbors);
+  const sections = LIST_SECTIONS.map(option =>
+    `<option value="${option.id}"${option.id === section ? ' selected' : ''}>${esc(option.label)} — ${esc(option.hint)}</option>`).join('');
+  const ranks = [1, 2, 3].map(position => {
+    const holder = neighbors.find(neighbor => neighbor.list_rank === position);
+    return `<option value="${position}"${position === rank ? ' selected' : ''}>${esc(LIST_RANK_LABEL[position])} (${position})${holder ? ` — hoje é “${esc(cardName(holder))}”` : ''}</option>`;
+  }).join('');
+  const tint = HEX.test(page.background_color || '') ? ` style="background:${esc(page.background_color)}"` : '';
+  const note = String(page.card_note || '').trim();
+
+  return `<section class="card sp-panel">
+<h2>Na página Especiais</h2><p class="hint">Como esta página aparece em ${SITE}/especiais.</p>
+<label class="sp-check"><input form="pagina" type="checkbox" name="listed" value="1"${page.listed ? ' checked' : ''}> <span>Mostrar na página</span></label>
+<p class="sp-help" style="margin:0 0 14px">Desligado, a página continua no ar e no sitemap — só não aparece na lista.</p>
+<label class="sp-field"><span>Seção</span><select form="pagina" name="list_section">${sections}</select></label>
+<label class="sp-field"><span>Em alta</span><select form="pagina" name="list_rank"><option value=""${rank ? '' : ' selected'}>Não</option>${ranks}</select>
+<small>As três posições do bloco “Em alta agora”, no topo da página.</small></label>
+${taken ? `<p class="sp-alert warn" style="margin:-6px 0 14px">A posição ${rank} de “Em alta agora” já é de “${esc(cardName(taken))}”, que está publicada. Dá para salvar assim mesmo: o site mostra as duas nessa posição até você mudar uma delas.</p>` : ''}
+<label class="sp-field"><span>Nome curto</span><input form="pagina" type="text" name="card_title" maxlength="${CARD_TITLE_MAX}" value="${esc(page.card_title)}" placeholder="Colégio Santo Agostinho" data-card-title><small>O que vai no card. Vazio usa o título da página.</small></label>
+<label class="sp-field"><span>Linha de apoio</span><input form="pagina" type="text" name="card_note" maxlength="${CARD_NOTE_MAX}" value="${esc(page.card_note)}" placeholder="1º ao 6º ano" data-card-note-field><small>Opcional, até ${CARD_NOTE_MAX} caracteres.</small></label>
+${imageField('card', page.card_image_url, uploads)}
+<div class="sp-field" style="margin-bottom:0"><span>Prévia do card</span>
+<article class="card sp-page-card sp-card-preview">
+<span class="sp-cover"${tint} data-card-cover>${page.card_image_url ? `<img src="${esc(mediaSrc(page.card_image_url))}" alt="" data-card-image>` : `<span data-card-letter>${esc((cardName(page) || '?').charAt(0).toUpperCase() || '?')}</span>`}</span>
+<div class="body"><h3 data-card-name>${esc(cardName(page) || 'Sem título')}</h3>
+<div class="sp-meta" data-card-note${note ? '' : ' hidden'}>${esc(note)}</div></div>
+</article></div>
+</section>`;
 }
 
 type EditorNotices = { error?: string; problems?: string[]; warning?: string; success?: string };
-function editorPage(page: PageRow, components: ComponentRow[], offers: Map<string, OfferRow>, uploads: boolean, notices: EditorNotices, now: Date): string {
+function editorPage(page: PageRow, components: ComponentRow[], offers: Map<string, OfferRow>, uploads: boolean, notices: EditorNotices, now: Date, neighbors: RankNeighbor[]): string {
   const published = page.status === 'published';
   const items = components.flatMap(componentItems);
   const broken = missingOffers(items, offers, now);
@@ -1194,6 +1288,8 @@ ${blocks || `<div class="sp-empty"><strong>Nenhum componente ainda</strong><p>Um
 <button type="button" class="sp-btn icon" data-copy title="Copiar link" aria-label="Copiar link">${ICON.copy}</button></div>
 </section>
 
+${homePanel(page, uploads, neighbors)}
+
 <details class="card sp-panel" open><summary>Imagens</summary>
 ${imageField('hero', page.hero_image_url, uploads)}
 <label class="sp-field"><span>Texto alternativo da imagem do topo</span><input form="pagina" type="text" name="hero_image_alt" maxlength="160" value="${esc(page.hero_image_alt)}" placeholder="Ilustração de mochila e material escolar"></label>
@@ -1220,8 +1316,8 @@ ${imageField('og', page.og_image, uploads)}
 
 async function listPage(env: Env, url: URL, headers: Record<string, string>): Promise<Response> {
   const [pages, components] = await Promise.all([
-    env.CATALOG_DB.prepare('SELECT id,slug,status,title,updated_at,preview_token,hero_image_url,background_color FROM special_pages ORDER BY updated_at DESC')
-      .all<{ id: number; slug: string; status: string; title: string; updated_at: string; preview_token: string; hero_image_url: string | null; background_color: string | null }>(),
+    env.CATALOG_DB.prepare('SELECT id,slug,status,title,updated_at,preview_token,hero_image_url,background_color,list_section,list_rank,listed FROM special_pages ORDER BY updated_at DESC')
+      .all<{ id: number; slug: string; status: string; title: string; updated_at: string; preview_token: string; hero_image_url: string | null; background_color: string | null; list_section: string | null; list_rank: number | null; listed: number }>(),
     env.CATALOG_DB.prepare('SELECT id,page_id,type,position,config FROM special_components ORDER BY page_id,position').all<ComponentRow>(),
   ]);
   const byPage = new Map<number, SpecialItem[]>();
@@ -1240,7 +1336,7 @@ async function listPage(env: Env, url: URL, headers: Record<string, string>): Pr
     const items = byPage.get(page.id) || [], broken = missingOffers(items, offers, now);
     itemsTotal += items.length;
     brokenTotal += broken;
-    const published = page.status === 'published';
+    const published = page.status === 'published', rank = parseListRank(page.list_rank);
     // Capa: a imagem do topo da própria página. Foto de produto não serve de capa (recorta mal e muda sozinha).
     const tint = /^#[0-9a-fA-F]{6}$/.test(page.background_color || '') ? ` style="background:${esc(page.background_color)}"` : '';
     return `<article class="card sp-page-card" data-page-card data-status="${published ? 'published' : 'draft'}" data-text="${esc(`${page.title} ${page.slug}`.toLowerCase())}">
@@ -1249,6 +1345,7 @@ async function listPage(env: Env, url: URL, headers: Record<string, string>): Pr
 <div class="sp-meta" style="justify-content:space-between"><span class="sp-pill ${published ? 'live' : 'draft'}">${published ? 'Publicada' : 'Rascunho'}</span><span title="${esc(when(page.updated_at))}">${esc(since(page.updated_at))}</span></div>
 <h3><a href="/especiais/${page.id}" style="text-decoration:none;color:inherit">${esc(page.title || 'Sem título')}</a></h3>
 <div class="sp-slug">/especiais/${esc(page.slug)}</div>
+<div class="sp-meta">${page.listed ? `<span class="sp-pill flat">${esc(sectionLabel(page.list_section))}</span>` : '<span class="sp-pill warn">Fora da página Especiais</span>'}${rank ? `<span class="sp-pill live">Em alta · ${esc(LIST_RANK_LABEL[rank])}</span>` : ''}</div>
 <div class="sp-meta">${items.length} ${items.length === 1 ? 'item' : 'itens'}${broken ? ` <span class="sp-pill danger">${broken} sem oferta</span>` : items.length ? ' <span class="sp-pill live">ofertas em dia</span>' : ''}</div>
 <div class="sp-card-actions"><a class="sp-btn primary sm" href="/especiais/${page.id}">Editar</a>
 <a class="sp-btn sm" href="${esc(published ? freshUrl(page) : previewLink(page.slug, page.preview_token))}" target="_blank" rel="noopener">${published ? ICON.external : ICON.eye} ${published ? 'Ver no site' : 'Prévia'}</a></div>
@@ -1300,8 +1397,12 @@ async function loadPage(env: Env, id: number) {
 }
 
 async function renderEditor(env: Env, page: PageRow, components: ComponentRow[], notices: EditorNotices, headers: Record<string, string>, status = 200): Promise<Response> {
-  const offers = await loadOffers(env, components.flatMap(componentItems).map(item => item.product_id || ''));
-  return new Response(wrap(editorPage(page, components, offers, !!env.CATEGORY_MEDIA, notices, new Date()), page.title || 'Especial'), { status, headers });
+  const [offers, neighbors] = await Promise.all([
+    loadOffers(env, components.flatMap(componentItems).map(item => item.product_id || '')),
+    // Quem já ocupa cada posição de "Em alta agora": só páginas publicadas e listadas disputam o bloco.
+    env.CATALOG_DB.prepare("SELECT id,title,card_title,list_rank FROM special_pages WHERE status='published' AND listed=1 AND list_rank IS NOT NULL AND id<>? ORDER BY list_rank").bind(page.id).all<RankNeighbor>(),
+  ]);
+  return new Response(wrap(editorPage(page, components, offers, !!env.CATEGORY_MEDIA, notices, new Date(), neighbors.results), page.title || 'Especial'), { status, headers });
 }
 
 const str = (form: FormData, field: string, max: number) => String(form.get(field) ?? '').replace(/\r\n/g, '\n').trim().slice(0, max);
@@ -1329,7 +1430,7 @@ async function savePage(env: Env, page: PageRow, components: ComponentRow[], for
   const needsSlugConfirmation = page.status === 'published' && slug !== page.slug && form.get('confirmar_slug') !== '1';
   const nextSlug = needsSlugConfirmation ? page.slug : slug;
 
-  const images: Record<SpecialImage, string | null> = { hero: page.hero_image_url, og: page.og_image }, obsolete: string[] = [];
+  const images: Record<SpecialImage, string | null> = { hero: page.hero_image_url, og: page.og_image, card: page.card_image_url }, obsolete: string[] = [];
   for (const kind of SPECIAL_IMAGES) {
     const file = form.get(kind), remove = form.get(`remover_${kind}`) === '1', old = images[kind];
     if (file instanceof File && file.size > 0) {
@@ -1342,10 +1443,14 @@ async function savePage(env: Env, page: PageRow, components: ComponentRow[], for
   }
 
   const now = new Date().toISOString();
-  await env.CATALOG_DB.prepare(`UPDATE special_pages SET slug=?,title=?,label=?,description=?,notice=?,hero_image_url=?,hero_image_alt=?,background_color=?,seo_title=?,seo_description=?,og_title=?,og_description=?,og_image=?,updated_at=? WHERE id=?`)
+  await env.CATALOG_DB.prepare(`UPDATE special_pages SET slug=?,title=?,label=?,description=?,notice=?,hero_image_url=?,hero_image_alt=?,background_color=?,seo_title=?,seo_description=?,og_title=?,og_description=?,og_image=?,list_section=?,list_rank=?,card_title=?,card_note=?,card_image_url=?,listed=?,updated_at=? WHERE id=?`)
     .bind(nextSlug, title, str(form, 'label', 40) || null, str(form, 'description', 600) || null, str(form, 'notice', 300) || null,
       images.hero, str(form, 'hero_image_alt', 160) || null, background || null, str(form, 'seo_title', 70) || null, str(form, 'seo_description', 200) || null,
-      str(form, 'og_title', 90) || null, str(form, 'og_description', 200) || null, images.og, now, page.id).run();
+      str(form, 'og_title', 90) || null, str(form, 'og_description', 200) || null, images.og,
+      // Posição repetida em "Em alta agora" só rende aviso na tela: aqui grava o que foi pedido.
+      listSection(str(form, 'list_section', 20)), parseListRank(str(form, 'list_rank', 4)),
+      str(form, 'card_title', CARD_TITLE_MAX) || null, str(form, 'card_note', CARD_NOTE_MAX) || null, images.card,
+      form.get('listed') === '1' ? 1 : 0, now, page.id).run();
   if (env.CATEGORY_MEDIA) for (const old of obsolete) { const key = specialKeyFromUrl(old); if (key) await env.CATEGORY_MEDIA.delete(key).catch(e => console.error('Falha ao apagar mídia antiga do especial', key, e)); }
 
   if (!needsSlugConfirmation) return redirect(`/especiais/${page.id}?salvo=1`);

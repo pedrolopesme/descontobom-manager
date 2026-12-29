@@ -1,6 +1,6 @@
 import { parseDynamic, readDynamicFields, COMPONENT_KINDS } from './specials.ts';
 import { serializeDynamicOffers, describeDynamicFilter, dynamicCostWarning, resolveDynamicFilter, searchDynamicOffers, searchTaxonomy, DYNAMIC_SORTS, DYNAMIC_TAGS_MODES, MAX_DYNAMIC_TAGS, MAX_DYNAMIC_LIMIT, DYNAMIC_TERM_MIN, DYNAMIC_TERM_MAX, type DynamicOffersConfig } from './dynamic-offers.ts';
-import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, parseFeaturedOffers, serializeFeaturedOffers, publishProblems, pageItemCount, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, QUANTITY_MAX, QUANTITY_MIN, FEATURED_TITLE_MAX, FEATURED_SUBTITLE_MAX, FEATURED_OFFER_NAME_MAX, FEATURED_NOTE_MAX, FEATURED_OFFERS_MAX, FEATURED_LAYOUTS, DEFAULT_FEATURED_LAYOUT, featuredLayoutWarning, type SpecialGroup, type FeaturedOffer } from './specials.ts';
+import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, parseFeaturedOffers, serializeFeaturedOffers, publishProblems, pageItemCount, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, QUANTITY_MAX, QUANTITY_MIN, FEATURED_TITLE_MAX, FEATURED_SUBTITLE_MAX, FEATURED_OFFER_NAME_MAX, FEATURED_NOTE_MAX, FEATURED_OFFERS_MAX, FEATURED_LAYOUTS, DEFAULT_FEATURED_LAYOUT, featuredLayoutWarning, LIST_SECTIONS, LIST_RANK_MAX, CARD_TITLE_MAX, CARD_NOTE_MAX, IMAGE_COLUMN, SPECIAL_LIMITS, type SpecialGroup, type FeaturedOffer, type ListSection, type SpecialImage } from './specials.ts';
 
 import { enqueueManualOffer, validManualUrl, QUEUE_STATUS_LABELS } from './manual-queue.ts';
 
@@ -41,6 +41,29 @@ function quantity(input: Obj): number {
   return value as number;
 }
 
+/* ------------------------------- campos da home /especiais (migração 0009) */
+
+const SECTION_IDS = LIST_SECTIONS.map(section => section.id);
+/** Enum conferido antes de qualquer gravação: valor estranho vira erro com as opções, nunca um padrão em silêncio. */
+function homeSection(value: unknown): ListSection {
+  if (typeof value !== 'string' || !(SECTION_IDS as readonly string[]).includes(value)) {
+    throw new SpecialValidationError(`Nada foi gravado. list_section deve ser um destes: ${LIST_SECTIONS.map(section => `${section.id} (${section.label})`).join(', ')}.`);
+  }
+  return value as ListSection;
+}
+/** 1 é o destaque de "Em alta agora"; null tira a página do bloco. */
+function homeRank(value: unknown): number | null {
+  if (value === null) return null;
+  if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > LIST_RANK_MAX) {
+    throw new SpecialValidationError(`Nada foi gravado. list_rank deve ser 1 (destaque), 2 ou ${LIST_RANK_MAX}, ou null para tirar de "Em alta agora".`);
+  }
+  return value as number;
+}
+function homeListed(value: unknown): number {
+  if (value !== 0 && value !== 1) throw new SpecialValidationError('Nada foi gravado. listed deve ser 1 (a página aparece em /especiais) ou 0 (fica fora da lista, mas continua no ar).');
+  return value;
+}
+
 type Offer = { product_id: string; name: string; slug: string };
 const lookupOffer = (db: D1Database, slug: string) =>
   db.prepare('SELECT cl.product_id,p.name,cl.slug FROM catalog_latest cl JOIN products p ON p.id=cl.product_id JOIN publishings pb ON pb.id=cl.publishing_id WHERE cl.slug=? AND p.deleted_at IS NULL AND pb.deleted_at IS NULL').bind(slug).first<Offer>();
@@ -77,16 +100,19 @@ export async function createSpecial(env: Env, input: unknown): Promise<Obj> {
   const publish=a.publish===true, problems=publishProblems({title,slug,description,items:total});
   if (publish && problems.length) throw new SpecialValidationError(problems.join(' '));
   const label=field(a,'label',40), notice=field(a,'notice',300), alt=field(a,'hero_image_alt',160), seoTitle=field(a,'seo_title',70), seoDesc=field(a,'seo_description',200), ogTitle=field(a,'og_title',90), ogDesc=field(a,'og_description',200), hero=image(a,'hero_image_url'), ogImage=image(a,'og_image_url'), note=field(a,'note',500);
+  // Home /especiais: omitidos, a página entra em "Por tema", listada e fora de "Em alta agora".
+  const section=Object.hasOwn(a,'list_section')?homeSection(a.list_section):null, rank=Object.hasOwn(a,'list_rank')?homeRank(a.list_rank):null;
+  const cardTitle=field(a,'card_title',CARD_TITLE_MAX), cardNote=field(a,'card_note',CARD_NOTE_MAX), listed=Object.hasOwn(a,'listed')?homeListed(a.listed):1;
   const token=crypto.randomUUID(), now=new Date().toISOString(), status=publish?'published':'draft';
   if (await env.CATALOG_DB.prepare('SELECT 1 FROM special_pages WHERE slug=?').bind(slug).first()) throw new SpecialValidationError('Já existe uma página especial com este slug.');
   const config=serializeShoppingList({note,groups});
   await env.CATALOG_DB.batch([
-    env.CATALOG_DB.prepare('INSERT INTO special_pages(slug,status,label,title,description,notice,hero_image_url,hero_image_alt,background_color,seo_title,seo_description,og_title,og_description,og_image,preview_token,published_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(slug,status,label||null,title,description,notice||null,hero,alt||null,bg||null,seoTitle||null,seoDesc||null,ogTitle||null,ogDesc||null,ogImage,token,publish?now:null,now,now),
+    env.CATALOG_DB.prepare('INSERT INTO special_pages(slug,status,label,title,description,notice,hero_image_url,hero_image_alt,background_color,seo_title,seo_description,og_title,og_description,og_image,preview_token,published_at,created_at,updated_at,list_section,list_rank,card_title,card_note,listed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(slug,status,label||null,title,description,notice||null,hero,alt||null,bg||null,seoTitle||null,seoDesc||null,ogTitle||null,ogDesc||null,ogImage,token,publish?now:null,now,now,section,rank,cardTitle||null,cardNote||null,listed),
     env.CATALOG_DB.prepare("INSERT INTO special_components(page_id,type,position,config,created_at,updated_at) SELECT id,'shopping_list',0,?,?,? FROM special_pages WHERE slug=? AND preview_token=?").bind(config,now,now,slug,token),
   ]);
   const page=await env.CATALOG_DB.prepare('SELECT id FROM special_pages WHERE slug=? AND preview_token=?').bind(slug,token).first<{id:number}>();
   if (!page) throw new SpecialValidationError('Página criada, mas não foi possível recuperar seu identificador.');
-  return {page_id:page.id,slug,status,editor_url:`https://manager.descontobom.com/especiais/${page.id}`,url:`https://descontobom.com/especiais/${slug}`,preview_url:publish?null:`https://descontobom.com/especiais/${slug}?previa=${encodeURIComponent(token)}`,groups:groups.map(g=>({id:g.id,name:g.name,items:g.items.length}))};
+  return {page_id:page.id,slug,status,list_section:section,list_rank:rank,card_title:cardTitle||null,card_note:cardNote||null,listed,editor_url:`https://manager.descontobom.com/especiais/${page.id}`,url:`https://descontobom.com/especiais/${slug}`,preview_url:publish?null:`https://descontobom.com/especiais/${slug}?previa=${encodeURIComponent(token)}`,groups:groups.map(g=>({id:g.id,name:g.name,items:g.items.length}))};
 }
 export async function addSpecialOffer(env: Env, input: unknown): Promise<Obj> {
   const a=object(input), pageId=Number(a.page_id);
@@ -462,17 +488,21 @@ export async function publishSpecialPage(env:Env,input:unknown):Promise<Obj> {
   return {...links(a.status,now,a.status==='published'?(page.published_at ?? now):page.published_at),changed:true};
 }
 
-const EDIT_FIELDS:Record<string,number>={title:120,description:600,label:40,notice:300,background_color:7,hero_image_alt:160,seo_title:70,seo_description:200,og_title:90,og_description:200};
+const EDIT_FIELDS:Record<string,number>={title:120,description:600,label:40,notice:300,background_color:7,hero_image_alt:160,seo_title:70,seo_description:200,og_title:90,og_description:200,card_title:CARD_TITLE_MAX,card_note:CARD_NOTE_MAX};
 export async function updateSpecial(env:Env,input:unknown):Promise<Obj> {
   const a=object(input),page=await getPage(env,{page_id:a.page_id});
   if(Object.hasOwn(a,'slug') || Object.hasOwn(a,'status')) throw new SpecialValidationError('Slug e status não podem ser alterados por esta ferramenta.');
   if(a.expected_updated_at!==undefined && (typeof a.expected_updated_at!=='string' || a.expected_updated_at!==page.updated_at)) throw new SpecialValidationError('A página foi alterada desde expected_updated_at. Consulte-a novamente antes de salvar.');
-  const set:string[]=[], values:(string|null)[]=[];
+  const set:string[]=[], values:(string|number|null)[]=[];
   for(const [key,max] of Object.entries(EDIT_FIELDS)) if(Object.hasOwn(a,key)) {
     const v=field(a,key,max,key==='title'||key==='description');
     if(key==='background_color' && v && !/^#[0-9a-fA-F]{6}$/.test(v)) throw new SpecialValidationError('background_color deve estar no formato #RRGGBB.');
     set.push(`${key}=?`); values.push(v||null);
   }
+  // Campos da home: o que não vier fica como está, e todos são conferidos antes de montar o UPDATE.
+  if(Object.hasOwn(a,'list_section')) { set.push('list_section=?'); values.push(homeSection(a.list_section)); }
+  if(Object.hasOwn(a,'list_rank')) { set.push('list_rank=?'); values.push(homeRank(a.list_rank)); }
+  if(Object.hasOwn(a,'listed')) { set.push('listed=?'); values.push(homeListed(a.listed)); }
   const hasNote=Object.hasOwn(a,'note'), note=hasNote?field(a,'note',500):'';
   if(!set.length && !hasNote) throw new SpecialValidationError('Informe ao menos um campo para atualizar.');
   const now=nextUpdatedAt(page.updated_at);
@@ -505,17 +535,18 @@ function decodeBase64(value:unknown):Uint8Array {
   try { return Uint8Array.from(atob(value),c=>c.charCodeAt(0)); } catch { throw new SpecialValidationError('content deve ser base64 válido, sem prefixo data:.'); }
 }
 export async function uploadSpecialImage(env:Env,input:unknown):Promise<Obj> {
-  const a=object(input),kind=a.kind;
-  if(kind!=='hero' && kind!=='og') throw new SpecialValidationError('kind deve ser hero ou og.');
-  if(kind==='og' && Object.hasOwn(a,'alt')) throw new SpecialValidationError('alt só pode ser informado para hero.');
+  const a=object(input),kind=a.kind as SpecialImage;
+  if(!Object.hasOwn(SPECIAL_LIMITS,kind)) throw new SpecialValidationError(`kind deve ser um destes: ${Object.keys(SPECIAL_LIMITS).join(', ')}.`);
+  if(kind!=='hero' && Object.hasOwn(a,'alt')) throw new SpecialValidationError('alt só pode ser informado para hero.');
   const alt=Object.hasOwn(a,'alt')?field(a,'alt',160):null, bytes=decodeBase64(a.content), checked=checkSpecialMedia(kind,bytes);
   if(!checked.ok) throw new SpecialValidationError(checked.error);
   const page=await getPage(env,{page_id:a.page_id});
   if(!env.CATEGORY_MEDIA) throw new SpecialValidationError('Uploads indisponíveis: bucket de mídia não configurado.');
-  const key=await specialMediaKey(page.slug,kind,bytes,checked.file.ext), url=specialMediaUrl(key), old=kind==='hero'?page.hero_image_url:page.og_image;
+  const column=IMAGE_COLUMN[kind];
+  const key=await specialMediaKey(page.slug,kind,bytes,checked.file.ext), url=specialMediaUrl(key), old=page[column];
   await env.CATEGORY_MEDIA.put(key,bytes,{httpMetadata:{contentType:checked.file.type}});
   const now=nextUpdatedAt(page.updated_at);
-  const query=kind==='hero' && alt!==null ? 'UPDATE special_pages SET hero_image_url=?,hero_image_alt=?,updated_at=? WHERE id=? AND updated_at=?' : `UPDATE special_pages SET ${kind==='hero'?'hero_image_url':'og_image'}=?,updated_at=? WHERE id=? AND updated_at=?`;
+  const query=kind==='hero' && alt!==null ? 'UPDATE special_pages SET hero_image_url=?,hero_image_alt=?,updated_at=? WHERE id=? AND updated_at=?' : `UPDATE special_pages SET ${column}=?,updated_at=? WHERE id=? AND updated_at=?`;
   const binds=kind==='hero' && alt!==null?[url,alt||null,now,page.id,page.updated_at]:[url,now,page.id,page.updated_at];
   const r=await env.CATALOG_DB.prepare(query).bind(...binds).run();
   if(!r.meta.changes) throw new SpecialValidationError('A página foi alterada simultaneamente. Consulte-a e tente novamente.');

@@ -148,6 +148,83 @@ export const specialsEditorScript = String.raw`(() => {
   }
  }
 
+ // --- Card da página Especiais: prévia viva e imagem já no tamanho certo ---
+ const cardCover = $('[data-card-cover]');
+ if (cardCover) {
+  const nameField = $('[data-card-title]'), noteField = $('[data-card-note-field]'), titleField = $('[data-title-field]');
+  const colorField = document.querySelector('[form="pagina"][name="background_color"]');
+  const previewName = $('[data-card-name]'), previewNote = $('[data-card-note]');
+  const drawCard = () => {
+   const name = (nameField && nameField.value.trim()) || (titleField && titleField.value.trim()) || 'Sem título';
+   if (previewName) previewName.textContent = name;
+   const letter = $('[data-card-letter]', cardCover);
+   if (letter) letter.textContent = (name.charAt(0) || '?').toUpperCase();
+   if (previewNote) {
+    const note = noteField ? noteField.value.trim() : '';
+    previewNote.textContent = note;
+    previewNote.hidden = !note;
+   }
+   if (colorField && /^#[0-9a-fA-F]{6}$/.test(colorField.value.trim())) cardCover.style.background = colorField.value.trim();
+  };
+  for (const field of [nameField, noteField, titleField, colorField]) if (field) field.addEventListener('input', drawCard);
+  drawCard();
+
+  // A imagem do card sobe pronta: 480×480 em WebP, até 40 KB. Reduzir aqui evita recusar o envio da
+  // pessoa por causa do tamanho — o servidor continua conferindo tudo de novo.
+  const file = $('[data-card-file]'), message = $('[data-card-message]');
+  const showImage = src => {
+   let image = $('[data-card-image]', cardCover);
+   if (!image) {
+    image = document.createElement('img');
+    image.setAttribute('data-card-image', '');
+    image.alt = '';
+    cardCover.innerHTML = '';
+    cardCover.appendChild(image);
+   }
+   image.src = src;
+  };
+  const remove = $('[data-card-remove]');
+  if (remove) remove.addEventListener('change', () => { cardCover.style.opacity = remove.checked ? '.4' : ''; });
+  if (file && typeof createImageBitmap === 'function' && typeof DataTransfer === 'function') {
+   const SIDE = 480, MAX = 40 * 1024, hint = message ? message.textContent : '';
+   const say = text => { if (message) message.textContent = text; };
+   file.addEventListener('change', async () => {
+    const chosen = file.files && file.files[0];
+    if (!chosen) { say(hint); return; }
+    say('Preparando a imagem…');
+    try {
+     const bitmap = await createImageBitmap(chosen);
+     const canvas = document.createElement('canvas');
+     canvas.width = SIDE; canvas.height = SIDE;
+     const context = canvas.getContext('2d');
+     // Recorte central no quadrado, sem pintar fundo: PNG e WebP transparentes seguem transparentes.
+     const side = Math.min(bitmap.width, bitmap.height);
+     context.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, SIDE, SIDE);
+     if (bitmap.close) bitmap.close();
+     let blob = null;
+     for (const quality of [0.92, 0.85, 0.75, 0.65, 0.55, 0.45]) {
+      const pending = Promise.withResolvers();
+      canvas.toBlob(pending.resolve, 'image/webp', quality);
+      blob = await pending.promise;
+      if (!blob || blob.size <= MAX) break;
+     }
+     if (!blob) throw new Error('sem conversão');
+     if (blob.size > MAX) { say('Esta imagem não cabe em 40 KB mesmo reduzida. Tente uma com menos detalhes.'); file.value = ''; return; }
+     // Navegador sem WebP no canvas devolve PNG: o nome segue o que saiu de verdade.
+     const webp = blob.type === 'image/webp';
+     const base = chosen.name.replace(/\.[^.]+$/, '') || 'card';
+     const transfer = new DataTransfer();
+     transfer.items.add(new File([blob], base + (webp ? '.webp' : '.png'), { type: blob.type }));
+     file.files = transfer.files;
+     showImage(URL.createObjectURL(blob));
+     say('Pronta: ' + SIDE + '×' + SIDE + ' ' + (webp ? 'WebP' : 'PNG') + ', ' + Math.max(1, Math.round(blob.size / 1024)) + ' KB. Salve a página para enviar.');
+    } catch (error) {
+     say('Não foi possível preparar esta imagem aqui. Envie um WebP ou PNG de ' + SIDE + '×' + SIDE + '.');
+    }
+   });
+  }
+ }
+
  // --- Copiar link (endereço público ou da prévia) ---
  for (const button of all('[data-copy]')) {
   button.addEventListener('click', async () => {
