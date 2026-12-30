@@ -1301,7 +1301,7 @@ ${imageField('hero', page.hero_image_url, uploads)}
 <label class="sp-field"><span>Cor de fundo da imagem principal</span><input form="pagina" name="background_color" maxlength="7" pattern="#[0-9a-fA-F]{6}" value="${esc(page.background_color)}" placeholder="#FFD166"><small>Também usada na cor do card de Especiais.</small></label>
 <label class="sp-field"><span>Posição da imagem principal</span><select form="pagina" name="hero_image_placement">${[['right','À direita do texto'],['left','À esquerda do texto'],['top','Acima do texto'],['bottom','Abaixo do texto']].map(([v,l]) => `<option value="${v}"${(page.hero_image_placement || 'right') === v ? ' selected' : ''}>${l}</option>`).join('')}</select><small>Nas opções laterais, em telas pequenas a imagem aparece acima do texto.</small></label>
 <label class="sp-field"><span>Cor de fundo do texto</span><input form="pagina" name="hero_content_background_color" maxlength="7" pattern="#[0-9a-fA-F]{6}" value="${esc(page.hero_content_background_color)}" placeholder="#FFFFFF"><small>Opcional, no formato #RRGGBB. O contraste do texto se ajusta automaticamente.</small></label>
-<label class="sp-field"><span>Estilo do fundo do texto</span><select form="pagina" name="hero_content_background_style"><option value="ruled"${page.hero_content_background_style !== 'solid' ? ' selected' : ''}>Pautado (padrão)</option><option value="solid"${page.hero_content_background_style === 'solid' ? ' selected' : ''}>Cor lisa</option></select><small>A imagem de fundo, quando fornecida, substitui as linhas.</small></label>
+<label class="sp-field"><span>Estilo do fundo do texto</span><select form="pagina" name="hero_content_background_style"><option value="ruled"${!['solid','fade'].includes(page.hero_content_background_style || '') ? ' selected' : ''}>Pautado (padrão)</option><option value="solid"${page.hero_content_background_style === 'solid' ? ' selected' : ''}>Cor lisa</option><option value="fade"${page.hero_content_background_style === 'fade' ? ' selected' : ''}>Cor com transição suave para a imagem</option></select><small>A transição suaviza a borda da imagem principal, mantendo o contraste do texto. A imagem de fundo do texto substitui as linhas.</small></label>
 ${imageField('hero_background', page.hero_content_background_image_url, uploads)}
 </section>
 
@@ -1469,7 +1469,7 @@ async function savePage(env: Env, page: PageRow, components: ComponentRow[], for
   if (background && !HEX.test(background)) return fail('Cor de fundo inválida. Use o formato #RRGGBB.');
   if (pageBackground && !HEX.test(pageBackground)) return fail('Cor do fundo da página inválida. Use #RRGGBB.');
   if (heroContentColor && !HEX.test(heroContentColor)) return fail('Cor do cabeçalho inválida. Use #RRGGBB.');
-  if (!['ruled','solid'].includes(heroContentStyle) || !['left','right','top','bottom'].includes(heroPlacement)) return fail('Opções do cabeçalho inválidas.');
+  if (!['ruled','solid','fade'].includes(heroContentStyle) || !['left','right','top','bottom'].includes(heroPlacement)) return fail('Opções do cabeçalho inválidas.');
   if (!(PAGE_BACKGROUND_OPTIONS.repeat as readonly string[]).includes(repeat) || !(PAGE_BACKGROUND_OPTIONS.x as readonly string[]).includes(positionX) || !(PAGE_BACKGROUND_OPTIONS.y as readonly string[]).includes(positionY)) return fail('Opções de fundo da página inválidas.');
   if (await env.CATALOG_DB.prepare('SELECT 1 FROM special_pages WHERE slug=? AND id<>?').bind(slug, page.id).first()) return fail('Já existe uma página especial com este endereço.', 409);
 

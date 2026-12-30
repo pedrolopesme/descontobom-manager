@@ -21,7 +21,7 @@ function image(o: Obj, key: string): string | null {
   if (!/^\/midia\/especiais\/[a-zA-Z0-9._-]+$/.test(value)) throw new SpecialValidationError(`${key} deve ser uma imagem existente em /midia/especiais/.`);
   return value;
 }
-const backgroundEnums: Record<string, readonly string[]> = { page_background_repeat:['no-repeat','repeat'], page_background_position_x:['left','center','right'], page_background_position_y:['top','center','bottom'], hero_content_background_style:['ruled','solid'], hero_image_placement:['left','right','top','bottom'] };
+const backgroundEnums: Record<string, readonly string[]> = { page_background_repeat:['no-repeat','repeat'], page_background_position_x:['left','center','right'], page_background_position_y:['top','center','bottom'], hero_content_background_style:['ruled','solid','fade'], hero_image_placement:['left','right','top','bottom'] };
 function backgroundOption(key:string, value:unknown):string | null {
   if (value === '' || value === null) return null;
   if (typeof value !== 'string' || !backgroundEnums[key].includes(value)) throw new SpecialValidationError(`${key} deve ser um destes: ${backgroundEnums[key].join(', ')}.`);

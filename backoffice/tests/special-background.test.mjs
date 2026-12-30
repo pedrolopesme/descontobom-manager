@@ -21,6 +21,9 @@ test('MCP configura o cabeçalho e valida cor, imagem e posição', async () => 
   const {env,calls}=setup();
   await createSpecial(env,{title:'Teste',description:'Descrição',groups:[{name:'Lista',items:[]}],hero_content_background_color:'#231038',hero_content_background_image_url:'/midia/especiais/fundo.webp',hero_content_background_style:'solid',hero_image_placement:'left'});
   assert.deepEqual(calls[0].args.slice(-4),['#231038','/midia/especiais/fundo.webp','solid','left']);
+  await updateSpecial(env,{page_id:9,hero_content_background_style:'fade'});
+  assert.match(calls.at(-1).sql,/hero_content_background_style=\?/);
+  assert.equal(calls.at(-1).args[0],'fade');
   await updateSpecial(env,{page_id:9,hero_content_background_color:'',hero_image_placement:'bottom'});
   assert.match(calls.at(-1).sql,/hero_image_placement=\?/);
   await assert.rejects(updateSpecial(env,{page_id:9,hero_image_placement:'diagonal'}),SpecialValidationError);

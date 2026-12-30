@@ -8,7 +8,7 @@ const layoutSchema={type:'string',enum:FEATURED_LAYOUTS.map(l=>l.id),description
 const backgroundSchema={
   hero_content_background_color:{type:'string',description:'Cor da área do texto do cabeçalho em #RRGGBB; vazio limpa.'},
   hero_content_background_image_url:{type:'string',description:'Imagem de fundo do texto em /midia/especiais/; vazio limpa.'},
-  hero_content_background_style:{type:'string',enum:['ruled','solid'],description:'Fundo pautado ou cor lisa; uma imagem substitui a pauta.'},
+  hero_content_background_style:{type:'string',enum:['ruled','solid','fade'],description:'Fundo pautado (ruled), cor lisa (solid) ou transição suave da cor para a imagem (fade).' },
   hero_image_placement:{type:'string',enum:['right','left','top','bottom'],description:'Posição da imagem principal em relação ao texto.'},
   page_background_color:{type:'string',description:'Cor da página em #RRGGBB; vazio limpa.'},
   page_background_image_url:{type:'string',description:'Imagem existente em /midia/especiais/; vazio remove.'},
