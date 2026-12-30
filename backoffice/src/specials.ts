@@ -91,10 +91,12 @@ export const SPECIAL_LIMITS = {
   hero: { maxBytes: 500 * 1024, types: ['image/jpeg', 'image/png', 'image/webp'], label: 'A imagem do topo' },
   og: { maxBytes: 300 * 1024, types: ['image/jpeg', 'image/png', 'image/webp'], label: 'A imagem de compartilhamento' },
   card: { maxBytes: 40 * 1024, types: ['image/jpeg', 'image/png', 'image/webp'], label: 'A imagem do card' },
+  background: { maxBytes: 500 * 1024, types: ['image/jpeg', 'image/png', 'image/webp'], label: 'A imagem de fundo' },
 } as const;
 export type SpecialImage = keyof typeof SPECIAL_LIMITS;
-export const SPECIAL_IMAGES: SpecialImage[] = ['hero', 'og', 'card'];
-export const IMAGE_COLUMN: Record<SpecialImage, 'hero_image_url' | 'og_image' | 'card_image_url'> = { hero: 'hero_image_url', og: 'og_image', card: 'card_image_url' };
+export const SPECIAL_IMAGES: SpecialImage[] = ['hero', 'og', 'card', 'background'];
+export const IMAGE_COLUMN: Record<SpecialImage, 'hero_image_url' | 'og_image' | 'card_image_url' | 'page_background_image_url'> = { hero: 'hero_image_url', og: 'og_image', card: 'card_image_url', background: 'page_background_image_url' };
+export const PAGE_BACKGROUND_OPTIONS = { repeat: ['no-repeat', 'repeat'], x: ['left', 'center', 'right'], y: ['top', 'center', 'bottom'] } as const;
 
 /** Devolve o arquivo reconhecido ou a mensagem de erro para mostrar ao editor. */
 export function checkSpecialMedia(kind: SpecialImage, bytes: Uint8Array): { ok: true; file: Sniffed } | { ok: false; error: string } {
@@ -629,9 +631,10 @@ export type PageRow = {
   hero_image_url: string | null; hero_image_alt: string | null; background_color: string | null; seo_title: string | null; seo_description: string | null;
   og_title: string | null; og_description: string | null; og_image: string | null; preview_token: string; published_at: string | null; created_at: string; updated_at: string;
   list_section: string | null; list_rank: number | null; card_title: string | null; card_note: string | null; card_image_url: string | null; listed: number;
+  page_background_color: string | null; page_background_image_url: string | null; page_background_repeat: string | null; page_background_position_x: string | null; page_background_position_y: string | null;
 };
 export type ComponentRow = { id: number; page_id: number; type: string; position: number; config: string };
-export const PAGE_COLUMNS = 'id,slug,status,label,title,description,notice,hero_image_url,hero_image_alt,background_color,seo_title,seo_description,og_title,og_description,og_image,preview_token,published_at,created_at,updated_at,list_section,list_rank,card_title,card_note,card_image_url,listed';
+export const PAGE_COLUMNS = 'id,slug,status,label,title,description,notice,hero_image_url,hero_image_alt,background_color,seo_title,seo_description,og_title,og_description,og_image,preview_token,published_at,created_at,updated_at,list_section,list_rank,card_title,card_note,card_image_url,listed,page_background_color,page_background_image_url,page_background_repeat,page_background_position_x,page_background_position_y';
 // Preço, nome e foto vêm de `products` (como em dispatch.ts e como o site mostra na página da oferta);
 // de `publishings` saem só o estado e as datas da publicação atual apontada por catalog_latest.
 const OFFER_SELECT = `SELECT cl.publish_on AS publish_on,cl.product_id AS product_id,cl.slug AS slug,p.name AS name,COALESCE(p.picture,'') AS picture,p.discounted_price AS price,COALESCE(p.full_price,0) AS full_price,s.name AS store_name,COALESCE(cl.offer_status,pb.offer_status) AS offer_status,pb.expired_at AS expired_at,COALESCE(pb.last_checked_at,cl.publish_on) AS last_checked_at FROM catalog_latest cl JOIN publishings pb ON pb.id=cl.publishing_id JOIN products p ON p.id=cl.product_id LEFT JOIN stores s ON s.id=cl.store_id WHERE p.deleted_at IS NULL`;
@@ -1171,11 +1174,12 @@ ${layoutPicker(config.layout, config.limit, true)}
 <div class="sp-preview" data-dynamic-results hidden></div></form>`;
 }
 
-const IMAGE_LABEL: Record<SpecialImage, string> = { hero: 'Imagem do topo', og: 'Imagem de compartilhamento (og:image)', card: 'Imagem do card' };
+const IMAGE_LABEL: Record<SpecialImage, string> = { hero: 'Imagem do topo', og: 'Imagem de compartilhamento (og:image)', card: 'Imagem do card', background: 'Imagem de fundo da página' };
 const imageHint = (kind: SpecialImage): string => {
   const kb = SPECIAL_LIMITS[kind].maxBytes / 1024;
   if (kind === 'hero') return `JPG, PNG ou WebP, pelo menos ${HERO_MIN_WIDTH} px de largura, até ${kb} KB.`;
   if (kind === 'og') return `JPG, PNG ou WebP com exatamente ${OG_WIDTH}×${OG_HEIGHT} px, até ${kb} KB. É o que aparece ao compartilhar o link.`;
+  if (kind === 'background') return `JPG, PNG ou WebP, até ${kb} KB. Use uma imagem discreta para manter os textos legíveis.`;
   // O navegador recorta, reduz e converte para WebP antes de enviar, então aqui vale qualquer foto grande.
   return `WebP, PNG ou JPG; o editor recorta no quadrado, reduz para ${CARD_SIZE}×${CARD_SIZE} e converte para WebP (até ${kb} KB), preservando fundo transparente.`;
 };
@@ -1313,6 +1317,15 @@ ${imageField('hero', page.hero_image_url, uploads)}
 <label class="sp-field" style="margin-bottom:0"><span>Cor de fundo</span><input form="pagina" type="text" name="background_color" maxlength="7" pattern="#[0-9a-fA-F]{6}" value="${esc(page.background_color)}" placeholder="#FFD166"><small>#RRGGBB. Fundo da área da imagem do topo.</small></label>
 </details>
 
+<details class="card sp-panel" open><summary>Fundo da página</summary>
+<p class="hint">Personalize o fundo atrás do conteúdo. A cor do topo continua independente.</p>
+<label class="sp-field"><span>Cor do fundo</span><input form="pagina" type="text" name="page_background_color" maxlength="7" pattern="#[0-9a-fA-F]{6}" value="${esc(page.page_background_color)}" placeholder="#F6F6FA"><small>Opcional, no formato #RRGGBB.</small></label>
+${imageField('background', page.page_background_image_url, uploads)}
+<label class="sp-field"><span>Repetição</span><select form="pagina" name="page_background_repeat"><option value="no-repeat"${page.page_background_repeat !== 'repeat' ? ' selected' : ''}>Não repetir</option><option value="repeat"${page.page_background_repeat === 'repeat' ? ' selected' : ''}>Repetir</option></select></label>
+<div class="sp-two"><label class="sp-field"><span>Posição horizontal</span><select form="pagina" name="page_background_position_x">${[['left','Esquerda'],['center','Centro'],['right','Direita']].map(([v,l]) => `<option value="${v}"${(page.page_background_position_x || 'center') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+<label class="sp-field"><span>Posição vertical</span><select form="pagina" name="page_background_position_y">${[['top','Topo'],['center','Centro'],['bottom','Fundo']].map(([v,l]) => `<option value="${v}"${(page.page_background_position_y || 'top') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label></div>
+</details>
+
 <details class="card sp-panel"><summary>SEO e Open Graph</summary>
 <p class="hint" style="margin-top:-6px">Campos vazios usam o título, a descrição e a imagem do topo.</p>
 <label class="sp-field"><span>Título SEO</span><input form="pagina" type="text" name="seo_title" maxlength="70" value="${esc(page.seo_title)}" placeholder="Vazio usa o título da página"></label>
@@ -1437,17 +1450,23 @@ async function savePage(env: Env, page: PageRow, components: ComponentRow[], for
   const title = str(form, 'title', 120);
   const slug = normalizeSlug(str(form, 'slug', SLUG_MAX));
   const background = str(form, 'background_color', 7).toUpperCase();
+  const pageBackground = str(form, 'page_background_color', 7).toUpperCase();
+  const repeat = str(form, 'page_background_repeat', 20) || 'no-repeat';
+  const positionX = str(form, 'page_background_position_x', 20) || 'center';
+  const positionY = str(form, 'page_background_position_y', 20) || 'top';
   const fail = (message: string, status = 400) => renderEditor(env, page, components, { error: message }, headers, status);
   if (!slug) return fail('Informe o endereço (slug) da página.');
   if (!isValidSlug(slug)) return fail('Endereço inválido. Use letras minúsculas, números e hífens.');
   if (background && !HEX.test(background)) return fail('Cor de fundo inválida. Use o formato #RRGGBB.');
+  if (pageBackground && !HEX.test(pageBackground)) return fail('Cor do fundo da página inválida. Use #RRGGBB.');
+  if (!(PAGE_BACKGROUND_OPTIONS.repeat as readonly string[]).includes(repeat) || !(PAGE_BACKGROUND_OPTIONS.x as readonly string[]).includes(positionX) || !(PAGE_BACKGROUND_OPTIONS.y as readonly string[]).includes(positionY)) return fail('Opções de fundo da página inválidas.');
   if (await env.CATALOG_DB.prepare('SELECT 1 FROM special_pages WHERE slug=? AND id<>?').bind(slug, page.id).first()) return fail('Já existe uma página especial com este endereço.', 409);
 
   // Página publicada + endereço novo: grava o resto agora e pede confirmação explícita para trocar o link.
   const needsSlugConfirmation = page.status === 'published' && slug !== page.slug && form.get('confirmar_slug') !== '1';
   const nextSlug = needsSlugConfirmation ? page.slug : slug;
 
-  const images: Record<SpecialImage, string | null> = { hero: page.hero_image_url, og: page.og_image, card: page.card_image_url }, obsolete: string[] = [];
+  const images: Record<SpecialImage, string | null> = { hero: page.hero_image_url, og: page.og_image, card: page.card_image_url, background: page.page_background_image_url }, obsolete: string[] = [];
   for (const kind of SPECIAL_IMAGES) {
     const file = form.get(kind), remove = form.get(`remover_${kind}`) === '1', old = images[kind];
     if (file instanceof File && file.size > 0) {
@@ -1460,14 +1479,14 @@ async function savePage(env: Env, page: PageRow, components: ComponentRow[], for
   }
 
   const now = new Date().toISOString();
-  await env.CATALOG_DB.prepare(`UPDATE special_pages SET slug=?,title=?,label=?,description=?,notice=?,hero_image_url=?,hero_image_alt=?,background_color=?,seo_title=?,seo_description=?,og_title=?,og_description=?,og_image=?,list_section=?,list_rank=?,card_title=?,card_note=?,card_image_url=?,listed=?,updated_at=? WHERE id=?`)
+  await env.CATALOG_DB.prepare(`UPDATE special_pages SET slug=?,title=?,label=?,description=?,notice=?,hero_image_url=?,hero_image_alt=?,background_color=?,seo_title=?,seo_description=?,og_title=?,og_description=?,og_image=?,list_section=?,list_rank=?,card_title=?,card_note=?,card_image_url=?,listed=?,page_background_color=?,page_background_image_url=?,page_background_repeat=?,page_background_position_x=?,page_background_position_y=?,updated_at=? WHERE id=?`)
     .bind(nextSlug, title, str(form, 'label', 40) || null, str(form, 'description', 600) || null, str(form, 'notice', 300) || null,
       images.hero, str(form, 'hero_image_alt', 160) || null, background || null, str(form, 'seo_title', 70) || null, str(form, 'seo_description', 200) || null,
       str(form, 'og_title', 90) || null, str(form, 'og_description', 200) || null, images.og,
       // Posição repetida em "Em alta agora" só rende aviso na tela: aqui grava o que foi pedido.
       listSection(str(form, 'list_section', 20)), parseListRank(str(form, 'list_rank', 4)),
       str(form, 'card_title', CARD_TITLE_MAX) || null, str(form, 'card_note', CARD_NOTE_MAX) || null, images.card,
-      form.get('listed') === '1' ? 1 : 0, now, page.id).run();
+      form.get('listed') === '1' ? 1 : 0, pageBackground || null, images.background, repeat, positionX, positionY, now, page.id).run();
   if (env.CATEGORY_MEDIA) for (const old of obsolete) { const key = specialKeyFromUrl(old); if (key) await env.CATEGORY_MEDIA.delete(key).catch(e => console.error('Falha ao apagar mídia antiga do especial', key, e)); }
 
   if (!needsSlugConfirmation) return redirect(`/especiais/${page.id}?salvo=1`);

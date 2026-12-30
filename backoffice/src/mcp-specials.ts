@@ -21,6 +21,17 @@ function image(o: Obj, key: string): string | null {
   if (!/^\/midia\/especiais\/[a-zA-Z0-9._-]+$/.test(value)) throw new SpecialValidationError(`${key} deve ser uma imagem existente em /midia/especiais/.`);
   return value;
 }
+const backgroundEnums: Record<string, readonly string[]> = { page_background_repeat:['no-repeat','repeat'], page_background_position_x:['left','center','right'], page_background_position_y:['top','center','bottom'] };
+function backgroundOption(key:string, value:unknown):string | null {
+  if (value === '' || value === null) return null;
+  if (typeof value !== 'string' || !backgroundEnums[key].includes(value)) throw new SpecialValidationError(`${key} deve ser um destes: ${backgroundEnums[key].join(', ')}.`);
+  return value;
+}
+function backgroundColor(a:Obj):string | null {
+  const color=field(a,'page_background_color',7);
+  if (color && !/^#[0-9a-fA-F]{6}$/.test(color)) throw new SpecialValidationError('page_background_color deve estar no formato #RRGGBB.');
+  return color || null;
+}
 function offerSlug(input: unknown): string {
   if (typeof input !== 'string') throw new SpecialValidationError('Informe o slug ou a URL da publicação.');
   if (/^https?:\/\//i.test(input)) {
@@ -80,6 +91,10 @@ export async function createSpecial(env: Env, input: unknown): Promise<Obj> {
   if (rawSlug && rawSlug !== slug) throw new SpecialValidationError('O slug deve conter apenas letras minúsculas, números e hífens.');
   const bg=field(a,'background_color',7);
   if (bg && !/^#[0-9a-fA-F]{6}$/.test(bg)) throw new SpecialValidationError('background_color deve estar no formato #RRGGBB.');
+  const pageBg=backgroundColor(a), pageBgImage=image(a,'page_background_image_url');
+  const repeat=Object.hasOwn(a,'page_background_repeat')?backgroundOption('page_background_repeat',a.page_background_repeat):null;
+  const positionX=Object.hasOwn(a,'page_background_position_x')?backgroundOption('page_background_position_x',a.page_background_position_x):null;
+  const positionY=Object.hasOwn(a,'page_background_position_y')?backgroundOption('page_background_position_y',a.page_background_position_y):null;
   if (a.publish != null && typeof a.publish !== 'boolean') throw new SpecialValidationError('publish deve ser verdadeiro ou falso.');
   const groupsRaw = a.groups;
   if (!Array.isArray(groupsRaw) || groupsRaw.length < 1 || groupsRaw.length > 20) throw new SpecialValidationError('Informe de 1 a 20 grupos.');
@@ -107,7 +122,7 @@ export async function createSpecial(env: Env, input: unknown): Promise<Obj> {
   if (await env.CATALOG_DB.prepare('SELECT 1 FROM special_pages WHERE slug=?').bind(slug).first()) throw new SpecialValidationError('Já existe uma página especial com este slug.');
   const config=serializeShoppingList({note,groups});
   await env.CATALOG_DB.batch([
-    env.CATALOG_DB.prepare('INSERT INTO special_pages(slug,status,label,title,description,notice,hero_image_url,hero_image_alt,background_color,seo_title,seo_description,og_title,og_description,og_image,preview_token,published_at,created_at,updated_at,list_section,list_rank,card_title,card_note,listed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(slug,status,label||null,title,description,notice||null,hero,alt||null,bg||null,seoTitle||null,seoDesc||null,ogTitle||null,ogDesc||null,ogImage,token,publish?now:null,now,now,section,rank,cardTitle||null,cardNote||null,listed),
+    env.CATALOG_DB.prepare('INSERT INTO special_pages(slug,status,label,title,description,notice,hero_image_url,hero_image_alt,background_color,seo_title,seo_description,og_title,og_description,og_image,preview_token,published_at,created_at,updated_at,list_section,list_rank,card_title,card_note,listed,page_background_color,page_background_image_url,page_background_repeat,page_background_position_x,page_background_position_y) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(slug,status,label||null,title,description,notice||null,hero,alt||null,bg||null,seoTitle||null,seoDesc||null,ogTitle||null,ogDesc||null,ogImage,token,publish?now:null,now,now,section,rank,cardTitle||null,cardNote||null,listed,pageBg,pageBgImage,repeat,positionX,positionY),
     env.CATALOG_DB.prepare("INSERT INTO special_components(page_id,type,position,config,created_at,updated_at) SELECT id,'shopping_list',0,?,?,? FROM special_pages WHERE slug=? AND preview_token=?").bind(config,now,now,slug,token),
   ]);
   const page=await env.CATALOG_DB.prepare('SELECT id FROM special_pages WHERE slug=? AND preview_token=?').bind(slug,token).first<{id:number}>();
@@ -505,6 +520,9 @@ export async function updateSpecial(env:Env,input:unknown):Promise<Obj> {
     if(key==='background_color' && v && !/^#[0-9a-fA-F]{6}$/.test(v)) throw new SpecialValidationError('background_color deve estar no formato #RRGGBB.');
     set.push(`${key}=?`); values.push(v||null);
   }
+  if(Object.hasOwn(a,'page_background_color')) { set.push('page_background_color=?'); values.push(backgroundColor(a)); }
+  if(Object.hasOwn(a,'page_background_image_url')) { set.push('page_background_image_url=?'); values.push(image(a,'page_background_image_url')); }
+  for(const key of Object.keys(backgroundEnums)) if(Object.hasOwn(a,key)) { set.push(`${key}=?`); values.push(backgroundOption(key,a[key])); }
   // Campos da home: o que não vier fica como está, e todos são conferidos antes de montar o UPDATE.
   if(Object.hasOwn(a,'list_section')) { set.push('list_section=?'); values.push(homeSection(a.list_section)); }
   if(Object.hasOwn(a,'list_rank')) { set.push('list_rank=?'); values.push(homeRank(a.list_rank)); }
