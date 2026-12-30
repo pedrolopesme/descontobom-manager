@@ -54,13 +54,23 @@ test('interpreta texto livre e enfileira ofertas separadamente preservando os en
  const {encrypt}=await import(cryptoModule);const encrypted=await encrypt('test-key',secret);
  db.prepare=(q)=>q.includes('FROM app_settings')?{async all(){return {results:[{key:'visionApiKey',value:encrypted},{key:'editorModel',value:'test-model'}]}}}:original(q);
  const urls=['https://loja.example/a?x=1&y=2','https://outra.example/b#v=2']; const before=globalThis.fetch;
- globalThis.fetch=async (_url,init)=>{const payload=JSON.parse(init.body);assert.equal(payload.messages[1].content,`Veja ${urls[0]} e oferta (${urls[1]})`);return Response.json({choices:[{message:{content:JSON.stringify({urls:[...urls,urls[0]]})}}]})};
+ globalThis.fetch=async (_url,init)=>{const payload=JSON.parse(init.body);assert.equal(JSON.parse(payload.messages[1].content).mensagem,`Veja ${urls[0]} e oferta (${urls[1]})`);return Response.json({choices:[{message:{content:JSON.stringify({indices:[1,2]})}}]})};
  try {const response=await manual.manualQueuePage(submit(`Veja ${urls[0]} e oferta (${urls[1]})`),{DB:db,SETTINGS_ENCRYPTION_KEY:secret},{});assert.equal(response.status,303);assert.match(response.headers.get('Location'),/lote-2-0/);assert.deepEqual(sql.prepare('SELECT url FROM telegram_source_queue ORDER BY id').all().map(x=>x.url),urls)} finally {globalThis.fetch=before}
 });
 
 test('não enfileira URL inventada pela IA e preserva o texto para corrigir',async()=>{
  const {sql,db}=database();const original=db.prepare.bind(db);const secret=Buffer.alloc(32,4).toString('base64');const {encrypt}=await import(cryptoModule);const encrypted=await encrypt('test-key',secret);
  db.prepare=q=>q.includes('FROM app_settings')?{async all(){return {results:[{key:'visionApiKey',value:encrypted}]}}}:original(q);
- const before=globalThis.fetch;globalThis.fetch=async()=>Response.json({choices:[{message:{content:'{"urls":["https://loja.example/inventado"]}'}}]});
+ const before=globalThis.fetch;globalThis.fetch=async()=>Response.json({choices:[{message:{content:'{"indices":[99]}'}}]});
  try {const response=await manual.manualQueuePage(submit('Veja https://loja.example/original'),{DB:db,SETTINGS_ENCRYPTION_KEY:secret},{});assert.equal(response.status,502);assert.match(await response.text(),/Veja https:\/\/loja.example\/original/);assert.equal(sql.prepare('SELECT count(*) AS n FROM telegram_source_queue').get().n,0)} finally {globalThis.fetch=before}
+});
+
+
+test('lista longa com Markdown, repetição, parâmetros e URLs de busca mantém todas as URLs originais',async()=>{
+ const {manualUrlCandidates}=await import(extraction);
+ const links=Array.from({length:40},(_,i)=>`https://loja.example/produto/${i}?ref=abc&variacao=${i}`);
+ const texto=links.map((u,i)=>i%2?`[oferta ${i}](${u})`:`[${u}](${u})`).join('  •  ');
+ assert.deepEqual(manualUrlCandidates(texto,manual.validManualUrl),links);
+ const esc='https://produto.mercadolivre.com.br/MLB-2121787541-chuteira-joma-futsal-top-flex-original-\\_JM';
+ assert.deepEqual(manualUrlCandidates(`[${esc}](${esc}) https://shopee.com.br/search?keyword=tenis%20joma`,manual.validManualUrl),[esc.replace('\\_','_'),'https://shopee.com.br/search?keyword=tenis%20joma']);
 });
