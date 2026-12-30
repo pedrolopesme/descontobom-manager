@@ -920,7 +920,7 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
     discount_info: product.coupon,
     full_price: product.priceOriginal ?? product.priceCurrent, discounted_price: product.priceCurrent,
     discount_percentage: (product.priceOriginal && product.priceOriginal > product.priceCurrent) ? (product.priceOriginal - product.priceCurrent) / product.priceOriginal : 0,
-    slug, store_url: affiliateUrl, store_affiliate_url: affiliateUrl, created_at: now, updated_at: now,
+    slug, store_url: affiliateUrl, store_affiliate_url: affiliateUrl, source_url: item.url, created_at: now, updated_at: now,
     store: { id: store.id, name: store.name, domain: store.domain },
     images: pictureUrl ? [{ name: 'thumb', url: pictureUrl }, { name: 'cover', url: pictureUrl }] : [],
     video: '', tags: tags.map(t => t.slug), tags_detail: tags.map(t => ({ name: t.name, slug: t.slug })),
@@ -933,7 +933,11 @@ async function processOne(env: Env, item: QueueItem): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     let response: Response; try { response = await fetch(`${siteUrl}/api/promotions`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': siteKey }, body: JSON.stringify(payload) }); }
     catch (e) { lastError = e instanceof Error ? e.message : 'Falha de rede ao publicar.'; break; }
-    if (response.status === 200 || response.status === 201) { await finish(env, item.id, 'done', null, `${siteUrl}/promocao/${slug}`); return; }
+    if (response.status === 200 || response.status === 201) {
+      const data = await response.json().catch(() => null) as {slug?:unknown} | null;
+      const actualSlug = typeof data?.slug === 'string' && /^[a-z0-9-]{1,240}$/.test(data.slug) ? data.slug : slug;
+      await finish(env, item.id, 'done', null, `${siteUrl}/promocao/${actualSlug}`); return;
+    }
     lastError = `HTTP ${response.status}: ${(await response.text().catch(() => '')).slice(0, 160)}`;
     if (response.status !== 500) break; // só repete erro de servidor, como o Publisher da Spider
   }

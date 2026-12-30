@@ -118,6 +118,7 @@ class Publisher(private val site: String, private val apiKey: String, private va
             put("slug", slug)
             put("store_url", product.url)
             put("store_affiliate_url", product.url)
+            put("source_url", product.originalUrl.ifBlank { product.url })
             put("created_at", now)
             put("updated_at", now)
             putJsonObject("store") {
@@ -148,7 +149,11 @@ class Publisher(private val site: String, private val apiKey: String, private va
         repeat(3) {
             if (!isAllowed()) return "loja desativada no Manager; oferta ignorada"
             val r = Http.postJson("$site/api/promotions", payload.toString(), headers)
-            if (r.code == 201 || r.code == 200) return null
+            if (r.code == 201 || r.code == 200) {
+                val actual = runCatching { (json.parseToJsonElement(r.body) as? JsonObject)?.p("slug") }.getOrNull()
+                if (actual != null && Regex("^[a-z0-9-]{1,240}$").matches(actual)) lastSlug = actual
+                return null
+            }
             last = "HTTP ${r.code}: ${r.body.take(160)}"
             if (r.code != 500) return last          // só repete erro de servidor
         }
