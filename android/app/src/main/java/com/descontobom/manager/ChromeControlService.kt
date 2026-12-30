@@ -63,7 +63,7 @@ class ChromeControlService : AccessibilityService() {
             lastChromeEvent = SystemClock.elapsedRealtime()
             if (trackingExtensionConfirmation) {
                 val labels = event.text.map { it.toString() } + listOfNotNull(event.contentDescription?.toString())
-                labels.firstOrNull { extensionSubmissionId(it) != null }?.let { extensionConfirmation = it }
+                labels.firstOrNull { extensionSubmissionId(it) != null || extensionSubmissionError(it) != null }?.let { extensionConfirmation = it }
             }
         }
     }
@@ -481,7 +481,7 @@ class ChromeControlService : AccessibilityService() {
                     if (node == null || found != null || !cont.isActive || depth > 60 || ++visited > 1000 || SystemClock.elapsedRealtime() >= deadline) return
                     for (value in listOf(node.text, node.contentDescription)) {
                         val text = value?.toString().orEmpty()
-                        if (extensionSubmissionId(text) != null) { found = text; return }
+                        if (extensionSubmissionId(text) != null || extensionSubmissionError(text) != null) { found = text; return }
                     }
                     for (i in 0 until node.childCount) {
                         if (found != null || !cont.isActive || visited >= 1000 || SystemClock.elapsedRealtime() >= deadline) break
@@ -512,4 +512,10 @@ class ChromeControlService : AccessibilityService() {
 internal fun extensionSubmissionId(text: String): Long? {
     if (!text.contains("Oferta enviada", ignoreCase = true) && !text.contains("já estava na fila", ignoreCase = true)) return null
     return Regex("Envio #(\\d+)", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)?.toLongOrNull()
+}
+
+/** Reconhece falhas explícitas do envio atual, sem confundir o histórico de envios. */
+internal fun extensionSubmissionError(text: String): String? {
+    if (!text.contains("Oferta não enviada", ignoreCase = true)) return null
+    return text.trim().take(500)
 }

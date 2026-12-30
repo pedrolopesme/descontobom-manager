@@ -38,6 +38,8 @@ internal object BrowserExtension {
                         val text = withTimeoutOrNull(2_000L) { active.extensionSubmissionText() }.orEmpty()
                         val id = extensionSubmissionId(text)
                         if (id != null) return@withTimeoutOrNull Outcome(queueId = id)
+                        val error = extensionSubmissionError(text)
+                        if (error != null) return@withTimeoutOrNull Outcome(error = error)
                     }
                     @Suppress("UNREACHABLE_CODE") Outcome(error = "Extensão não respondeu")
                 }

@@ -14,4 +14,10 @@ class ExtensionConfirmationTest {
         assertNull(extensionSubmissionId("Oferta enviada!"))
         assertNull(extensionSubmissionId("Falha ao enviar. Envio #99"))
     }
+    @Test fun detectsExplicitAffiliateFailureWithoutConfusingHistory() {
+        val message = "Não consegui gerar o link de afiliado do Mercado Livre (HTTP 400). Oferta não enviada — confira se você está logado como afiliado nesta aba."
+        assertEquals(message, extensionSubmissionError(message))
+        assertNull(extensionSubmissionError("Publicado — Envio #99"))
+        assertNull(extensionSubmissionError("Oferta enviada! Envio #99"))
+    }
 }
