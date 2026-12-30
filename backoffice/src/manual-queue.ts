@@ -1,7 +1,8 @@
 import { adminify } from './admin.ts';
 import { couponList, couponSubmission } from './coupon-list.ts';
+import { extractManualUrls } from './manual-url-extraction.ts';
 
-interface Env { DB: D1Database }
+interface Env { DB: D1Database; SETTINGS_ENCRYPTION_KEY?: string }
 const MANAGER = '__manager__';
 export const QUEUE_STATUS_LABELS:Record<string,string> = {pending:'Aguardando Spider',leased:'Em processamento',delegated:'Enviado ao Manager',done:'Publicado',failed:'Falhou'};
 const esc = (v:unknown) => String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
@@ -12,11 +13,11 @@ export function validManualUrl(value:string):boolean {
  try {const u=new URL(value);const h=u.hostname.toLowerCase();return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&h.includes('.')&&!/^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.)/i.test(h)&&!/^172\.(1[6-9]|2\d|3[01])\./.test(h)} catch{return false}
 }
 
-export function submissionWidget(result='', onPage=false):string {
- const flash=result==='enviado'?'O link entrou na fila e será processado por uma Spider conectada.':result==='duplicado'?'Esse link já está aguardando ou em processamento.':'';
- return `<section class="panel manual-submit"><div class="manual-icon" aria-hidden="true">↗</div><div class="manual-content"><div class="manual-kicker">Envio rápido</div><h2>Publicar uma promoção</h2><p class="sub">Cole o link da oferta para uma Spider processar e publicar.</p>${flash?`<p class="manual-flash" role="status">${esc(flash)}</p>`:''}<form method="post" action="/envios" class="manual-form">${onPage?'<input type="hidden" name="return_to" value="envios">':''}<label class="sr-only" for="manual-offer-url">Link da promoção</label><input id="manual-offer-url" type="url" name="url" maxlength="2048" placeholder="https://loja.com.br/produto" required><button type="submit">Enviar para a Spider →</button></form>${onPage?'':'<a href="/envios">Acompanhar ofertas enviadas →</a>'}</div></section>`;
+export function submissionWidget(result='', onPage=false, value='', error=''):string {
+ const flash=result==='enviado'?'O link entrou na fila e será processado por uma Spider conectada.':result==='duplicado'?'Esse link já está aguardando ou em processamento.':/^lote-\d+-\d+$/.test(result)?`Enviadas ${result.split('-')[1]} ofertas; ${result.split('-')[2]} já estavam na fila.`:'';
+ return `<section class="panel manual-submit"><div class="manual-icon" aria-hidden="true">↗</div><div class="manual-content"><div class="manual-kicker">Envio rápido</div><h2>Publicar uma promoção</h2><p class="sub">Cole uma mensagem com um ou mais links de ofertas. A IA identifica os links e a Spider processa cada um.</p>${flash?`<p class="manual-flash" role="status">${esc(flash)}</p>`:''}${error?`<p class="submitted-error" role="alert">${esc(error)}</p>`:''}<form method="post" action="/envios" class="manual-form">${onPage?'<input type="hidden" name="return_to" value="envios">':''}<label class="sr-only" for="manual-offer-url">Mensagem com links das ofertas</label><textarea id="manual-offer-url" name="url" maxlength="50000" rows="4" placeholder="Cole aqui uma mensagem com um ou mais links de ofertas" required>${esc(value)}</textarea><button type="submit">Enviar para a Spider →</button></form>${onPage?'':'<a href="/envios">Acompanhar ofertas enviadas →</a>'}</div></section>`;
 }
-export const submissionCss = `.manual-submit{display:flex;gap:17px;margin:0 0 22px;padding:22px;background:linear-gradient(115deg,#fff 55%,#f8f3ff);border-color:#e4d9f4}.manual-icon{display:grid;place-items:center;width:44px;height:44px;flex:none;border-radius:12px;background:#efe6fd;color:#7131d8;font-size:24px;font-weight:700}.manual-content{min-width:0;flex:1}.manual-kicker{font-size:11px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:#7732e3;margin-bottom:5px}.manual-content .sub{margin:5px 0 14px}.manual-form{display:flex;gap:10px;max-width:850px}.manual-form input{min-width:0;flex:1}.manual-form button{white-space:nowrap}.manual-content>a{display:inline-block;margin-top:13px;font-weight:700;font-size:13px}.manual-flash{margin:0 0 12px;color:#187044;font-size:13px}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}@media(max-width:700px){.manual-submit{padding:17px;gap:12px}.manual-form{flex-direction:column}.manual-form button{width:100%}}`;
+export const submissionCss = `.manual-submit{display:flex;gap:17px;margin:0 0 22px;padding:22px;background:linear-gradient(115deg,#fff 55%,#f8f3ff);border-color:#e4d9f4}.manual-icon{display:grid;place-items:center;width:44px;height:44px;flex:none;border-radius:12px;background:#efe6fd;color:#7131d8;font-size:24px;font-weight:700}.manual-content{min-width:0;flex:1}.manual-kicker{font-size:11px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:#7732e3;margin-bottom:5px}.manual-content .sub{margin:5px 0 14px}.manual-form{display:flex;gap:10px;max-width:850px}.manual-form textarea{min-width:0;flex:1;resize:vertical}.manual-form button{align-self:flex-start}.manual-form button{white-space:nowrap}.manual-content>a{display:inline-block;margin-top:13px;font-weight:700;font-size:13px}.manual-flash{margin:0 0 12px;color:#187044;font-size:13px}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}@media(max-width:700px){.manual-submit{padding:17px;gap:12px}.manual-form{flex-direction:column}.manual-form button{width:100%}}`;
 
 /**
  * Põe um link na mesma fila de /envios (chat_id __manager__), de onde uma Spider conectada o retira.
@@ -49,10 +50,19 @@ export async function manualQueuePage(req:Request,env:Env,headers:Record<string,
    await env.DB.prepare("UPDATE telegram_source_queue SET status='pending',error=NULL,completed_at=NULL WHERE id=? AND chat_id=? AND status='failed' AND NOT EXISTS (SELECT 1 FROM telegram_source_queue q WHERE q.url=telegram_source_queue.url AND q.status IN ('pending','leased'))").bind(id,MANAGER).run();
    return Response.redirect(new URL('/envios',url).toString(),303);
   }
-  const address=String(form.get('url')||'').trim();if(!validManualUrl(address))return new Response('Informe uma URL pública válida, começando com http:// ou https://.',{status:400,headers});
-  const {duplicate}=await enqueueManualOffer(env.DB,address);
+  const input=String(form.get('url')||'').trim();
+  const errorPage=(message:string,status:number)=>new Response(adminify(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Publicação manual</title><style>${submissionCss}.submitted-error{color:#a32134}</style></head><body><header></header><main><h1>Publicação manual</h1>${submissionWidget('',true,input,message)}<a href="/envios">Voltar ao histórico</a></main></body></html>`,'submit'),{status,headers});
+  if(!input||input.length>50000)return errorPage('Informe uma mensagem de até 50.000 caracteres.',400);
+  if(/^https?:\/\/\S+$/.test(input)&&!validManualUrl(input))return errorPage('Informe uma URL pública válida.',400);
+  let addresses:string[];
+  try { addresses=validManualUrl(input)?[input]:await extractManualUrls(env,input,validManualUrl); }
+  catch(e){return errorPage(e instanceof Error?e.message:'Não foi possível interpretar a mensagem. Nenhuma oferta foi enviada.',502)}
+  let sent=0,duplicates=0;
+  try { for(const address of addresses){const item=await enqueueManualOffer(env.DB,address);if(item.duplicate)duplicates++;else sent++;} }
+  catch {return errorPage(`Falha ao enfileirar. ${sent} oferta(s) já foram enviadas e ${duplicates} já estavam na fila. Reenvie a mensagem para tentar as restantes.`,500)}
   const back=form.get('return_to')==='envios'?'/envios':'/';
-  return Response.redirect(new URL(back+'?envio='+(duplicate?'duplicado':'enviado'),url).toString(),303);
+  const result=addresses.length===1?(duplicates?'duplicado':'enviado'):`lote-${sent}-${duplicates}`;
+  return Response.redirect(new URL(back+'?envio='+result,url).toString(),303);
  }
  if(req.method!=='GET')return new Response('Método não permitido',{status:405,headers});
  const coupons=url.searchParams.get('tipo')==='cupons';

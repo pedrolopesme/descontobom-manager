@@ -7,7 +7,9 @@ const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ES2
 const uri=s=>'data:text/javascript;base64,'+Buffer.from(s).toString('base64');
 const read=async n=>compile(await readFile(new URL('../src/'+n+'.ts',import.meta.url),'utf8'));
 const admin=uri(await read('admin')),cryptoModule=uri(await read('crypto')),couponList=uri(await read('coupon-list'));
-const manual=await import(uri((await read('manual-queue')).replace("'./admin.ts'",JSON.stringify(admin)).replace("'./coupon-list.ts'",JSON.stringify(couponList))));
+const classify=uri(await read('classify'));
+const extraction=uri((await read('manual-url-extraction')).replace("'./crypto.ts'",JSON.stringify(cryptoModule)).replace("'./classify.ts'",JSON.stringify(classify)));
+const manual=await import(uri((await read('manual-queue')).replace("'./admin.ts'",JSON.stringify(admin)).replace("'./coupon-list.ts'",JSON.stringify(couponList)).replace("'./manual-url-extraction.ts'",JSON.stringify(extraction))));
 const telegram=await import(uri((await read('telegram-source')).replace("'./admin'",JSON.stringify(admin)).replace("'./crypto'",JSON.stringify(cryptoModule))));
 function database(){
  const sql=new DatabaseSync(':memory:');sql.exec(`CREATE TABLE spiders(id TEXT,key_hash TEXT,enabled INTEGER); CREATE TABLE telegram_source(id INTEGER,enabled INTEGER); CREATE TABLE extensions(id TEXT,enabled INTEGER); CREATE TABLE telegram_source_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id TEXT NOT NULL,message_id INTEGER NOT NULL,url TEXT NOT NULL,created_at TEXT NOT NULL,status TEXT NOT NULL,lease_token TEXT,lease_spider TEXT,lease_until TEXT,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,completed_at TEXT,UNIQUE(chat_id,message_id,url)); CREATE UNIQUE INDEX active_url ON telegram_source_queue(url) WHERE status IN ('pending','leased'); CREATE TABLE telegram_source_notices(queue_id INTEGER PRIMARY KEY,status TEXT NOT NULL,site_url TEXT NOT NULL DEFAULT '',error TEXT); CREATE TABLE discount_queue(id INTEGER PRIMARY KEY,status TEXT,error TEXT,site_url TEXT);`);
@@ -45,4 +47,20 @@ test('envio da extensão libera a Spider e o Manager finaliza o status depois',a
  assert.equal(sql.prepare('SELECT status FROM telegram_source_queue').get().status,'done');
  assert.equal(sql.prepare('SELECT site_url FROM telegram_source_notices').get().site_url,'https://descontobom.com/promocao/produto');
  await telegram.reconcileExtensionHandoffs(env);assert.equal(sql.prepare('SELECT count(*) AS n FROM telegram_source_notices').get().n,1);
+});
+
+test('interpreta texto livre e enfileira ofertas separadamente preservando os endereços',async()=>{
+ const {sql,db}=database();const original=db.prepare.bind(db);const secret=Buffer.alloc(32,7).toString('base64');
+ const {encrypt}=await import(cryptoModule);const encrypted=await encrypt('test-key',secret);
+ db.prepare=(q)=>q.includes('FROM app_settings')?{async all(){return {results:[{key:'visionApiKey',value:encrypted},{key:'editorModel',value:'test-model'}]}}}:original(q);
+ const urls=['https://loja.example/a?x=1&y=2','https://outra.example/b#v=2']; const before=globalThis.fetch;
+ globalThis.fetch=async (_url,init)=>{const payload=JSON.parse(init.body);assert.equal(payload.messages[1].content,`Veja ${urls[0]} e oferta (${urls[1]})`);return Response.json({choices:[{message:{content:JSON.stringify({urls:[...urls,urls[0]]})}}]})};
+ try {const response=await manual.manualQueuePage(submit(`Veja ${urls[0]} e oferta (${urls[1]})`),{DB:db,SETTINGS_ENCRYPTION_KEY:secret},{});assert.equal(response.status,303);assert.match(response.headers.get('Location'),/lote-2-0/);assert.deepEqual(sql.prepare('SELECT url FROM telegram_source_queue ORDER BY id').all().map(x=>x.url),urls)} finally {globalThis.fetch=before}
+});
+
+test('não enfileira URL inventada pela IA e preserva o texto para corrigir',async()=>{
+ const {sql,db}=database();const original=db.prepare.bind(db);const secret=Buffer.alloc(32,4).toString('base64');const {encrypt}=await import(cryptoModule);const encrypted=await encrypt('test-key',secret);
+ db.prepare=q=>q.includes('FROM app_settings')?{async all(){return {results:[{key:'visionApiKey',value:encrypted}]}}}:original(q);
+ const before=globalThis.fetch;globalThis.fetch=async()=>Response.json({choices:[{message:{content:'{"urls":["https://loja.example/inventado"]}'}}]});
+ try {const response=await manual.manualQueuePage(submit('Veja https://loja.example/original'),{DB:db,SETTINGS_ENCRYPTION_KEY:secret},{});assert.equal(response.status,502);assert.match(await response.text(),/Veja https:\/\/loja.example\/original/);assert.equal(sql.prepare('SELECT count(*) AS n FROM telegram_source_queue').get().n,0)} finally {globalThis.fetch=before}
 });
