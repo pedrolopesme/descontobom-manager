@@ -14,8 +14,18 @@ test('MCP cria página com fundo e parâmetros independentes', async () => {
   await createSpecial(env, {title:'Teste',description:'Descrição',groups:[{name:'Lista',items:[]}],page_background_color:'#f2e9ed',page_background_image_url:'/midia/especiais/padrao.webp',page_background_repeat:'repeat',page_background_position_x:'right',page_background_position_y:'bottom'});
   const insert=calls.find(c=>c.sql.startsWith('INSERT INTO special_pages'));
   assert.ok(insert.sql.includes('page_background_image_url'));
-  assert.deepEqual(insert.args.slice(-5),['#f2e9ed','/midia/especiais/padrao.webp','repeat','right','bottom']);
+  assert.deepEqual(insert.args.slice(-9,-4),['#f2e9ed','/midia/especiais/padrao.webp','repeat','right','bottom']);
   assert.equal((insert.sql.match(/\?/g)||[]).length,insert.args.length);
+});
+test('MCP configura o cabeçalho e valida cor, imagem e posição', async () => {
+  const {env,calls}=setup();
+  await createSpecial(env,{title:'Teste',description:'Descrição',groups:[{name:'Lista',items:[]}],hero_content_background_color:'#231038',hero_content_background_image_url:'/midia/especiais/fundo.webp',hero_content_background_style:'solid',hero_image_placement:'left'});
+  assert.deepEqual(calls[0].args.slice(-4),['#231038','/midia/especiais/fundo.webp','solid','left']);
+  await updateSpecial(env,{page_id:9,hero_content_background_color:'',hero_image_placement:'bottom'});
+  assert.match(calls.at(-1).sql,/hero_image_placement=\?/);
+  await assert.rejects(updateSpecial(env,{page_id:9,hero_image_placement:'diagonal'}),SpecialValidationError);
+  await assert.rejects(updateSpecial(env,{page_id:9,hero_content_background_color:'purple'}),SpecialValidationError);
+  await assert.rejects(updateSpecial(env,{page_id:9,hero_content_background_image_url:'https://externo.com/imagem.png'}),SpecialValidationError);
 });
 test('MCP atualiza parcialmente e rejeita parâmetros ou URL externos', async () => {
   const {env,calls}=setup();
