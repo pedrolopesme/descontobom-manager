@@ -3,7 +3,7 @@
 // Imagens no R2 CATEGORY_MEDIA, pasta "especiais/", servidas em /midia/especiais/<arquivo>.
 // Com extensão nos imports: os testes rodam este arquivo direto no Node (strip-types), que não resolve import sem extensão.
 import { adminify } from './admin.ts';
-import { sniff, type Sniffed } from './category-media.ts';
+import { hasAlphaChannel, sniff, type Sniffed } from './category-media.ts';
 import { fileSlug } from './store-media.ts';
 import { publicationMatch } from './publication-search.ts';
 import {
@@ -152,11 +152,33 @@ export function rankConflict(rank: number | null, neighbors: RankNeighbor[]): Ra
 export const cardName = (page: { card_title?: string | null; title?: string | null }): string =>
   String(page.card_title ?? '').trim() || String(page.title ?? '').trim();
 
+/**
+ * Foto ou ilustração: a imagem do card ou ocupa a lateral inteira do card na home (foto, que pode
+ * ser cortada) ou fica solta no canto (ilustração com fundo transparente). O card não tem coluna
+ * para isso e esta entrega não cria nenhuma, então o tipo vai no **nome do arquivo** — que já muda
+ * a cada envio por causa do hash do conteúdo.
+ */
+export type CardImageKind = 'foto' | 'ilustracao';
+const PHOTO_MARK = 'card-foto';
+export const cardImageKind = (url: string | null | undefined): CardImageKind =>
+  /-card-foto-[0-9a-f]+\.[a-z0-9]+$/i.test(String(url || '')) ? 'foto' : 'ilustracao';
+/** Sem transparência não há como recortar a arte do fundo: é foto. */
+export const detectCardImageKind = (bytes: Uint8Array): CardImageKind => (hasAlphaChannel(bytes) ? 'ilustracao' : 'foto');
+
 /** Chave no R2: o hash do conteúdo entra no nome, então a URL muda quando a imagem muda e pode ser cacheada para sempre. */
-export async function specialMediaKey(slug: string, kind: SpecialImage, bytes: Uint8Array, ext: string): Promise<string> {
+export async function specialMediaKey(slug: string, kind: SpecialImage, bytes: Uint8Array, ext: string, cardKind?: CardImageKind): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   const hash = Array.from(digest.slice(0, 5), v => v.toString(16).padStart(2, '0')).join('');
-  return `${SPECIAL_BUCKET_DIR}${fileSlug(slug)}-${kind}-${hash}.${ext}`;
+  const name = kind === 'card' && cardKind === 'foto' ? PHOTO_MARK : kind;
+  return `${SPECIAL_BUCKET_DIR}${fileSlug(slug)}-${name}-${hash}.${ext}`;
+}
+
+/** A mesma imagem com o outro tipo no nome: usado ao trocar foto↔ilustração sem reenviar o arquivo. */
+export function cardKeyAs(url: string, next: CardImageKind): string | null {
+  const key = specialKeyFromUrl(url);
+  if (!key) return null;
+  const renamed = next === 'foto' ? key.replace(/-card-([0-9a-f]+\.[a-z0-9]+)$/i, `-${PHOTO_MARK}-$1`) : key.replace(/-card-foto-([0-9a-f]+\.[a-z0-9]+)$/i, '-card-$1');
+  return renamed === key ? null : renamed;
 }
 export const specialMediaUrl = (key: string) => SPECIAL_MEDIA_PREFIX + key.slice(SPECIAL_BUCKET_DIR.length);
 export const specialKeyFromUrl = (url: string | null | undefined) =>
@@ -756,11 +778,25 @@ details.sp-panel[open]>summary{margin-bottom:14px}
 /* --- bloco "Na página Especiais": liga/desliga e prévia do card, no desenho dos cards da listagem --- */
 .sp-check{display:flex;align-items:center;gap:8px;margin:0 0 6px;font-size:13px;font-weight:700;color:#5f576d;cursor:pointer}
 .sp-check input{width:auto;margin:0;accent-color:#7131d8}
-.sp-card-preview{max-width:212px;margin-top:6px}
-.sp-card-preview .sp-cover,.sp-card-preview .sp-cover img{height:118px}
-.sp-card-preview .sp-cover img{object-fit:contain}
-.sp-card-preview .body{padding:11px 13px 13px;gap:5px}
-.sp-card-preview h3{font-size:14px}
+/* Prévia do card da home: o mesmo desenho do site, nas duas diagramações. */
+.sp-kinds{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:8px}
+.sp-kind{display:flex;gap:8px;align-items:flex-start;border:1px solid var(--line);border-radius:11px;padding:10px;cursor:pointer;background:#fff}
+.sp-kind:has(input:checked){border-color:#6f31d7;box-shadow:0 0 0 1px #6f31d7 inset}
+.sp-kind input{width:auto;margin:2px 0 0;flex:none;accent-color:#6f31d7}
+.sp-kind>span{min-width:0;flex:1}
+.sp-kind strong{display:block;font-size:12.5px}
+.sp-kind small{display:block;color:#857e91;font-size:11px;line-height:1.4;margin-top:2px}
+.sp-card-preview{position:relative;display:flex;overflow:hidden;border-radius:18px;background:#f1eafc;max-width:260px;min-height:150px;margin-top:6px}
+.sp-card-text{z-index:1;display:flex;flex-direction:column;width:100%;padding:14px}
+.sp-card-preview[data-kind=foto] .sp-card-text{width:60%;padding-right:10px}
+.sp-card-text h3{margin:0;font-size:15px;font-weight:800;line-height:1.2;color:#111827;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.sp-card-note{font-size:11.5px;line-height:1.35;color:#4b5563;margin-top:5px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.sp-card-cta{margin-top:auto;padding-top:12px;font-size:11.5px;font-weight:700;color:#5b25af}
+.sp-card-art{position:absolute;right:8px;bottom:8px;width:38%;height:60%;display:grid;place-items:center}
+.sp-card-art img{width:100%;height:100%;object-fit:contain;object-position:bottom;border-radius:10px}
+.sp-card-art span{font-size:26px;font-weight:800;color:#bda7ea}
+.sp-card-preview[data-kind=foto] .sp-card-art{right:0;bottom:0;top:0;width:40%;height:auto}
+.sp-card-preview[data-kind=foto] .sp-card-art img{object-fit:cover;object-position:center;border-radius:0}
 /* --- componentes --- */
 .sp-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:26px 0 12px}
 .sp-section-head h2{margin:0;font-size:16px}
@@ -1185,6 +1221,18 @@ const imageHint = (kind: SpecialImage): string => {
   // O navegador recorta, reduz e converte para WebP antes de enviar, então aqui vale qualquer foto grande.
   return `WebP, PNG ou JPG; o editor recorta no quadrado, reduz para ${CARD_SIZE}×${CARD_SIZE} e converte para WebP (até ${kb} KB), preservando fundo transparente.`;
 };
+
+/** Escolha do tipo da imagem do card, já marcada com o que o arquivo atual é. */
+function cardKindField(current: string | null): string {
+  const kind = cardImageKind(current);
+  const option = (value: CardImageKind, label: string, hint: string) =>
+    `<label class="sp-kind"><input form="pagina" type="radio" name="card_image_kind" value="${value}"${kind === value ? ' checked' : ''} data-card-kind><span><strong>${label}</strong><small>${hint}</small></span></label>`;
+  return `<div class="sp-field"><span>Como a imagem aparece no card</span>
+<input form="pagina" type="hidden" name="card_image_kind_touched" value="0" data-card-kind-touched>
+<div class="sp-kinds">${option('foto', 'Foto (ocupa a lateral)', 'Preenche a direita do card inteira.')}${option('ilustracao', 'Ilustração (solta no canto)', 'Arte com fundo transparente, sem corte.')}</div>
+<small class="sp-help">Na foto, deixe o produto no centro. As laterais podem ser cortadas.</small></div>`;
+}
+
 function imageField(kind: SpecialImage, current: string | null, enabled: boolean): string {
   const rule = SPECIAL_LIMITS[kind];
   const label = IMAGE_LABEL[kind];
@@ -1223,12 +1271,16 @@ ${taken ? `<p class="sp-alert warn" style="margin:-6px 0 14px">A posição ${ran
 <label class="sp-field"><span>Nome curto</span><input form="pagina" type="text" name="card_title" maxlength="${CARD_TITLE_MAX}" value="${esc(page.card_title)}" placeholder="Colégio Santo Agostinho" data-card-title><small>O que vai no card. Vazio usa o título da página.</small></label>
 <label class="sp-field"><span>Linha de apoio</span><input form="pagina" type="text" name="card_note" maxlength="${CARD_NOTE_MAX}" value="${esc(page.card_note)}" placeholder="1º ao 6º ano" data-card-note-field><small>Opcional, até ${CARD_NOTE_MAX} caracteres.</small></label>
 ${imageField('card', page.card_image_url, uploads)}
+${cardKindField(page.card_image_url)}
 <div class="sp-field" style="margin-bottom:0"><span>Prévia do card</span>
-<article class="card sp-page-card sp-card-preview">
-<span class="sp-cover"${tint} data-card-cover>${page.card_image_url ? `<img src="${esc(mediaSrc(page.card_image_url))}" alt="" data-card-image>` : `<span data-card-letter>${esc((cardName(page) || '?').charAt(0).toUpperCase() || '?')}</span>`}</span>
-<div class="body"><h3 data-card-name>${esc(cardName(page) || 'Sem título')}</h3>
-<div class="sp-meta" data-card-note${note ? '' : ' hidden'}>${esc(note)}</div></div>
-</article></div>
+${/* O mesmo desenho do site: texto à esquerda e, conforme o tipo, foto ocupando a lateral
+     direita inteira ou ilustração solta no canto de baixo. */''}
+<div class="sp-card-preview" data-card-preview data-kind="${cardImageKind(page.card_image_url)}"${tint}>
+<div class="sp-card-text"><h3 data-card-name>${esc(cardName(page) || 'Sem título')}</h3>
+<div class="sp-card-note" data-card-note${note ? '' : ' hidden'}>${esc(note)}</div>
+<span class="sp-card-cta">Ver ofertas ›</span></div>
+<span class="sp-card-art" data-card-cover>${page.card_image_url ? `<img src="${esc(mediaSrc(page.card_image_url))}" alt="" data-card-image>` : `<span data-card-letter>${esc((cardName(page) || '?').charAt(0).toUpperCase() || '?')}</span>`}</span>
+</div></div>
 </section>`;
 }
 
@@ -1444,12 +1496,27 @@ async function renderEditor(env: Env, page: PageRow, components: ComponentRow[],
 const str = (form: FormData, field: string, max: number) => String(form.get(field) ?? '').replace(/\r\n/g, '\n').trim().slice(0, max);
 const HEX = /^#[0-9a-fA-F]{6}$/;
 
-async function storeImage(env: Env, slug: string, kind: SpecialImage, file: File): Promise<{ url: string } | { error: string }> {
+async function storeImage(env: Env, slug: string, kind: SpecialImage, file: File, cardKind?: CardImageKind): Promise<{ url: string } | { error: string }> {
   const bytes = new Uint8Array(await file.arrayBuffer()), checked = checkSpecialMedia(kind, bytes);
   if (!checked.ok) return { error: checked.error };
-  const key = await specialMediaKey(slug, kind, bytes, checked.file.ext);
+  // Sem escolha explícita de quem está enviando, o tipo do card sai da transparência do arquivo.
+  const key = await specialMediaKey(slug, kind, bytes, checked.file.ext, kind === 'card' ? cardKind ?? detectCardImageKind(bytes) : undefined);
   await env.CATEGORY_MEDIA!.put(key, bytes, { httpMetadata: { contentType: checked.file.type } });
   return { url: specialMediaUrl(key) };
+}
+
+/**
+ * Troca foto↔ilustração sem reenviar: copia o arquivo com o nome novo, devolve a URL e só então
+ * quem chamou apaga a antiga — se a cópia falhar, a página continua apontando para a imagem que
+ * existe. O R2 do Workers não copia no servidor, mas o card tem no máximo 40 KB.
+ */
+async function recardImage(env: Env, url: string, next: CardImageKind): Promise<{ url: string } | null> {
+  const from = specialKeyFromUrl(url), to = cardKeyAs(url, next);
+  if (!from || !to || !env.CATEGORY_MEDIA) return null;
+  const object = await env.CATEGORY_MEDIA.get(from);
+  if (!object) return null;
+  await env.CATEGORY_MEDIA.put(to, await object.arrayBuffer(), { httpMetadata: { contentType: object.httpMetadata?.contentType || 'image/webp' } });
+  return { url: specialMediaUrl(to) };
 }
 
 async function savePage(env: Env, page: PageRow, components: ComponentRow[], form: FormData, headers: Record<string, string>): Promise<Response> {
@@ -1478,15 +1545,28 @@ async function savePage(env: Env, page: PageRow, components: ComponentRow[], for
   const nextSlug = needsSlugConfirmation ? page.slug : slug;
 
   const images: Record<SpecialImage, string | null> = { hero: page.hero_image_url, og: page.og_image, card: page.card_image_url, background: page.page_background_image_url, hero_background: page.hero_content_background_image_url }, obsolete: string[] = [];
+  // O tipo do card só manda quando a pessoa mexeu no botão (o editor marca isso) ou quando o valor
+  // enviado difere do da imagem atual — sem JS é só por aí que dá para saber que ela trocou.
+  // Nos outros casos quem decide é a transparência do arquivo enviado.
+  const sentCardKind = form.get('card_image_kind');
+  const chosenCardKind = (sentCardKind === 'foto' || sentCardKind === 'ilustracao')
+    && (form.get('card_image_kind_touched') === '1' || sentCardKind !== cardImageKind(page.card_image_url))
+    ? sentCardKind as CardImageKind : null;
   for (const kind of SPECIAL_IMAGES) {
     const file = form.get(kind), remove = form.get(`remover_${kind}`) === '1', old = images[kind];
     if (file instanceof File && file.size > 0) {
       if (!env.CATEGORY_MEDIA) return fail('Uploads indisponíveis: o bucket de mídia ainda não está ligado a este Manager.', 503);
-      const saved = await storeImage(env, nextSlug, kind, file);
+      const saved = await storeImage(env, nextSlug, kind, file, kind === 'card' ? chosenCardKind ?? undefined : undefined);
       if ('error' in saved) return fail(saved.error);
       images[kind] = saved.url;
       if (old && old !== saved.url) obsolete.push(old);
     } else if (remove && old) { images[kind] = null; obsolete.push(old); }
+    else if (kind === 'card' && old && chosenCardKind && chosenCardKind !== cardImageKind(old)) {
+      const moved = await recardImage(env, old, chosenCardKind);
+      if (!moved) return fail('Não foi possível trocar o tipo da imagem do card. Envie a imagem de novo.');
+      images.card = moved.url;
+      obsolete.push(old);
+    }
   }
 
   const now = new Date().toISOString();

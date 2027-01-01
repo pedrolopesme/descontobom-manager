@@ -149,7 +149,7 @@ export const specialsEditorScript = String.raw`(() => {
  }
 
  // --- Card da página Especiais: prévia viva e imagem já no tamanho certo ---
- const cardCover = $('[data-card-cover]');
+ const cardCover = $('[data-card-cover]'), preview = $('[data-card-preview]');
  if (cardCover) {
   const nameField = $('[data-card-title]'), noteField = $('[data-card-note-field]'), titleField = $('[data-title-field]');
   const colorField = document.querySelector('[form="pagina"][name="background_color"]');
@@ -164,10 +164,26 @@ export const specialsEditorScript = String.raw`(() => {
     previewNote.textContent = note;
     previewNote.hidden = !note;
    }
-   if (colorField && /^#[0-9a-fA-F]{6}$/.test(colorField.value.trim())) cardCover.style.background = colorField.value.trim();
+   if (preview && colorField && /^#[0-9a-fA-F]{6}$/.test(colorField.value.trim())) preview.style.background = colorField.value.trim();
   };
   for (const field of [nameField, noteField, titleField, colorField]) if (field) field.addEventListener('input', drawCard);
   drawCard();
+
+  // Foto ocupa a lateral do card; ilustração fica solta no canto. A escolha muda a prévia na hora
+  // e marca que foi a pessoa quem decidiu — sem isso o servidor segue a transparência do arquivo.
+  const touched = $('[data-card-kind-touched]');
+  const kindOf = () => { const on = all('[data-card-kind]').find(input => input.checked); return on ? on.value : 'ilustracao'; };
+  const showKind = () => { if (preview) preview.dataset.kind = kindOf(); };
+  for (const input of all('[data-card-kind]')) input.addEventListener('change', () => { if (touched) touched.value = '1'; showKind(); });
+  // Detectada aqui, a escolha vale como se fosse da pessoa: ela vê o resultado na prévia e na
+  // mensagem, e pode trocar antes de salvar. Sem JS, quem decide é a detecção do servidor.
+  const pickKind = kind => {
+   const input = all('[data-card-kind]').find(entry => entry.value === kind);
+   if (!input) return;
+   input.checked = true;
+   if (touched) touched.value = '1';
+   showKind();
+  };
 
   // A imagem do card sobe pronta: 480×480 em WebP, até 40 KB. Reduzir aqui evita recusar o envio da
   // pessoa por causa do tamanho — o servidor continua conferindo tudo de novo.
@@ -210,6 +226,12 @@ export const specialsEditorScript = String.raw`(() => {
      }
      if (!blob) throw new Error('sem conversão');
      if (blob.size > MAX) { say('Esta imagem não cabe em 40 KB mesmo reduzida. Tente uma com menos detalhes.'); file.value = ''; return; }
+     // Um pixel transparente em qualquer canto do recorte já denuncia a arte recortada; sem nenhum,
+     // é foto e vale a lateral inteira. O servidor refaz a conta pelo cabeçalho do arquivo.
+     const pixels = context.getImageData(0, 0, SIDE, SIDE).data;
+     let clear = false;
+     for (let i = 3; i < pixels.length && !clear; i += 4 * 97) clear = pixels[i] < 250;
+     pickKind(clear ? 'ilustracao' : 'foto');
      // Navegador sem WebP no canvas devolve PNG: o nome segue o que saiu de verdade.
      const webp = blob.type === 'image/webp';
      const base = chosen.name.replace(/\.[^.]+$/, '') || 'card';
@@ -217,7 +239,7 @@ export const specialsEditorScript = String.raw`(() => {
      transfer.items.add(new File([blob], base + (webp ? '.webp' : '.png'), { type: blob.type }));
      file.files = transfer.files;
      showImage(URL.createObjectURL(blob));
-     say('Pronta: ' + SIDE + '×' + SIDE + ' ' + (webp ? 'WebP' : 'PNG') + ', ' + Math.max(1, Math.round(blob.size / 1024)) + ' KB. Salve a página para enviar.');
+     say('Pronta: ' + SIDE + '×' + SIDE + ' ' + (webp ? 'WebP' : 'PNG') + ', ' + Math.max(1, Math.round(blob.size / 1024)) + ' KB, como ' + (clear ? 'ilustração' : 'foto') + '. Salve a página para enviar.');
     } catch (error) {
      say('Não foi possível preparar esta imagem aqui. Envie um WebP ou PNG de ' + SIDE + '×' + SIDE + '.');
     }

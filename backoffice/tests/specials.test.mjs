@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyShoppingList, checkSpecialMedia, isValidSlug, moveById, normalizeSlug, offerState, parsePromotionSlug,
-  parseQuantity, parseShoppingList, publishProblems, homeCardWarning, serializeShoppingList, specialKeyFromUrl, specialMediaKey, specialMediaUrl,
+  parseQuantity, parseShoppingList, publishProblems, homeCardWarning, serializeShoppingList, specialKeyFromUrl, specialMediaKey, specialMediaUrl, cardImageKind, cardKeyAs, detectCardImageKind,
   applyFeaturedOffers, addOffersToFeatured, parseFeaturedOffers, serializeFeaturedOffers,
   featuredLayoutWarning, FEATURED_LAYOUTS, parseDynamic, readDynamicFields, pageItemCount,
   COMPONENT_KINDS, EXPIRE_AFTER_MS, FEATURED_OFFERS_MAX, OG_HEIGHT, OG_WIDTH, STALE_AFTER_MS,
@@ -394,6 +394,54 @@ test('imagens: topo largo o bastante e og exatamente 1200×630', async () => {
   assert.match(specialMediaUrl(key), /^\/midia\/especiais\//);
   assert.equal(specialKeyFromUrl(specialMediaUrl(key)), key);
   assert.equal(specialKeyFromUrl('https://outro.site/x.png'), null);
+});
+
+// PNG com tipo de cor escolhido (6 = RGBA) e WebP mínimo com a bandeira de alfa do VP8X.
+const pngColor = (colorType) => { const b = png(480, 480); b[25] = colorType; return b; };
+const webpX = (alpha) => {
+  const b = new Uint8Array(40);
+  b.set([...'RIFF'].map(c => c.charCodeAt(0)));
+  b.set([...'WEBP'].map(c => c.charCodeAt(0)), 8);
+  b.set([...'VP8X'].map(c => c.charCodeAt(0)), 12);
+  b[20] = alpha ? 0x10 : 0x00;
+  b[24] = 479; b[27] = 479;
+  return b;
+};
+
+test('a imagem do card é foto ou ilustração conforme a transparência, e o nome guarda isso', async () => {
+  // Sem canal alfa é foto: dá para cortar nas bordas sem aparecer buraco.
+  assert.equal(detectCardImageKind(jpeg(480, 480)), 'foto');
+  assert.equal(detectCardImageKind(pngColor(2)), 'foto');
+  assert.equal(detectCardImageKind(webpX(false)), 'foto');
+  assert.equal(detectCardImageKind(pngColor(6)), 'ilustracao');
+  assert.equal(detectCardImageKind(pngColor(4)), 'ilustracao');
+  assert.equal(detectCardImageKind(webpX(true)), 'ilustracao');
+  // Arquivo irreconhecível não vira ilustração por acidente.
+  assert.equal(detectCardImageKind(new Uint8Array(10)), 'foto');
+
+  const foto = await specialMediaKey('Joma', 'card', jpeg(480, 480), 'jpg', 'foto');
+  const arte = await specialMediaKey('Joma', 'card', jpeg(480, 480), 'jpg', 'ilustracao');
+  assert.match(foto, /^especiais\/joma-card-foto-[0-9a-f]{10}\.jpg$/);
+  assert.match(arte, /^especiais\/joma-card-[0-9a-f]{10}\.jpg$/);
+  // Sem o tipo, o nome continua o de antes: as imagens já publicadas seguem valendo.
+  assert.equal(await specialMediaKey('Joma', 'card', jpeg(480, 480), 'jpg'), arte);
+  // Só o card leva a marca; nas outras imagens o parâmetro é ignorado.
+  assert.match(await specialMediaKey('Joma', 'hero', jpeg(1600, 600), 'jpg', 'foto'), /-hero-[0-9a-f]{10}\.jpg$/);
+
+  assert.equal(cardImageKind(specialMediaUrl(foto)), 'foto');
+  assert.equal(cardImageKind(specialMediaUrl(arte)), 'ilustracao');
+  assert.equal(cardImageKind(null), 'ilustracao');
+});
+
+test('trocar o tipo renomeia o arquivo sem reenviar', async () => {
+  const arte = specialMediaUrl(await specialMediaKey('Joma', 'card', jpeg(480, 480), 'jpg', 'ilustracao'));
+  const foto = specialMediaUrl(await specialMediaKey('Joma', 'card', jpeg(480, 480), 'jpg', 'foto'));
+  assert.equal(specialMediaUrl(cardKeyAs(arte, 'foto')), foto);
+  assert.equal(specialMediaUrl(cardKeyAs(foto, 'ilustracao')), arte);
+  // Já está no tipo pedido: nada a copiar.
+  assert.equal(cardKeyAs(arte, 'ilustracao'), null);
+  assert.equal(cardKeyAs(foto, 'foto'), null);
+  assert.equal(cardKeyAs('https://outro.site/x.png', 'foto'), null);
 });
 
 // ---- Componente "Ofertas dinâmicas" ----

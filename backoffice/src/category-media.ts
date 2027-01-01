@@ -47,6 +47,39 @@ function svgSize(source: string): [number, number] | null {
   return w > 0 && h > 0 ? [w, h] : null;
 }
 
+/**
+ * O arquivo tem canal alfa? Lido do cabeçalho, sem decodificar pixel: JPEG nunca tem; PNG diz no
+ * tipo de cor do IHDR (4 cinza+alfa, 6 RGBA) ou num bloco tRNS; WebP tem a bandeira de alfa no
+ * VP8X e no VP8L (VP8, o antigo com perdas, não guarda transparência).
+ *
+ * É "tem canal", não "tem pixel transparente": basta para separar a ilustração recortada da foto.
+ */
+export function hasAlphaChannel(bytes: Uint8Array): boolean {
+  const file = sniff(bytes);
+  if (!file) return false;
+  if (file.type === 'image/png') {
+    const colorType = bytes[25];
+    if (colorType === 4 || colorType === 6) return true;
+    // Paleta ou cor-chave: a transparência mora num bloco tRNS, depois do IHDR.
+    for (let i = 8; i + 8 <= bytes.length; ) {
+      const length = u32(bytes, i);
+      const name = text(bytes, i + 4, i + 8);
+      if (name === 'tRNS') return true;
+      if (name === 'IDAT' || name === 'IEND') return false;
+      i += 12 + length;
+    }
+    return false;
+  }
+  if (file.type === 'image/webp') {
+    const kind = text(bytes, 12, 16);
+    if (kind === 'VP8X') return (bytes[20] & 0x10) !== 0;
+    if (kind === 'VP8L') return ((bytes[21] | (bytes[22] << 8) | (bytes[23] << 16) | (bytes[24] << 24)) >>> 28 & 1) === 1;
+    return false;
+  }
+  // SVG desenha o que quiser sobre o fundo: vale como arte recortada.
+  return file.type === 'image/svg+xml';
+}
+
 export function sniff(bytes: Uint8Array): Sniffed | null {
   if (bytes.length > 24 && [137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => bytes[i] === v)) {
     return { type: 'image/png', ext: 'png', width: u32(bytes, 16), height: u32(bytes, 20) };

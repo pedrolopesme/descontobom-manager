@@ -1,6 +1,6 @@
 import { parseDynamic, readDynamicFields, COMPONENT_KINDS } from './specials.ts';
 import { serializeDynamicOffers, describeDynamicFilter, dynamicCostWarning, resolveDynamicFilter, searchDynamicOffers, searchTaxonomy, DYNAMIC_SORTS, DYNAMIC_TAGS_MODES, MAX_DYNAMIC_TAGS, MAX_DYNAMIC_LIMIT, DYNAMIC_TERM_MIN, DYNAMIC_TERM_MAX, type DynamicOffersConfig } from './dynamic-offers.ts';
-import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, parseFeaturedOffers, serializeFeaturedOffers, publishProblems, pageItemCount, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, QUANTITY_MAX, QUANTITY_MIN, FEATURED_TITLE_MAX, FEATURED_SUBTITLE_MAX, FEATURED_OFFER_NAME_MAX, FEATURED_NOTE_MAX, FEATURED_OFFERS_MAX, FEATURED_LAYOUTS, DEFAULT_FEATURED_LAYOUT, featuredLayoutWarning, homeCardWarning, LIST_SECTIONS, LIST_RANK_MAX, CARD_TITLE_MAX, CARD_NOTE_MAX, IMAGE_COLUMN, SPECIAL_LIMITS, type SpecialGroup, type FeaturedOffer, type ListSection, type SpecialImage } from './specials.ts';
+import { isValidSlug, normalizeSlug, parsePromotionSlug, newId, parseShoppingList, serializeShoppingList, parseFeaturedOffers, serializeFeaturedOffers, publishProblems, pageItemCount, PAGE_COLUMNS, loadOffers, offerState, findSpecialPublications, checkSpecialMedia, specialMediaKey, specialMediaUrl, specialKeyFromUrl, QUANTITY_MAX, QUANTITY_MIN, FEATURED_TITLE_MAX, FEATURED_SUBTITLE_MAX, FEATURED_OFFER_NAME_MAX, FEATURED_NOTE_MAX, FEATURED_OFFERS_MAX, FEATURED_LAYOUTS, DEFAULT_FEATURED_LAYOUT, featuredLayoutWarning, homeCardWarning, LIST_SECTIONS, LIST_RANK_MAX, CARD_TITLE_MAX, CARD_NOTE_MAX, IMAGE_COLUMN, SPECIAL_LIMITS, detectCardImageKind, cardImageKind, type CardImageKind, type SpecialGroup, type FeaturedOffer, type ListSection, type SpecialImage } from './specials.ts';
 
 import { enqueueManualOffer, validManualUrl, QUEUE_STATUS_LABELS } from './manual-queue.ts';
 
@@ -568,12 +568,16 @@ export async function uploadSpecialImage(env:Env,input:unknown):Promise<Obj> {
   const a=object(input),kind=a.kind as SpecialImage;
   if(!Object.hasOwn(SPECIAL_LIMITS,kind)) throw new SpecialValidationError(`kind deve ser um destes: ${Object.keys(SPECIAL_LIMITS).join(', ')}.`);
   if(kind!=='hero' && Object.hasOwn(a,'alt')) throw new SpecialValidationError('alt só pode ser informado para hero.');
+  if(kind!=='card' && Object.hasOwn(a,'tipo')) throw new SpecialValidationError('tipo só pode ser informado para card.');
+  if(Object.hasOwn(a,'tipo') && a.tipo!=='foto' && a.tipo!=='ilustracao') throw new SpecialValidationError('tipo deve ser "foto" ou "ilustracao".');
   const alt=Object.hasOwn(a,'alt')?field(a,'alt',160):null, bytes=decodeBase64(a.content), checked=checkSpecialMedia(kind,bytes);
   if(!checked.ok) throw new SpecialValidationError(checked.error);
   const page=await getPage(env,{page_id:a.page_id});
   if(!env.CATEGORY_MEDIA) throw new SpecialValidationError('Uploads indisponíveis: bucket de mídia não configurado.');
   const column=IMAGE_COLUMN[kind];
-  const key=await specialMediaKey(page.slug,kind,bytes,checked.file.ext), url=specialMediaUrl(key), old=page[column];
+  // Sem `tipo`, a transparência do arquivo decide: arte recortada é ilustração, o resto é foto.
+  const cardKind=kind==='card'?(a.tipo as CardImageKind|undefined)??detectCardImageKind(bytes):undefined;
+  const key=await specialMediaKey(page.slug,kind,bytes,checked.file.ext,cardKind), url=specialMediaUrl(key), old=page[column];
   await env.CATEGORY_MEDIA.put(key,bytes,{httpMetadata:{contentType:checked.file.type}});
   const now=nextUpdatedAt(page.updated_at);
   const query=kind==='hero' && alt!==null ? 'UPDATE special_pages SET hero_image_url=?,hero_image_alt=?,updated_at=? WHERE id=? AND updated_at=?' : `UPDATE special_pages SET ${column}=?,updated_at=? WHERE id=? AND updated_at=?`;
@@ -582,7 +586,7 @@ export async function uploadSpecialImage(env:Env,input:unknown):Promise<Obj> {
   if(!r.meta.changes) throw new SpecialValidationError('A página foi alterada simultaneamente. Consulte-a e tente novamente.');
   const oldKey=specialKeyFromUrl(old);
   if(oldKey && old!==url) await env.CATEGORY_MEDIA.delete(oldKey).catch(()=>console.error('Falha ao remover imagem antiga de especial'));
-  return {page_id:page.id,kind,url,width:checked.file.width,height:checked.file.height,size:bytes.length,updated_at:now};
+  return {page_id:page.id,kind,url,...(cardKind?{tipo:cardKind}:{}),width:checked.file.width,height:checked.file.height,size:bytes.length,updated_at:now};
 }
 /** Só mexe em listas de compras: a vitrine de ofertas selecionadas tem a ferramenta dela. */
 export async function saveSpecialItem(env:Env,input:unknown):Promise<Obj> {
